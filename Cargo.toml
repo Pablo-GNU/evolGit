@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/evolgit-git", "crates/evolgit-core"]
+members = ["crates/evolgit-git", "crates/evolgit-core", "src-tauri"]
 
 [workspace.package]
 edition = "2021"
