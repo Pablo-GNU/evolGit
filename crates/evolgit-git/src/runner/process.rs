@@ -105,7 +105,6 @@ fn collect(
     let mut output = GitOutput {
         stdout: Vec::new(),
         stderr: Vec::new(),
-        neutralised_filters: Vec::new(),
     };
     for _ in 0..2 {
         let (stream, bytes) = receiver
