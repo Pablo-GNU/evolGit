@@ -64,6 +64,24 @@ cargo clippy --workspace --all-targets --offline -- -D warnings
 cargo fmt --all --check
 ```
 
+### Try it on a real repository
+
+An opt-in smoke test inspects any repository through the public service API (open, list worktrees, status of every existing worktree) and prints a compact report with a timing line per call, which shows the slow path on `\\wsl$` or `/mnt/c` locations. It is ignored by default.
+
+Linux/WSL bash:
+
+```sh
+EVOLGIT_SMOKE_REPO=~/src/repo cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture
+```
+
+Windows PowerShell:
+
+```powershell
+$env:EVOLGIT_SMOKE_REPO='C:\src\repo'; cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture
+```
+
+The test is read-only: it snapshots HEAD, refs, the worktree list, each worktree's status and index size/mtime with plain `git` before and after, and ends with `READ-ONLY CHECK: OK` or fails with the diff. If an editor saved files during the run, the diff can be legitimate; rerun it. When reporting a problem, copy back the whole printed report (from the `git:` line to the `READ-ONLY CHECK` line, or the failure message), the OS, and whether the path is native, `\\wsl$`, or `/mnt/c`.
+
 ### Placeholder icons
 
 Real app art is pending. Run `node src-tauri/icons/generate.mjs` to regenerate the two PNGs and ICO using the default Workbench accent. The placeholder generator requires only Node.js built-ins.
