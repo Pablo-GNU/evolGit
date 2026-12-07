@@ -1,5 +1,18 @@
-//! Repository and environment services for EvolGit.
+//! Read-only repository and worktree inspection with native Git.
+//!
+//! WSL locations can produce warnings; routing Git through a WSL distro is
+//! deferred to a later slice.
 
 pub mod environment;
 pub mod error;
+pub mod location;
 pub mod repository;
+
+pub use environment::Environment;
+pub use error::CoreError;
+pub use location::{
+    classify_location, parse_input_path, warnings, InputPath, LocationKind, LocationWarning,
+};
+pub use repository::{
+    Repository, RepositoryKind, RepositoryService, WorktreeEntry, WorktreeStatus,
+};

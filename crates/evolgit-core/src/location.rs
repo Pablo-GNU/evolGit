@@ -1,0 +1,103 @@
+//! Parses and classifies locations independently of the host OS.
+
+use crate::CoreError;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InputPath(String);
+
+impl InputPath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocationKind {
+    Native,
+    WslUnc { distro: String },
+    WindowsMountedInWsl,
+    OtherUnc,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocationWarning {
+    WslUncPath { distro: String },
+    SlowWindowsMount,
+}
+
+/// Accepts absolute paths only. Preserves whitespace inside a quoted path.
+pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
+    let path = raw.trim();
+    let path = ['"', '\'']
+        .iter()
+        .find_map(|&quote| path.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(path);
+
+    let invalid = |reason: &str| CoreError::InvalidPath {
+        reason: reason.into(),
+    };
+    if path.trim().is_empty() {
+        return Err(invalid("path is empty"));
+    }
+    if path.contains('\0') {
+        return Err(invalid("path contains a NUL byte"));
+    }
+
+    if let Some(drive) = path.strip_prefix(r"\\?\") {
+        if is_drive_absolute(drive) {
+            return Ok(InputPath(drive.into()));
+        }
+    } else if path.starts_with('/') || is_drive_absolute(path) || unc_share(path).is_some() {
+        return Ok(InputPath(path.into()));
+    }
+
+    Err(invalid("expected an absolute Unix, drive, or UNC path"))
+}
+
+/// Classifies paths without consulting the filesystem or the host OS.
+pub fn classify_location(path: &str) -> LocationKind {
+    if path.starts_with(r"\\") {
+        if let Some((host, distro)) = unc_share(path) {
+            if host.eq_ignore_ascii_case("wsl$") || host.eq_ignore_ascii_case("wsl.localhost") {
+                return LocationKind::WslUnc {
+                    distro: distro.into(),
+                };
+            }
+        }
+        return LocationKind::OtherUnc;
+    }
+
+    if let Some(mount) = path.strip_prefix("/mnt/") {
+        if matches!(mount.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z'] | [b'a'..=b'z' | b'A'..=b'Z', b'/', ..])
+        {
+            return LocationKind::WindowsMountedInWsl;
+        }
+    }
+
+    LocationKind::Native
+}
+
+/// These warnings do not change which Git executable is used.
+pub fn warnings(kind: LocationKind) -> Vec<LocationWarning> {
+    match kind {
+        LocationKind::WslUnc { distro } => vec![LocationWarning::WslUncPath { distro }],
+        LocationKind::WindowsMountedInWsl => vec![LocationWarning::SlowWindowsMount],
+        LocationKind::Native | LocationKind::OtherUnc => Vec::new(),
+    }
+}
+
+fn is_drive_absolute(path: &str) -> bool {
+    matches!(
+        path.as_bytes(),
+        [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\' | b'/', ..]
+    )
+}
+
+fn unc_share(path: &str) -> Option<(&str, &str)> {
+    let mut fields = path.strip_prefix(r"\\")?.split(['\\', '/']);
+    let (host, share) = (fields.next()?, fields.next()?);
+    (!host.is_empty() && !share.is_empty()).then_some((host, share))
+}
+
+#[cfg(test)]
+mod tests;

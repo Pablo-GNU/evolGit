@@ -1,1 +1,123 @@
 //! Errors reported by EvolGit's repository services.
+
+use std::{fmt, path::PathBuf, time::Duration};
+
+use evolgit_git::{
+    path::GitPath, status::StatusParseError, worktree::WorktreeParseError, GitError, GitVersion,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CoreError {
+    InvalidPath {
+        reason: String,
+    },
+    GitMissing {
+        program: PathBuf,
+    },
+    GitTooOld {
+        found: GitVersion,
+        required: (u32, u32, u32),
+    },
+    NotARepository,
+    DubiousOwnership,
+    PathOutsideRepository,
+    BareRepositoryHasNoWorkTree,
+    WorktreeMissing {
+        path: GitPath,
+    },
+    GitFailed {
+        code: Option<i32>,
+        stderr: String,
+    },
+    Timeout {
+        after: Duration,
+    },
+    OutputTooLarge {
+        limit: usize,
+    },
+    ParseWorktrees(WorktreeParseError),
+    ParseStatus(StatusParseError),
+}
+
+impl CoreError {
+    /// Stable error code for the IPC boundary.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidPath { .. } => "invalid_path",
+            Self::GitMissing { .. } => "git_missing",
+            Self::GitTooOld { .. } => "git_too_old",
+            Self::NotARepository => "not_a_repository",
+            Self::DubiousOwnership => "dubious_ownership",
+            Self::PathOutsideRepository => "path_outside_repository",
+            Self::BareRepositoryHasNoWorkTree => "bare_repository_has_no_work_tree",
+            Self::WorktreeMissing { .. } => "worktree_missing",
+            Self::GitFailed { .. } => "git_failed",
+            Self::Timeout { .. } => "timeout",
+            Self::OutputTooLarge { .. } => "output_too_large",
+            Self::ParseWorktrees(_) | Self::ParseStatus(_) => "parse_error",
+        }
+    }
+}
+
+impl From<GitError> for CoreError {
+    fn from(error: GitError) -> Self {
+        match error {
+            GitError::GitNotFound { program } | GitError::NotExecutable { program } => {
+                Self::GitMissing { program }
+            }
+            GitError::GitTooOld { found, required } => Self::GitTooOld { found, required },
+            GitError::NotARepository { .. } => Self::NotARepository,
+            GitError::DubiousOwnership { .. } => Self::DubiousOwnership,
+            GitError::Timeout { after } => Self::Timeout { after },
+            GitError::OutputTooLarge { limit } => Self::OutputTooLarge { limit },
+            GitError::CommandFailed { code, stderr } => Self::GitFailed { code, stderr },
+            other => Self::GitFailed {
+                code: None,
+                stderr: other.to_string(),
+            },
+        }
+    }
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPath { reason } => write!(f, "Invalid path: {reason}"),
+            Self::GitMissing { program } => {
+                write!(f, "Git is missing or not executable: {}", program.display())
+            }
+            Self::GitTooOld {
+                found,
+                required: (major, minor, patch),
+            } => write!(
+                f,
+                "Git {major}.{minor}.{patch} or newer is required; found {}",
+                found.raw
+            ),
+            Self::NotARepository => f.write_str("Not a Git repository or worktree"),
+            Self::DubiousOwnership => f.write_str("Git rejected the repository ownership"),
+            Self::PathOutsideRepository => f.write_str("Path is not a worktree of this repository"),
+            Self::BareRepositoryHasNoWorkTree => f.write_str("A bare repository has no worktree"),
+            Self::WorktreeMissing { path } => {
+                write!(f, "Worktree directory is unavailable: {path}")
+            }
+            Self::GitFailed {
+                code: Some(code),
+                stderr,
+            } => {
+                write!(f, "Git exited with code {code}: {stderr}")
+            }
+            Self::GitFailed { code: None, stderr } => write!(f, "Git failed: {stderr}"),
+            Self::Timeout { after } => write!(f, "Git timed out after {after:?}"),
+            Self::OutputTooLarge { limit } => write!(f, "Git output exceeded {limit} bytes"),
+            Self::ParseWorktrees(error) => write!(f, "Invalid Git worktree listing: {error:?}"),
+            Self::ParseStatus(error) => write!(f, "Invalid Git worktree status: {error:?}"),
+        }
+    }
+}
+
+impl std::error::Error for CoreError {}
+
+#[cfg(test)]
+mod tests;
