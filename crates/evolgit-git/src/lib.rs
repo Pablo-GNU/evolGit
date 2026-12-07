@@ -1,5 +1,6 @@
 //! Git CLI integration for EvolGit.
 
+pub mod path;
 pub mod runner;
 pub mod status;
 pub mod worktree;
