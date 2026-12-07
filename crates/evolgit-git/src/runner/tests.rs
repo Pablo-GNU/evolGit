@@ -69,6 +69,7 @@ fn command_sanitises_environment_without_clearing_it() {
         ("LANG", "C"),
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GIT_NO_LAZY_FETCH", "1"),
     ] {
         assert_eq!(env.get(OsStr::new(name)), Some(&Some(OsStr::new(value))));
     }

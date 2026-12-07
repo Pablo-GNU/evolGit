@@ -256,6 +256,17 @@ fn status_does_not_refresh_a_stale_index() {
     );
 }
 
+#[test]
+fn status_rejects_filter_names_it_cannot_override() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    git(&repo, &["config", "filter.a=b.clean", "true"]);
+    assert!(matches!(
+        GitRunner::new().status(&repo),
+        Err(GitError::Io { .. })
+    ));
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -379,9 +390,67 @@ mod unix {
     }
 
     #[test]
+    fn status_disables_configured_clean_filters() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        let marker = temp.0.join("filter.ran");
+        fs::write(repo.join(".gitattributes"), "* filter=ev.il\n").unwrap();
+        let clean = format!("touch '{}'; cat", marker.display());
+        git(&repo, &["config", "filter.ev.il.clean", &clean]);
+        // Invalidate the cached stat data so status rehashes the tracked file.
+        fs::File::options()
+            .write(true)
+            .open(repo.join("tracked.txt"))
+            .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(86_400)))
+            .unwrap();
+
+        let output = GitRunner::new().status(&repo).unwrap();
+        assert!(!marker.exists());
+        let report = parse_status(&output.stdout).unwrap();
+        assert_eq!(report.groups().untracked[0].as_bytes(), b".gitattributes");
+        git(&repo, &["status", "--porcelain=v2"]);
+        assert!(marker.is_file(), "fixture did not run the clean filter");
+    }
+
+    fn object_files(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("read {dir:?}: {error}")) {
+            let path = entry.unwrap_or_else(|e| panic!("entry: {e}")).path();
+            if path.is_dir() {
+                found.extend(object_files(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn status_does_not_lazy_fetch_into_a_partial_clone() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+        let url = format!("file://{}", repo.display());
+        git(
+            &temp.0,
+            &["clone", "--no-checkout", "--filter=tree:0", &url, "partial"],
+        );
+        let partial = temp.0.join("partial");
+        let objects = object_files(&partial.join(".git/objects"));
+
+        // Git 2.53 reports this as "bad tree object HEAD", not as a lazy-fetch error.
+        assert!(GitRunner::new().status(&partial).is_err());
+        assert_eq!(object_files(&partial.join(".git/objects")), objects);
+        // Control: plain status fetches the missing HEAD tree.
+        git(&partial, &["status", "--porcelain=v2"]);
+        assert_ne!(object_files(&partial.join(".git/objects")), objects);
+    }
+
+    #[test]
     fn timeout_does_not_wait_for_inherited_pipes() {
         let timeout = Duration::from_millis(300);
-        let (_temp, runner) = fake("sleep 5");
+        let (temp, runner) = fake(r#"echo $$ > "$0.pid"; sleep 5"#);
         let runner = runner.with_timeout(timeout);
         let start = Instant::now();
         assert_eq!(
@@ -389,6 +458,15 @@ mod unix {
             Err(GitError::Timeout { after: timeout })
         );
         assert!(start.elapsed() < Duration::from_millis(1500));
+
+        // The killed child is reaped soon afterwards (/proc entries vanish only once reaped).
+        let pid = fs::read_to_string(temp.0.join("fake git.pid")).unwrap();
+        let entry = Path::new("/proc").join(pid.trim());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while entry.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!entry.exists(), "child {pid} was not reaped");
     }
 
     #[test]
@@ -533,6 +611,15 @@ done"#,
                 code: Some(128),
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn maps_disabled_lazy_fetching_to_missing_objects() {
+        let (_temp, runner) = fake("echo 'fatal: lazy fetching disabled' >&2; exit 128");
+        assert!(matches!(
+            run_fake(&runner, GitRunner::version),
+            Err(GitError::MissingObjects { stderr }) if stderr.contains("lazy fetching")
         ));
     }
 

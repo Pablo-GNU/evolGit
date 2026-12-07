@@ -6,7 +6,8 @@
 //! --no-pager -C <dir> --no-optional-locks <typed operation>`.
 //!
 //! Only fixed read-only operations are exposed. Optional locks are disabled so
-//! status won't rewrite the index, and configured fsmonitor hooks are disabled.
+//! status won't rewrite the index; fsmonitor hooks and clean filters are disabled.
+//! `GIT_NO_LAZY_FETCH` blocks partial-clone fetches; Git before 2.44 ignores it.
 //! Repository overrides are removed from the environment, but user config
 //! (including `safe.directory`) is retained. Output remains byte-oriented.
 
@@ -15,6 +16,7 @@ mod process;
 mod tests;
 
 use std::{
+    collections::BTreeSet,
     fmt, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -86,6 +88,9 @@ pub enum GitError {
         code: Option<i32>,
         stderr: String,
     },
+    MissingObjects {
+        stderr: String,
+    },
     Io {
         kind: io::ErrorKind,
         message: String,
@@ -116,6 +121,9 @@ impl fmt::Display for GitError {
                 Some(code) => write!(f, "Git exited with code {code}: {stderr}"),
                 None => write!(f, "Git terminated without an exit code: {stderr}"),
             },
+            Self::MissingObjects { .. } => {
+                f.write_str("Git objects are missing locally; fetch them with Git first")
+            }
             Self::Io { message, .. } => write!(f, "Git I/O error: {message}"),
         }
     }
@@ -194,16 +202,54 @@ impl GitRunner {
     }
 
     pub fn status(&self, worktree_dir: impl AsRef<Path>) -> Result<GitOutput, GitError> {
-        self.execute(
-            worktree_dir.as_ref(),
-            &[
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--untracked-files=all",
-            ],
-        )
+        let dir = worktree_dir.as_ref();
+        // Stale files are rehashed through configured clean filters (programs): blank them.
+        let mut args = Vec::new();
+        for name in self.filter_drivers(dir)? {
+            for variable in ["clean", "process"] {
+                args.extend(["-c".to_owned(), format!("filter.{name}.{variable}=")]);
+            }
+        }
+        let status = "status --porcelain=v2 -z --branch --untracked-files=all";
+        args.extend(status.split(' ').map(String::from));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.execute(dir, &args)
+    }
+
+    /// Names of the filter drivers that configure a clean or process command.
+    fn filter_drivers(&self, dir: &Path) -> Result<BTreeSet<String>, GitError> {
+        let pattern = r"^filter\..*\.(clean|process)$";
+        let output = match self.execute(dir, &["config", "--null", "--get-regexp", pattern]) {
+            Ok(output) => output,
+            Err(GitError::CommandFailed { code: Some(1), .. }) => return Ok(BTreeSet::new()),
+            Err(error) => return Err(error),
+        };
+        let mut names = BTreeSet::new();
+        for record in output.stdout.split(|b| *b == 0) {
+            // Records are `key\nvalue`; a key without a value has no newline.
+            let end = record
+                .iter()
+                .position(|b| *b == b'\n')
+                .unwrap_or(record.len());
+            let key = &record[..end];
+            if key.is_empty() {
+                continue;
+            }
+            let name = std::str::from_utf8(key)
+                .ok()
+                .and_then(|key| key.strip_prefix("filter."))
+                .and_then(|key| {
+                    key.strip_suffix(".clean")
+                        .or_else(|| key.strip_suffix(".process"))
+                })
+                .filter(|name| !name.contains(['=', '\n', '\0']))
+                .ok_or_else(|| {
+                    let message = format!("Git filter name is not safe to override: {key:?}");
+                    GitError::from(io::Error::new(io::ErrorKind::InvalidData, message))
+                })?;
+            names.insert(name.to_owned());
+        }
+        Ok(names)
     }
 
     pub fn rev_parse(
@@ -279,6 +325,9 @@ impl GitRunner {
             end -= 1;
         }
         stderr.truncate(end);
+        if stderr.contains("lazy fetching disabled") || stderr.contains("promisor") {
+            return Err(GitError::MissingObjects { stderr });
+        }
         Err(GitError::CommandFailed { code, stderr })
     }
 
@@ -302,6 +351,7 @@ impl GitRunner {
             .env("LANG", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

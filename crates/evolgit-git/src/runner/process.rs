@@ -26,11 +26,30 @@ pub(super) fn run(
     })?;
     let result = collect(&mut child, start, timeout, limit);
     if result.is_err() {
-        // Reap the direct child even if it exited on its own before kill().
+        // Known gaps: Git's helpers survive this kill; descendants keep pipes open.
         let _ = child.kill();
-        let _ = child.wait();
+        reap(child);
     }
     result
+}
+
+const MAX_REAPERS: usize = 16;
+static REAPERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reaps a killed child off-thread: a Git stuck in uninterruptible I/O must not
+/// block the caller. At the limit the child is left to the OS to reap on exit.
+fn reap(mut child: Child) {
+    if REAPERS.fetch_add(1, Ordering::AcqRel) >= MAX_REAPERS {
+        REAPERS.fetch_sub(1, Ordering::AcqRel);
+        return;
+    }
+    let spawned = thread::Builder::new().spawn(move || {
+        let _ = child.wait();
+        REAPERS.fetch_sub(1, Ordering::AcqRel);
+    });
+    if spawned.is_err() {
+        REAPERS.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 enum Stream {
