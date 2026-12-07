@@ -245,8 +245,9 @@ fn status_does_not_refresh_a_stale_index() {
     drop(tracked);
     let bytes = fs::read(&index).unwrap();
     let mtime = fs::metadata(&index).unwrap().modified().unwrap();
+    git(&repo, &["config", "filter.big.clean", &"x".repeat(1000)]);
 
-    let output = GitRunner::new().status(&repo).unwrap();
+    let output = GitRunner::new().with_max_output(256).status(&repo).unwrap();
     assert!(parse_status(&output.stdout).unwrap().entries.is_empty());
     assert_eq!(fs::read(&index).unwrap(), bytes);
     assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), mtime);
@@ -415,6 +416,20 @@ mod unix {
     }
 
     #[test]
+    fn status_reports_the_filters_it_neutralised() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        fs::write(repo.join(".gitattributes"), "tracked.txt filter=rw\n").unwrap();
+        git(&repo, &["config", "filter.rw.clean", "sed s/a/b/"]);
+        git(&repo, &["add", "--renormalize", "tracked.txt"]);
+        git(&repo, &["commit", "-m", "through the filter"]);
+        make_index_stale(&repo);
+        let output = GitRunner::new().status(&repo).unwrap();
+        assert_eq!(output.neutralised_filters, ["rw"]);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 .M "));
+    }
+
+    #[test]
     fn status_survives_a_required_filter_it_neutralised() {
         let temp = TempDir::new();
         let repo = committed_repo(&temp.0);
@@ -456,14 +471,15 @@ mod unix {
         let (_temp, runner) = fake(
             r#"for arg do
     case "$arg" in
-        config) printf 'filter.x\ny.clean\nv\0filter.ok.clean\nv\0'; exit ;;
+        rev-parse) mkdir -p "$0.git/modules/m"; : > "$0.git/modules/m/config"; printf '%s' "$0.git"; exit ;;
+        config) case "$*" in *--file*) printf 'filter.sub.clean\0' ;; *) printf 'filter.x\ny.clean\0filter.ok.clean\0' ;; esac; exit ;;
         status) printf '%s|%s|%s|%s' "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_0" \
             "$GIT_CONFIG_KEY_2" "$GIT_CONFIG_VALUE_2"; exit ;;
     esac
 done"#,
         );
         let output = run_fake(&runner, |r| r.status(".")).unwrap();
-        assert_eq!(output.stdout, b"3|filter.ok.clean|filter.ok.required|false");
+        assert_eq!(output.stdout, b"6|filter.ok.clean|filter.ok.required|false");
     }
 
     #[test]
@@ -480,7 +496,7 @@ done"#,
         let output = run_fake(&runner, |r| r.status(".")).unwrap();
         assert_eq!(
             output.stdout,
-            b"status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=dirty "
+            b"status --porcelain=v2 -z --branch --untracked-files=all "
         );
     }
 

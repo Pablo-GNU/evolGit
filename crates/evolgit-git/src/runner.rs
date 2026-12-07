@@ -60,6 +60,8 @@ pub struct GitCapabilities {
 pub struct GitOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// Filter drivers overridden for this call: modifications of files using them could not be verified.
+    pub neutralised_filters: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -230,15 +232,13 @@ impl GitRunner {
     /// only the time left after the query, and [`GitError::Timeout`] reports the
     /// whole budget.
     ///
-    /// Status runs with `--ignore-submodules=dirty`, because the filters of a
-    /// submodule's own repository are not queried here. Trade-off: a submodule
-    /// with a changed commit still shows, but uncommitted or untracked content
-    /// inside a submodule is not reported in this slice.
     pub fn status(&self, worktree_dir: impl AsRef<Path>) -> Result<GitOutput, GitError> {
         let dir = worktree_dir.as_ref();
         let start = Instant::now();
         let mut config = Vec::new();
-        for name in self.filter_drivers(dir)? {
+        let drivers = self.filter_drivers(dir, start)?;
+        let neutralised_filters = drivers.iter().map(|d| d.to_string_lossy().into()).collect();
+        for name in drivers {
             for (variable, value) in [("clean", ""), ("process", ""), ("required", "false")] {
                 let mut key = OsString::from("filter.");
                 key.push(&name);
@@ -258,7 +258,6 @@ impl GitRunner {
             "-z",
             "--branch",
             "--untracked-files=all",
-            "--ignore-submodules=dirty",
         ];
         self.execute_within(dir, &args, &config, remaining)
             .map_err(|error| match error {
@@ -267,36 +266,62 @@ impl GitRunner {
                 },
                 error => missing_objects(error),
             })
+            .map(|output| GitOutput {
+                neutralised_filters,
+                ..output
+            })
     }
 
-    /// Names of the filter drivers that configure a clean or process command.
-    fn filter_drivers(&self, dir: &Path) -> Result<BTreeSet<OsString>, GitError> {
-        let pattern = r"^filter\..*\.(clean|process)$";
-        let output = match self.execute(dir, &["config", "--null", "--get-regexp", pattern]) {
+    fn query(&self, dir: &Path, start: Instant, args: &[&str]) -> Result<GitOutput, GitError> {
+        let after = self.timeout;
+        self.execute_within(dir, args, &[], after.saturating_sub(start.elapsed()))
+            .map_err(|error| match error {
+                GitError::Timeout { .. } => GitError::Timeout { after },
+                error => error,
+            })
+    }
+
+    /// Filter drivers with a clean or process command, in the repository's and each submodule's config.
+    fn filter_drivers(&self, dir: &Path, start: Instant) -> Result<BTreeSet<OsString>, GitError> {
+        let mut names = self.filter_names(dir, start, &[])?;
+        let common = self.query(dir, start, &["rev-parse", "--git-common-dir"])?;
+        let common = common.stdout.strip_suffix(b"\n").unwrap_or(&common.stdout);
+        let modules =
+            os_string(common).and_then(|c| std::path::absolute(dir.join(c).join("modules")).ok());
+        let mut configs = Vec::new();
+        module_configs(&modules.unwrap_or_default(), &mut configs);
+        for file in configs.iter().filter_map(|config| config.to_str()) {
+            match self.filter_names(dir, start, &["--file", file]) {
+                Ok(found) => names.extend(found),
+                Err(GitError::CommandFailed { .. }) => {} // unreadable file
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(names)
+    }
+
+    /// Driver names only: command values could fill the output cap.
+    fn filter_names(&self, dir: &Path, start: Instant, extra: &[&str]) -> Names {
+        let mut args = vec!["config", "--null", "--name-only"];
+        args.extend(extra);
+        args.extend(["--get-regexp", r"^filter\..*\.(clean|process)$"]);
+        let output = match self.query(dir, start, &args) {
             Ok(output) => output,
             Err(GitError::CommandFailed { code: Some(1), .. }) => return Ok(BTreeSet::new()),
             Err(error) => return Err(error),
         };
-        let mut names = BTreeSet::new();
-        for record in output.stdout.split(|b| *b == 0) {
-            // Records are `key\nvalue`; a key without a value has no newline. A
-            // subsection cannot hold a newline, so the key ends at the first one.
-            let end = record
-                .iter()
-                .position(|b| *b == b'\n')
-                .unwrap_or(record.len());
-            let name = record[..end]
-                .strip_prefix(b"filter.")
-                .and_then(|key| {
-                    key.strip_suffix(b".clean")
-                        .or_else(|| key.strip_suffix(b".process"))
-                })
-                .and_then(os_string);
-            if let Some(name) = name {
-                names.insert(name);
-            }
-        }
-        Ok(names)
+        Ok(output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|key| !key.contains(&b'\n'))
+            .filter_map(|key| {
+                let key = key.strip_prefix(b"filter.")?;
+                let name = key
+                    .strip_suffix(b".clean")
+                    .or_else(|| key.strip_suffix(b".process"));
+                os_string(name?)
+            })
+            .collect())
     }
 
     pub fn rev_parse(
@@ -481,6 +506,20 @@ fn missing_objects(error: GitError) -> GitError {
             GitError::MissingObjects { stderr }
         }
         error => error,
+    }
+}
+
+type Names = Result<BTreeSet<OsString>, GitError>;
+
+fn module_configs(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, config) = (entry.path(), entry.path().join("config"));
+        if config.is_file() {
+            found.push(config);
+            module_configs(&path.join("modules"), found);
+        } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            module_configs(&path, found);
+        }
     }
 }
 

@@ -4,8 +4,7 @@ use std::{
     process::{Child, Command, ExitStatus},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc::{self, TrySendError},
-        Arc, OnceLock,
+        mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     thread,
     time::{Duration, Instant},
@@ -16,6 +15,7 @@ pub(super) fn run(
     timeout: Duration,
     limit: usize,
 ) -> Result<(ExitStatus, GitOutput), GitError> {
+    sweep(&mut pending(), exited);
     let start = Instant::now();
     let mut child = command.spawn().map_err(|error| {
         let program = || command.get_program().into();
@@ -34,44 +34,33 @@ pub(super) fn run(
     result
 }
 
-const REAPER_QUEUE: usize = 64;
-static REAPER: OnceLock<Option<mpsc::SyncSender<Child>>> = OnceLock::new();
+static PENDING: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+static REAPER: OnceLock<bool> = OnceLock::new();
 
-/// The sender of the one background reaper thread, started on first use.
-/// `None` if the thread could not be spawned.
-fn reaper() -> Option<&'static mpsc::SyncSender<Child>> {
-    REAPER
-        .get_or_init(|| {
-            let (sender, receiver) = mpsc::sync_channel::<Child>(REAPER_QUEUE);
-            thread::Builder::new()
-                .name("git-reaper".into())
-                .spawn(move || {
-                    for mut child in receiver {
-                        let _ = child.wait();
-                    }
-                })
-                .ok()
-                .map(|_| sender)
-        })
-        .as_ref()
+fn exited(child: &mut Child) -> bool {
+    !matches!(child.try_wait(), Ok(None))
 }
 
-/// Hands a killed child to the reaper thread and returns at once: a Git stuck
-/// in uninterruptible I/O must not block the caller. If the queue is full or
-/// the thread is gone, the child gets a single non-blocking `try_wait` (which
-/// reaps it if the kill already took effect) and, if it is still running, is
-/// dropped unreaped. That happens only in the pathological case of
-/// `REAPER_QUEUE` children stuck at once; the OS reaps them when we exit.
-fn reap(mut child: Child) {
-    if let Some(sender) = reaper() {
-        match sender.try_send(child) {
-            Ok(()) => return,
-            Err(TrySendError::Full(returned) | TrySendError::Disconnected(returned)) => {
-                child = returned;
-            }
-        }
-    }
-    let _ = child.try_wait();
+/// Removes the children for which the non-blocking `exited` poll says so.
+pub(super) fn sweep<T>(pending: &mut Vec<T>, exited: impl Fn(&mut T) -> bool) {
+    pending.retain_mut(|child| !exited(child));
+}
+
+fn pending() -> MutexGuard<'static, Vec<Child>> {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Queues a killed child for the reaper thread, which polls each pending child
+/// every 50 ms; without the thread, the next `run` sweeps the queue.
+fn reap(child: Child) {
+    pending().push(child);
+    REAPER.get_or_init(|| {
+        let spawn = thread::Builder::new().spawn(|| loop {
+            sweep(&mut pending(), exited);
+            thread::sleep(Duration::from_millis(50));
+        });
+        spawn.is_ok()
+    });
 }
 
 enum Stream {
@@ -116,6 +105,7 @@ fn collect(
     let mut output = GitOutput {
         stdout: Vec::new(),
         stderr: Vec::new(),
+        neutralised_filters: Vec::new(),
     };
     for _ in 0..2 {
         let (stream, bytes) = receiver

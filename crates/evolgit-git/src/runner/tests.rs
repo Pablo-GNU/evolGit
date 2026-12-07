@@ -141,3 +141,16 @@ fn command_replaces_inherited_config_variables_with_its_own() {
         assert_eq!(get(&env, stale), Some(None), "{stale}");
     }
 }
+
+#[test]
+fn sweep_reaps_every_exited_child_but_never_waits_for_a_stuck_one() {
+    // A `u32` exits on its `n`th poll; `u32::MAX` never does.
+    let poll = |n: &mut u32| {
+        *n = n.saturating_sub(1);
+        *n == 0
+    };
+    let mut pending = vec![u32::MAX];
+    pending.extend((0..100).map(|n| n % 3 + 1));
+    (0..3).for_each(|_| process::sweep(&mut pending, poll));
+    assert_eq!(pending, [u32::MAX - 3]);
+}
