@@ -1,0 +1,22 @@
+{
+  "commonDir": {
+    "display": "/repo/main/.git",
+    "raw": "L3JlcG8vbWFpbi8uZ2l0"
+  },
+  "git": {
+    "supportsPathFormatAbsolute": true,
+    "supportsWorktreeListZ": true,
+    "version": "git version 2.53.0"
+  },
+  "id": "r1",
+  "isLinkedWorktree": false,
+  "kind": "normal",
+  "location": {
+    "kind": "native"
+  },
+  "root": {
+    "display": "/repo/main",
+    "raw": "L3JlcG8vbWFpbg=="
+  },
+  "warnings": []
+}

@@ -1,0 +1,28 @@
+{
+  "commonDir": {
+    "display": "//wsl.localhost/Debian/repo/main/.git",
+    "raw": "Ly93c2wubG9jYWxob3N0L0RlYmlhbi9yZXBvL21haW4vLmdpdA=="
+  },
+  "git": {
+    "supportsPathFormatAbsolute": true,
+    "supportsWorktreeListZ": true,
+    "version": "git version 2.53.0"
+  },
+  "id": "r2",
+  "isLinkedWorktree": true,
+  "kind": "normal",
+  "location": {
+    "distro": "Debian",
+    "kind": "wslUnc"
+  },
+  "root": {
+    "display": "//wsl.localhost/Debian/repo/topic",
+    "raw": "Ly93c2wubG9jYWxob3N0L0RlYmlhbi9yZXBvL3RvcGlj"
+  },
+  "warnings": [
+    {
+      "code": "wsl_unc_path",
+      "distro": "Debian"
+    }
+  ]
+}

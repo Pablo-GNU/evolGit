@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "identifier": "io.github.pablo-gnu.evolgit",
   "build": {
-    "frontendDist": "./placeholder"
+    "frontendDist": "./frontend"
   },
   "app": {
     "withGlobalTauri": false,

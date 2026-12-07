@@ -9,6 +9,9 @@ license = "MIT"
 publish = false
 authors = ["Pablo-GNU"]
 
+[workspace.dependencies]
+tauri-plugin-dialog = "2"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

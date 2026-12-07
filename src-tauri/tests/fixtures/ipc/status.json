@@ -1,0 +1,65 @@
+{
+  "branch": {
+    "aheadBehind": {
+      "ahead": 1,
+      "behind": 2
+    },
+    "head": {
+      "kind": "named",
+      "name": "topic"
+    },
+    "oid": "0123456789abcdef0123456789abcdef01234567",
+    "upstream": "origin/topic"
+  },
+  "groups": {
+    "conflicted": [
+      {
+        "kind": "bothModified",
+        "path": {
+          "display": "tracked.txt",
+          "raw": "dHJhY2tlZC50eHQ="
+        }
+      }
+    ],
+    "staged": [
+      {
+        "kind": "renamed",
+        "originalPath": {
+          "display": "rename me.txt",
+          "raw": "cmVuYW1lIG1lLnR4dA=="
+        },
+        "path": {
+          "display": "renamed file.txt",
+          "raw": "cmVuYW1lZCBmaWxlLnR4dA=="
+        }
+      }
+    ],
+    "unstaged": [
+      {
+        "kind": "modified",
+        "path": {
+          "display": "renamed file.txt",
+          "raw": "cmVuYW1lZCBmaWxlLnR4dA=="
+        }
+      }
+    ],
+    "untracked": [
+      {
+        "display": "new file.txt",
+        "raw": "bmV3IGZpbGUudHh0"
+      }
+    ]
+  },
+  "worktree": {
+    "branch": "refs/heads/topic",
+    "detached": false,
+    "existsOnDisk": true,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "isSelectedRoot": false,
+    "kind": "linked",
+    "path": {
+      "display": "/repo/topic",
+      "raw": "L3JlcG8vdG9waWM="
+    }
+  }
+}

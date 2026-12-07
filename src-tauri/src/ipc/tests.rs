@@ -12,10 +12,7 @@ use evolgit_git::GitRunner;
 
 use super::{
     base64,
-    dto::{
-        AheadBehindDto, BranchDto, BranchHeadDto, ConflictDto, FileChangeDto, GitDto, GroupsDto,
-        LocationDto, PathDto, ReasonDto, RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto,
-    },
+    dto::{BranchHeadDto, LocationDto},
     error::IpcError,
     handlers::{close_repository, list_worktrees, open_repository, worktree_status, AppState},
 };
@@ -354,7 +351,7 @@ fn base64_standard_padded_and_strict() {
 }
 
 #[test]
-fn shell_only_allows_read_only_app_commands() {
+fn shell_only_allows_read_only_app_commands_and_folder_open() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
@@ -365,6 +362,7 @@ fn shell_only_allows_read_only_app_commands() {
             "allow-list-worktrees",
             "allow-worktree-status",
             "allow-close-repository",
+            "dialog:allow-open",
         ])
     );
     assert!(capability.get("remote").is_none());
@@ -374,116 +372,14 @@ fn shell_only_allows_read_only_app_commands() {
     assert_eq!(config["app"]["withGlobalTauri"], false);
     assert!(config.get("plugins").is_none());
     let csp = config["app"]["security"]["csp"].as_str().unwrap();
-    assert!(csp
-        .split("; ")
-        .any(|directive| directive == "default-src 'self'"));
+    for required in [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self'",
+    ] {
+        assert!(csp.split("; ").any(|directive| directive == required));
+    }
     for forbidden in ["unsafe-eval", "unsafe-inline", "*"] {
         assert!(!csp.contains(forbidden), "CSP contains {forbidden}");
     }
-}
-
-#[test]
-fn dto_json_contract() {
-    let path = || PathDto {
-        display: "/a".into(),
-        raw: "L2E=".into(),
-    };
-    let repository = RepositoryDto {
-        id: "r1".into(),
-        root: path(),
-        common_dir: path(),
-        kind: "normal",
-        is_linked_worktree: true,
-        location: LocationDto::WslUnc {
-            distro: "Debian".into(),
-        },
-        warnings: vec![
-            WarningDto::WslUncPath {
-                distro: "Debian".into(),
-            },
-            WarningDto::SlowWindowsMount,
-        ],
-        git: GitDto {
-            version: "git version 2.53.0".into(),
-            supports_path_format_absolute: true,
-            supports_worktree_list_z: true,
-        },
-    };
-    assert_eq!(
-        serde_json::to_string(&repository).unwrap(),
-        concat!(
-            r#"{"id":"r1","root":{"display":"/a","raw":"L2E="},"commonDir":{"display":"/a","raw":"L2E="},"kind":"normal","isLinkedWorktree":true,"#,
-            r#""location":{"kind":"wslUnc","distro":"Debian"},"warnings":[{"code":"wsl_unc_path","distro":"Debian"},{"code":"slow_windows_mount"}],"#,
-            r#""git":{"version":"git version 2.53.0","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#
-        ),
-    );
-    let worktree = WorktreeDto {
-        path: path(),
-        head: Some("oid".into()),
-        branch: Some("refs/heads/main".into()),
-        kind: "linked",
-        detached: false,
-        locked: Some(ReasonDto {
-            reason: Some("keep".into()),
-        }),
-        prunable: Some(ReasonDto { reason: None }),
-        exists_on_disk: true,
-        is_selected_root: false,
-    };
-    let status = WorktreeStatusDto {
-        branch: BranchDto {
-            oid: Some("oid".into()),
-            head: BranchHeadDto::Named {
-                name: "main".into(),
-            },
-            upstream: Some("origin/main".into()),
-            ahead_behind: Some(AheadBehindDto {
-                ahead: 1,
-                behind: 2,
-            }),
-        },
-        groups: GroupsDto {
-            staged: vec![FileChangeDto {
-                path: path(),
-                kind: "renamed",
-                original_path: Some(path()),
-            }],
-            unstaged: vec![FileChangeDto {
-                path: path(),
-                kind: "modified",
-                original_path: None,
-            }],
-            untracked: vec![path()],
-            conflicted: vec![ConflictDto {
-                path: path(),
-                kind: "bothModified",
-            }],
-        },
-        worktree,
-    };
-    assert_eq!(
-        serde_json::to_string(&status).unwrap(),
-        concat!(
-            r#"{"branch":{"oid":"oid","head":{"kind":"named","name":"main"},"upstream":"origin/main","aheadBehind":{"ahead":1,"behind":2}},"#,
-            r#""groups":{"staged":[{"path":{"display":"/a","raw":"L2E="},"kind":"renamed","originalPath":{"display":"/a","raw":"L2E="}}],"#,
-            r#""unstaged":[{"path":{"display":"/a","raw":"L2E="},"kind":"modified"}],"untracked":[{"display":"/a","raw":"L2E="}],"#,
-            r#""conflicted":[{"path":{"display":"/a","raw":"L2E="},"kind":"bothModified"}]},"#,
-            r#""worktree":{"path":{"display":"/a","raw":"L2E="},"head":"oid","branch":"refs/heads/main","kind":"linked","detached":false,"#,
-            r#""locked":{"reason":"keep"},"prunable":{},"existsOnDisk":true,"isSelectedRoot":false}}"#
-        ),
-    );
-    assert_eq!(
-        serde_json::to_string(&BranchDto {
-            oid: None,
-            head: BranchHeadDto::Unknown,
-            upstream: None,
-            ahead_behind: None
-        })
-        .unwrap(),
-        r#"{"head":{"kind":"unknown"}}"#
-    );
-    assert_eq!(
-        serde_json::to_string(&IpcError::new("invalid_path", "Bad path")).unwrap(),
-        r#"{"code":"invalid_path","message":"Bad path"}"#
-    );
 }

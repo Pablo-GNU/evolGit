@@ -7,6 +7,7 @@
     "allow-open-repository",
     "allow-list-worktrees",
     "allow-worktree-status",
-    "allow-close-repository"
+    "allow-close-repository",
+    "dialog:allow-open"
   ]
 }

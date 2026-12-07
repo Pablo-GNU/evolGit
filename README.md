@@ -6,13 +6,16 @@ EvolGit is a desktop Git client in development. Its first app slice will use the
 
 - `crates/evolgit-git/`: Git CLI runner and parsers.
 - `crates/evolgit-core/`: environment model, repository services, and errors.
-- `src-tauri/`: Tauri 2 desktop shell and read-only IPC handlers. The placeholder page will be replaced by the planned `ui/` frontend.
+- `src-tauri/`: Tauri 2 desktop shell and read-only IPC handlers.
+- `ui/`: Vite/TypeScript frontend and typed IPC client.
 - `design/`: offline desktop prototype; `tests/design/`: [prototype tests](tests/design/README.md).
 - `odd/`: plans and task tracking.
 
 ## Build and test
 
-Run these commands from the repository root.
+Run these commands from the repository root. For the frontend, install Node.js 24 and pnpm 11.
+
+Build the UI before the app to embed it in the desktop binary. Without a UI build, Cargo creates a stub page when `src-tauri/frontend/` is absent, so Rust builds and tests do not require Node. Offline installs/builds require the locked dependencies to be in the local caches.
 
 ### Linux
 
@@ -23,25 +26,35 @@ sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libsoup-3.0-de
 ```
 
 ```sh
+pnpm --dir ui install --offline
+pnpm --dir ui build
+pnpm --dir ui test
+pnpm --dir ui typecheck
+
 . ~/.cargo/env
 cargo build -p evolgit-app --offline
-cargo test -p evolgit-app
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p evolgit-app --offline
+cargo test --workspace --offline
+cargo clippy --workspace --all-targets --offline -- -D warnings
 cargo fmt --all --check
 ```
 
-The offline build requires the locked dependencies to be in the local Cargo cache. The app tests run Git against disposable repositories and do not open a window. Window startup (including the minimal capability) and real WebView IPC are unverified.
+The app tests run Git against disposable repositories and do not open a window. Window startup and real WebView IPC are unverified, as is the folder picker on Windows.
 
 ### Windows PowerShell — unverified
 
 Install Git for Windows and stable Rust with the MSVC toolchain, including the `rustfmt` and `clippy` components. Install Visual Studio Build Tools with **Desktop development with C++** and the **Microsoft Edge WebView2 Runtime**.
 
 ```powershell
+pnpm --dir ui install --offline
+pnpm --dir ui build
+pnpm --dir ui test
+pnpm --dir ui typecheck
+
 cargo build -p evolgit-app --offline
-cargo test -p evolgit-app
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p evolgit-app --offline
+cargo test --workspace --offline
+cargo clippy --workspace --all-targets --offline -- -D warnings
 cargo fmt --all --check
 ```
 
