@@ -1,6 +1,6 @@
 # EvolGit — first implementation slice: local worktrees
 Scope: open and inspect local Git worktrees on native Windows and Linux; no repository writes, hosted accounts, or WSL agent in this slice.
-Resume: follow [the technical plan](evolgit.md#technical-plan) and use the read-only Workbench prototype as the UI contract. This is a tracking document; implementation is pending.
+Resume: follow [the technical plan](evolgit.md#technical-plan) and use the read-only Workbench prototype as the UI contract. This is a tracking document; implemented and verified on Linux, Windows verification pending (see [Windows checklist](#windows-checklist-for-the-user)).
 
 ## Specs
 - <a id="s1"></a>S1 — Plan scope: “open an existing repository, list its worktrees, and inspect staged, unstaged, untracked, and conflicted files in the selected worktree. Prove this read-only flow on native Windows and Linux first, then run the same contract through the WSL agent. No hosted account is needed for local Git.”
@@ -10,14 +10,15 @@ Resume: follow [the technical plan](evolgit.md#technical-plan) and use the read-
 - <a id="s5"></a>S5 — Design source: “the UI of this slice follows `design/evolgit-desktop/01-workbench.html` (worktree list, changes grouped as staged/unstaged/untracked/conflicted, theme tokens) read-only subset only.”
 
 ## Tasks
-- T1 · [S2](#s2), [S3](#s3) · pending · Scaffold root `Cargo.toml`, `crates/evolgit-git` and `crates/evolgit-core` with empty modules and one smoke test each; add rustfmt/clippy config, `.gitignore` for `target` and `node_modules`, and a README with Linux and Windows build/test commands; `cargo test --workspace` passes · route: writer · commit: not created.
-- T2 · [S2](#s2) · pending · Parse `git worktree list --porcelain -z`: main, linked, bare, detached, locked with reason, and prunable with reason; paths with spaces, newlines, and non-UTF-8 bytes; fixture tests (RED first) · route: writer · commit: not created.
-- T3 · [S2](#s2) · pending · Parse `git status --porcelain=v2 -z --branch`: ordinary, renamed/copied pairs, unmerged `u` records with stage modes, untracked, ignored off, and branch headers (oid, head, upstream, ahead/behind); return typed staged, unstaged, untracked, and conflicted groups; fixture tests (RED first) · route: writer · commit: not created.
-- T4 · [S2](#s2), [S4](#s4) · pending · Run Git using argument arrays, explicit `-C <worktree>`, `--no-optional-locks`, and a sanitised environment (`LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`, no pager); enforce a timeout and output size cap; probe `git --version`, check the minimum version, and report missing Git as a typed error; integration tests against disposable repositories using real Git · route: writer · commit: not created.
-- T5 · [S1](#s1), [S2](#s2), [S4](#s4) · pending · Implement the repository service in `evolgit-core`: `open_repository(path)` validates main, linked, or bare repositories, resolves the top-level where applicable and the common directory, and normalises the path; `list_worktrees` and `worktree_status(worktree path)` return typed DTOs and typed errors (not a repository, Git missing, path outside, worktree prunable or missing); integration tests with real Git, including linked worktrees and conflicts · route: writer · commit: not created.
-- T6 · [S3](#s3) · pending · Scaffold Tauri 2 in `src-tauri` with IPC commands `open_repository`, `list_worktrees`, and `worktree_status`; use a strict capability allowlist (no shell, filesystem, or HTTP plugins), revalidate inputs in Rust, and map errors to stable codes; run `cargo test` for command handlers without a GUI · route: writer · commit: not created.
-- T7 · [S5](#s5) · pending · Scaffold Vite and TypeScript in `ui/`; copy the prototype’s theme tokens (EvolGit default and Catppuccin variants through the same runtime); render the worktree sidebar and the selected worktree’s grouped changes and upstream state from IPC; use the prototype’s wording for empty/error states, provide keyboard navigation in both lists, and use a typed IPC client; test the view-model code with Vitest · route: writer · commit: not created.
-- T8 · [S1](#s1) · pending · Verify the read-only flow on native Linux with real Git (disposable repositories and a copy of this repository’s worktrees); Windows user checklist: run `cargo test` and `tauri dev`, open a repository on `C:\`, then try a Debian WSL UNC path only to confirm the warning, not to prove WSL support; update [Unverified assumptions](evolgit.md#unverified-assumptions) with what was and was not verified · route: parent + user · commit: not created.
+- T1 · [S2](#s2), [S3](#s3) · done · Scaffold root `Cargo.toml`, `crates/evolgit-git` and `crates/evolgit-core` with empty modules and one smoke test each; add rustfmt/clippy config, `.gitignore` for `target` and `node_modules`, and a README with Linux and Windows build/test commands; `cargo test --workspace` passes · route: writer · commit: 84588cf.
+- T2 · [S2](#s2) · done · Parse `git worktree list --porcelain -z`: main, linked, bare, detached, locked with reason, and prunable with reason; paths with spaces, newlines, and non-UTF-8 bytes; fixture tests (RED first) · route: writer · commit: 76f6122.
+- T3 · [S2](#s2) · done · Parse `git status --porcelain=v2 -z --branch`: ordinary, renamed/copied pairs, unmerged `u` records with stage modes, untracked, ignored off, and branch headers (oid, head, upstream, ahead/behind); return typed staged, unstaged, untracked, and conflicted groups; fixture tests (RED first) · route: writer · commit: 5b30615.
+- T4 · [S2](#s2), [S4](#s4) · done · Run Git using argument arrays, explicit `-C <worktree>`, `--no-optional-locks`, and a sanitised environment (`LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`, no pager); enforce a timeout and output size cap; probe `git --version`, check the minimum version, and report missing Git as a typed error; integration tests against disposable repositories using real Git · route: writer · commit: 1ff93b5.
+- T5 · [S1](#s1), [S2](#s2), [S4](#s4) · done · Implement the repository service in `evolgit-core`: `open_repository(path)` validates main, linked, or bare repositories, resolves the top-level where applicable and the common directory, and normalises the path; `list_worktrees` and `worktree_status(worktree path)` return typed DTOs and typed errors (not a repository, Git missing, path outside, worktree prunable or missing); integration tests with real Git, including linked worktrees and conflicts · route: writer · commit: dfa485a.
+- T6 · [S3](#s3) · done · Scaffold Tauri 2 in `src-tauri` with IPC commands `open_repository`, `list_worktrees`, and `worktree_status`; use a strict capability allowlist (no shell, filesystem, or HTTP plugins), revalidate inputs in Rust, and map errors to stable codes; run `cargo test` for command handlers without a GUI · route: writer · commit: 185ea95.
+- T7 · [S5](#s5) · done · Scaffold Vite and TypeScript in `ui/`; copy the prototype’s theme tokens (EvolGit default and Catppuccin variants through the same runtime); render the worktree sidebar and the selected worktree’s grouped changes and upstream state from IPC; use the prototype’s wording for empty/error states, provide keyboard navigation in both lists, and use a typed IPC client; test the view-model code with Vitest · route: writer · executed as T7a and T7b. T7a: UI scaffold, typed IPC contract with Rust/TypeScript shared JSON fixtures, dialog plugin limited to `dialog:allow-open`, build integration · commit: 4a1537e, plus the flaky-test fix c546880. T7b: view models, five themes, rendering, mock IPC build · commit: 53c1905.
+- T8a · [S1](#s1), [S4](#s4) · done · Add the opt-in smoke test `crates/evolgit-core/tests/smoke_real_repository.rs`: it runs the public service API on a real repository (`EVOLGIT_SMOKE_REPO`), prints a timing line per call and ends with `READ-ONLY CHECK: OK` · route: writer · commit: be1b4aa.
+- T8 · [S1](#s1) · partial (Linux verified; Windows pending the user) · Verify the read-only flow on native Linux with real Git (disposable repositories and a copy of this repository’s worktrees); Windows user checklist: run `cargo test` and `tauri dev`, open a repository on `C:\`, then try a Debian WSL UNC path only to confirm the warning, not to prove WSL support; update [Unverified assumptions](evolgit.md#unverified-assumptions) with what was and was not verified · route: parent + user · commit: not created (docs only; see L4–L6 and the Windows checklist).
 
 Dependencies: T1 → T2, T3, T4 → T5 → T6 → T7 → T8. T2/T3/T4 may run in parallel only while they touch disjoint module files.
 
@@ -43,3 +44,52 @@ Orchestrator decisions; revisable as implementation evidence comes in.
 ## Log
 - L1 — “todo ok. commitea y empieza”
 - L2 — Environment facts supplied by the user and verified: Windows with Debian on WSL 2 (`wsl -l -v`: `Debian Running 2`); Git for Windows `2.54.0.windows.1`; Rust stable `rustc 1.99.1`, host `x86_64-pc-windows-msvc`; Debian Git `2.47.3`. Native Linux: Ubuntu 26.04, Git `2.53.0`, rustup stable `1.100.1`, Node 24, pnpm 11; `webkit2gtk-4.1`, `libsoup-3.0`, `gtk+-3.0`, `librsvg2-dev`, and `libayatana-appindicator3-dev` are installed; no display (session `tty`). Repositories live on Windows, inside Debian WSL, and on Linux. Visual Studio Build Tools and WebView2 on Windows are not yet verified.
+- L3 — Decisions taken during execution: Tauri 2.13.0, tauri-build 2.8.0, dialog plugin 2.9.0, Vite 8.4.1, TypeScript 7.0.2, Vitest 5.1.2. The UI works with opaque repository ids and base64 `PathDto{display,raw}`. Core re-validates every worktree path against a fresh listing (`PathOutsideRepository`). Stable error codes are an IPC contract pinned by tests. The Git runner exposes only typed read-only operations, with `--no-optional-locks`, a sanitised environment, a timeout and an output cap. The UI is verified in headless Chrome through a mock IPC build (`pnpm --dir ui build:mock`) because this Linux has no display.
+- L4 — Evidence: 87 Rust tests passing (2 ignored: the opt-in smoke test and a fork stress test); 97 Vitest tests; axe-core 30 runs (5 themes × 6 states) with 0 violations; the smoke test run on this repository and on a disposable repository with a linked worktree and a merge conflict, each printing `READ-ONLY CHECK: OK`. No write command is exposed to the UI.
+- L5 — Problems found and fixed: the ETXTBSY flake in the fake-git tests (68 of 1,600 runs before the fix; the production runner was untouched); the UI header lacked an h1 and the WSL banner sat outside a landmark (axe); background writers stall on “Allow access outside the session worktree?” when they read or write outside the repository, so the parent pre-fetches dependency downloads and tells writers to stay inside the repository.
+- L6 — UNVERIFIED: the real WebView and window (no display here); the whole Windows side (Build Tools, WebView2, `CREATE_NO_WINDOW`, drive and UNC paths, the `\\wsl.localhost` warning, Git for Windows 2.54 behaviour); the dialog plugin on Windows; performance on large repositories; `index.lock` contention with real editors.
+
+## Windows checklist (for the user)
+Run these in PowerShell. Each step lists the expected result and the assumption it verifies. Already confirmed on this machine: rustc 1.99.1, Git 2.54.0.windows.1, Debian WSL 2 with git 2.47.3.
+
+1. Prerequisites.
+   ```powershell
+   git --version
+   rustc --version
+   rustup show
+   node --version
+   pnpm --version
+   & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+   (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv
+   ```
+   Needed: Git for Windows; Rust host `x86_64-pc-windows-msvc`; Visual Studio Build Tools with the ‘Desktop development with C++’ workload (`vswhere` prints an install path); WebView2 Runtime (the last command prints a version; present by default on Windows 11); Node 22+ and pnpm. Expected: every command prints a version or path. Verifies: Build Tools and WebView2 prerequisites (L2, L6).
+2. Get the branch `feat/slice-1-local-worktrees`.
+   ```powershell
+   git fetch origin
+   git switch feat/slice-1-local-worktrees
+   git log --oneline -3
+   ```
+   Expected: the top commit is `be1b4aa` or a later docs commit. If the branch is not on the remote yet, pushing it is your decision. Verifies: nothing; it fixes the code under test.
+3. Rust tests.
+   ```powershell
+   cargo test --workspace
+   ```
+   Expected: the build finishes and no test fails; report the totals (passed / failed / ignored). Some unix-only tests are skipped on Windows by design, so the passed total will be lower than Linux’s 87. Verifies: the runner, parsers and core on Git for Windows 2.54, `CREATE_NO_WINDOW`, and drive paths.
+4. Smoke test (read-only, ignored by default).
+   ```powershell
+   $env:EVOLGIT_SMOKE_REPO='C:\src\repo'; cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture
+   $env:EVOLGIT_SMOKE_REPO='\\wsl.localhost\Debian\home\<user>\repo'; cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture
+   ```
+   Then, inside Debian (bash, from the README):
+   ```sh
+   EVOLGIT_SMOKE_REPO=~/src/repo cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture
+   ```
+   Expected: the `C:\` run ends with `READ-ONLY CHECK: OK` and fast timings. The `\\wsl.localhost` run shows the `WslUncPath` warning and slow timings (expected; this is not WSL support). The Debian run ends with `READ-ONLY CHECK: OK`. Verifies: drive and UNC path handling, the UNC warning, the timing on the slow path, and the read-only proof on real repositories.
+5. The app.
+   ```powershell
+   pnpm --dir ui install
+   pnpm --dir ui build
+   cargo run -p evolgit-app
+   ```
+   Expected: the window opens. Open a repository with Open… (folder dialog) and with the path field, then check: the worktree list; grouped changes; conflicts first; keyboard (arrows, Home/End, Enter, F5, Ctrl+O). Themes via `?theme=` are not available in the app; only the stored preference applies. Verifies: the real WebView and window, the dialog plugin (`dialog:allow-open`) on Windows, and the IPC on the real shell.
+6. If something fails, copy back: the whole smoke report (from the `git:` line to the `READ-ONLY CHECK` line, or the failure message), `git --version`, `rustc --version`, the exact error text, and the Windows version (`winver` or `[System.Environment]::OSVersion`) and whether the path is native, `\\wsl.localhost`, or `/mnt/c`.
