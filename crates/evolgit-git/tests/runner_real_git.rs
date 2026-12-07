@@ -259,29 +259,113 @@ fn status_does_not_refresh_a_stale_index() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::time::Instant;
 
-    fn script(path: &Path, body: &str) -> PathBuf {
-        fs::write(path, format!("#!/bin/sh\n{body}\n"))
+    fn script(name: &str, body: &str, mode: u32) -> (TempDir, PathBuf) {
+        let temp = TempDir::new();
+        let path = temp.0.join(name);
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(mode)
+            .open(&path)
+            .unwrap_or_else(|error| panic!("create {path:?}: {error}"));
+        file.write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
             .unwrap_or_else(|error| panic!("write {path:?}: {error}"));
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .unwrap_or_else(|error| panic!("make {path:?} executable: {error}"));
-        path.to_owned()
+        file.sync_all()
+            .unwrap_or_else(|error| panic!("sync {path:?}: {error}"));
+        drop(file);
+        (temp, path)
     }
 
-    fn fake(temp: &TempDir, body: &str) -> GitRunner {
-        GitRunner::new().with_program(script(&temp.0.join("fake git"), body))
+    fn fake(body: &str) -> (TempDir, GitRunner) {
+        let (temp, path) = script("fake git", body, 0o755);
+        (temp, GitRunner::new().with_program(path))
+    }
+
+    fn run_fake<T>(
+        runner: &GitRunner,
+        run: impl Fn(&GitRunner) -> Result<T, GitError>,
+    ) -> Result<T, GitError> {
+        const MAX_RETRIES: usize = 20;
+        let mut retries = 0;
+        loop {
+            match run(runner) {
+                // A concurrent fork can inherit the fixture's write fd until exec.
+                Err(GitError::Io {
+                    kind: std::io::ErrorKind::ExecutableFileBusy,
+                    message,
+                }) => {
+                    assert!(
+                        retries < MAX_RETRIES,
+                        "fake Git executable still busy after {MAX_RETRIES} retries: {message}"
+                    );
+                    retries += 1;
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    // Scheduling-dependent; run with `cargo test -p evolgit-git --offline --test
+    // runner_real_git fake_program_fork_stress -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn fake_program_fork_stress() {
+        const WORKERS: usize = 8;
+        const TRIALS: usize = 200;
+        let start = std::sync::Barrier::new(WORKERS + 4);
+        let failures: usize = std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..1000 {
+                        assert!(Command::new("true").status().unwrap().success());
+                    }
+                });
+            }
+            let workers: Vec<_> = (0..WORKERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        (0..TRIALS)
+                            .filter(|_| {
+                                let (_temp, runner) = fake("printf ok");
+                                match run_fake(&runner, GitRunner::version) {
+                                    Ok(output) => {
+                                        assert_eq!(output.stdout, b"ok");
+                                        false
+                                    }
+                                    Err(GitError::Io {
+                                        kind: std::io::ErrorKind::ExecutableFileBusy,
+                                        ..
+                                    }) => true,
+                                    Err(error) => {
+                                        panic!("unexpected fake program error: {error:?}")
+                                    }
+                                }
+                            })
+                            .count()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .sum()
+        });
+        eprintln!("ETXTBSY: {failures}/{} fake program runs", WORKERS * TRIALS);
+        assert_eq!(failures, 0);
     }
 
     #[test]
     fn status_disables_configured_fsmonitor() {
         let temp = TempDir::new();
         let repo = committed_repo(&temp.0);
-        let hook = script(
-            &temp.0.join("fsmonitor"),
-            r#"printf invoked > "$0.invoked""#,
-        );
+        let (_hook_temp, hook) = script("fsmonitor", r#"printf invoked > "$0.invoked""#, 0o755);
         let marker = hook.with_extension("invoked");
         git(&repo, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
 
@@ -296,63 +380,68 @@ mod unix {
 
     #[test]
     fn timeout_does_not_wait_for_inherited_pipes() {
-        let temp = TempDir::new();
         let timeout = Duration::from_millis(300);
-        let runner = fake(&temp, "sleep 5").with_timeout(timeout);
+        let (_temp, runner) = fake("sleep 5");
+        let runner = runner.with_timeout(timeout);
         let start = Instant::now();
-        assert_eq!(runner.version(), Err(GitError::Timeout { after: timeout }));
+        assert_eq!(
+            run_fake(&runner, GitRunner::version),
+            Err(GitError::Timeout { after: timeout })
+        );
         assert!(start.elapsed() < Duration::from_millis(1500));
     }
 
     #[test]
     fn timeout_also_applies_after_both_pipes_close() {
-        let temp = TempDir::new();
         let timeout = Duration::from_millis(300);
-        let runner = fake(&temp, "exec 1>&- 2>&-; exec sleep 5").with_timeout(timeout);
+        let (_temp, runner) = fake("exec 1>&- 2>&-; exec sleep 5");
+        let runner = runner.with_timeout(timeout);
         let start = Instant::now();
-        assert_eq!(runner.version(), Err(GitError::Timeout { after: timeout }));
+        assert_eq!(
+            run_fake(&runner, GitRunner::version),
+            Err(GitError::Timeout { after: timeout })
+        );
         assert!(start.elapsed() < Duration::from_millis(1500));
     }
 
     #[test]
     fn enforces_one_output_cap_across_both_streams() {
-        let temp = TempDir::new();
-        let runner = fake(&temp, "printf 12345; printf 67890 >&2");
-        let output = runner.clone().with_max_output(10).version().unwrap();
+        let (_temp, runner) = fake("printf 12345; printf 67890 >&2");
+        let output = run_fake(&runner.clone().with_max_output(10), GitRunner::version).unwrap();
         assert_eq!(output.stdout, b"12345");
         assert_eq!(output.stderr, b"67890");
         assert_eq!(
-            runner.with_max_output(9).version(),
+            run_fake(&runner.with_max_output(9), GitRunner::version),
             Err(GitError::OutputTooLarge { limit: 9 })
         );
     }
 
     #[test]
     fn oversized_output_does_not_wait_for_process_exit() {
-        let temp = TempDir::new();
-        let runner = fake(&temp, "printf 1234567890; exec sleep 5")
+        let (_temp, runner) = fake("printf 1234567890; exec sleep 5");
+        let runner = runner
             .with_timeout(Duration::from_secs(2))
             .with_max_output(8);
         let start = Instant::now();
-        assert_eq!(runner.version(), Err(GitError::OutputTooLarge { limit: 8 }));
+        assert_eq!(
+            run_fake(&runner, GitRunner::version),
+            Err(GitError::OutputTooLarge { limit: 8 })
+        );
         assert!(start.elapsed() < Duration::from_millis(1500));
     }
 
     #[test]
     fn drains_stderr_while_stdout_is_still_open() {
-        let temp = TempDir::new();
-        let output = fake(
-            &temp,
+        let (_temp, runner) = fake(
             r#"i=0
 while [ "$i" -lt 8192 ]; do
     printf 0123456789abcdef >&2
     i=$((i + 1))
 done
 printf 'done\377'"#,
-        )
-        .with_timeout(Duration::from_secs(2))
-        .version()
-        .unwrap();
+        );
+        let runner = runner.with_timeout(Duration::from_secs(2));
+        let output = run_fake(&runner, GitRunner::version).unwrap();
         assert_eq!(output.stdout, b"done\xff");
         assert_eq!(output.stderr.len(), 128 * 1024);
     }
@@ -367,23 +456,24 @@ printf 'done\377'"#,
 
     #[test]
     fn permission_denied_returns_not_executable() {
-        let temp = TempDir::new();
-        let program = temp.0.join("not executable");
-        fs::write(&program, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).unwrap();
+        let (_temp, program) = script("not executable", "", 0o600);
         let runner = GitRunner::new().with_program(program.clone());
-        assert_eq!(runner.probe(), Err(GitError::NotExecutable { program }));
+        assert_eq!(
+            run_fake(&runner, GitRunner::probe),
+            Err(GitError::NotExecutable { program })
+        );
     }
 
     #[test]
     fn rejects_git_without_nul_worktree_lists() {
-        let temp = TempDir::new();
+        let (_old_temp, old_runner) = fake("echo 'git version 2.20.0'");
         assert!(matches!(
-            fake(&temp, "echo 'git version 2.20.0'").probe(),
+            run_fake(&old_runner, GitRunner::probe),
             Err(GitError::GitTooOld { found, required: MIN_GIT_VERSION })
                 if (found.major, found.minor, found.patch) == (2, 20, 0)
         ));
-        let minimum = fake(&temp, "echo 'git version 2.36.0'").probe().unwrap();
+        let (_minimum_temp, minimum_runner) = fake("echo 'git version 2.36.0'");
+        let minimum = run_fake(&minimum_runner, GitRunner::probe).unwrap();
         assert!(minimum.supports_worktree_list_z && minimum.supports_path_format_absolute);
     }
 
@@ -391,18 +481,15 @@ printf 'done\377'"#,
     fn only_uses_path_format_on_supported_git_versions() {
         let temp = TempDir::new();
         for minor in [30, 31] {
-            let runner = fake(
-                &temp,
-                &format!(
-                    r#"for arg do
+            let (_program_temp, runner) = fake(&format!(
+                r#"for arg do
     case "$arg" in
         --version) echo 'git version 2.{minor}.0'; exit ;;
         rev-parse) shift; printf '%s' "$1"; exit ;;
     esac
     shift
 done"#,
-                ),
-            );
+            ));
             for (query, option) in [
                 (RevParseQuery::ShowToplevel, "--show-toplevel"),
                 (RevParseQuery::GitCommonDir, "--git-common-dir"),
@@ -412,7 +499,7 @@ done"#,
                 } else {
                     option
                 };
-                let output = runner.rev_parse(&temp.0, query).unwrap();
+                let output = run_fake(&runner, |r| r.rev_parse(&temp.0, query)).unwrap();
                 assert_eq!(
                     output.stdout,
                     expected.as_bytes(),
@@ -426,18 +513,22 @@ done"#,
     fn classifies_only_exit_128_with_the_c_locale_diagnostic() {
         let temp = TempDir::new();
         let body = "echo 'fatal: detected dubious ownership' >&2;";
+        let status = |r: &GitRunner| r.status(&temp.0);
+        let (_dubious_temp, dubious_runner) = fake(&format!("{body} exit 128"));
         assert_eq!(
-            fake(&temp, &format!("{body} exit 128")).status(&temp.0),
+            run_fake(&dubious_runner, status),
             Err(GitError::DubiousOwnership {
                 dir: temp.0.clone()
             })
         );
+        let (_exit_one_temp, exit_one_runner) = fake(&format!("{body} exit 1"));
         assert!(matches!(
-            fake(&temp, &format!("{body} exit 1")).status(&temp.0),
+            run_fake(&exit_one_runner, status),
             Err(GitError::CommandFailed { code: Some(1), .. })
         ));
+        let (_unsafe_temp, unsafe_runner) = fake("echo 'fatal: unsafe repository' >&2; exit 128");
         assert!(matches!(
-            fake(&temp, "echo 'fatal: unsafe repository' >&2; exit 128").status(&temp.0),
+            run_fake(&unsafe_runner, status),
             Err(GitError::CommandFailed {
                 code: Some(128),
                 ..
@@ -447,17 +538,16 @@ done"#,
 
     #[test]
     fn nonzero_exit_has_lossy_bounded_stderr() {
-        let temp = TempDir::new();
-        let Err(GitError::CommandFailed { code, stderr }) = fake(
-            &temp,
+        let (_temp, runner) = fake(
             r#"i=0
 while [ "$i" -lt 8192 ]; do
     printf '\377' >&2
     i=$((i + 1))
 done
 exit 42"#,
-        )
-        .version() else {
+        );
+        let Err(GitError::CommandFailed { code, stderr }) = run_fake(&runner, GitRunner::version)
+        else {
             panic!("expected CommandFailed");
         };
         assert_eq!(code, Some(42));
