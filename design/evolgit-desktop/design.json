@@ -1,0 +1,35 @@
+{
+  "title": "EvolGit — desktop workbench",
+  "brief": "A single keyboard-first Git workspace with an integrated diff, configurable themes and an aligned three-pane conflict editor.",
+  "feature": "odd/tasks/evolgit-desktop.md",
+  "artboards": [
+    {
+      "file": "01-workbench.html",
+      "title": "Workbench · Diff & commands",
+      "tradeoff": "One dense desktop window keeps worktrees, history and the selected diff together; Ctrl+P opens commands without a separate screen.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-settings.html",
+      "title": "Settings · All sections",
+      "tradeoff": "Settings sit over the workspace so themes can be auditioned in context; a category rail keeps preferences out of the daily workflow.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-conflicts.html",
+      "title": "Conflict editor · Resolve in place",
+      "tradeoff": "Aligned source and result lines favor precise comparison; narrow views prioritize one pane at a time.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "04-notifications.html",
+      "title": "CI notifications",
+      "tradeoff": "A persistent inbox keeps results from watched branches even when a toast is missed; checks run only while EvolGit is open.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

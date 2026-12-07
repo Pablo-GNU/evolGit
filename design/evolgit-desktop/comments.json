@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "wjtodx5v",
+      "file": "03-conflicts.html",
+      "selector": "#lines > section:nth-of-type(1) > div:nth-of-type(1) > div > button:nth-of-type(4)",
+      "excerpt": "Custom",
+      "comment": "Este boton de custom para que sirve?",
+      "createdAt": "2026-12-05T10:14:37.314Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T10:14:37.490Z",
+      "resolvedAt": "2026-12-05T10:15:28.360Z",
+      "resolution": "Cambié «Custom» por «Edit result»: abre el editor del bloque para escribir la resolución a mano, sin preparar el archivo automáticamente."
+    },
+    {
+      "id": "9g745uez",
+      "file": "03-conflicts.html",
+      "selector": "#lines > section:nth-of-type(1) > div:nth-of-type(1) > div",
+      "excerpt": "Use in result Ours Theirs Both",
+      "comment": "Este bloque para mi tiene sentido en el bloque de enmedio. en el caso de sublime merge muestra como una especie de llaves que apuntan donde iria cada bloque. te adjunto una captura de como lo tiene phpstorm porque tambien es muy bonito, mas que el de sublime.",
+      "createdAt": "2026-12-05T10:23:59.152Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T10:23:59.292Z",
+      "resolvedAt": "2026-12-05T10:26:24.893Z",
+      "screenshot": ".screenshots/9g745uez.png",
+      "resolution": "Moví Ours, Theirs y Both debajo de Result y añadí guías curvas que unen ambos lados con el bloque resaltado del archivo editable."
+    },
+    {
+      "id": "llrtzvr1",
+      "file": "03-conflicts.html",
+      "selector": "#lines > section:nth-of-type(1) > div:nth-of-type(1)",
+      "excerpt": "01 Clock skew and revocation Unresolved",
+      "comment": "Como puedes ver, aqui no consigo diferenciar que bloque es de ours y que bloque es de theirs porque ambos tienen el mismo color. ours en verde y theirs en azul puede ser una buena combinacion. como la captura que te he pasado en el comentario anterior. en esta te meustro como se ve actualmente porque creo que no se puede apreciar como esta.",
+      "createdAt": "2026-12-05T10:29:08.499Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T10:29:08.638Z",
+      "resolvedAt": "2026-12-05T10:31:09.553Z",
+      "screenshot": ".screenshots/llrtzvr1.png",
+      "resolution": "Ours usa verde y Theirs azul en sus bloques, guías y botones; el resultado pendiente conserva el ámbar."
+    },
+    {
+      "id": "ixgfajbs",
+      "file": "01-workbench.html",
+      "selector": "#ci-inbox",
+      "excerpt": "CI inbox 2",
+      "comment": "No se si esto deberia ir aqui, porque lo esta atando a solo un repositorio y a CI. Creo que deberia ser un icono global que diga \"Notificaciones\" y muestre a que repositorio pertenece, y la notificacion. al hacer click en la notificacion deberia de mostrarnos informacion mas detallada de que repositorio ha sido, que commit, rama, que ha ocurrido, porque, como, en fin, toda la informacion disponible. hay que crear esas vistas, la del listado de notificaciones ymla de la notificacion en individual.",
+      "createdAt": "2026-12-05T10:51:25.033Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T10:51:25.052Z",
+      "resolvedAt": "2026-12-05T11:19:45.189Z",
+      "resolution": "Las notificaciones son ahora un icono global en la barra de título: lista agrupada por repositorio y vista de detalle con commit, rama, qué ocurrió, por qué y cómo se detectó."
+    },
+    {
+      "id": "us7ran05",
+      "file": "02-settings.html",
+      "selector": "#settings > div > div > div",
+      "excerpt": "About EvolGit An offline desktop prototype for working with Git worktrees and diffs. Theme references The EvolGit theme uses blue and orange. It is not an official design system. Catppuccin presets: Latte, Frappé, Macchiato, and Mocha.",
+      "comment": "aunque nos basemos en [company], no es necesario incluir aqui sus \"Theme references\" este about tiene que decir que es licencia de proyecto opensource (tenemos que implementar dicha licencia) y que esta en mi repositorio https://github.com/Pablo-GNU/evolGit.git (company name redacted at the user's request, see L30)",
+      "createdAt": "2026-12-05T10:55:38.385Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T10:55:38.515Z",
+      "resolvedAt": "2026-12-05T11:20:04.647Z",
+      "resolution": "Acerca de ya no incluye referencias de tema: indica que es software open source con licencia MIT y enlaza a tu repositorio."
+    },
+    {
+      "id": "izlegmxb",
+      "file": "02-settings.html",
+      "selector": "#copy-repository-url",
+      "excerpt": "Copy repository URL",
+      "comment": "quita este boton. no es necesario. con hacer clic en el enlace y que se abra el navegador suficiente. no pongas nada en plan \"al hacer click iras a..\"",
+      "createdAt": "2026-12-05T11:18:24.265Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T11:18:24.418Z",
+      "resolvedAt": "2026-12-05T11:27:36.209Z",
+      "resolution": "Quité el botón de copiar y la nota: la dirección del repositorio es ahora un enlace normal."
+    },
+    {
+      "id": "rdaxugk5",
+      "file": "02-settings.html",
+      "selector": "#git-wsl",
+      "excerpt": "Use PATH /usr/bin/git",
+      "comment": "como hacemos la seleccion en wsl? mostraremos todas las wsl que esten en el sistema? como funcionara esto?",
+      "createdAt": "2026-12-05T11:19:33.911Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T11:19:34.047Z",
+      "resolvedAt": "2026-12-05T11:27:41.091Z",
+      "resolution": "Las distribuciones WSL se detectan todas, con estado y versión, y se activan una a una; Git y SSH leen la misma lista y las internas de herramientas quedan ocultas."
+    },
+    {
+      "id": "vb276fs4",
+      "file": "04-notifications.html",
+      "selector": "#detail-content > div:nth-of-type(2)",
+      "excerpt": "Go to branch Open provider run",
+      "comment": "el boton de open privder run, porque no me deja hacerle nada? me llevaria a la web que corresponde para ver el CI?",
+      "createdAt": "2026-12-05T11:32:44.801Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T11:32:44.940Z",
+      "resolvedAt": "2026-12-05T11:41:23.022Z",
+      "resolution": "«Open run» es ahora un enlace real a la ejecución en Gitea o GitHub; solo queda desactivado, con el motivo visible, el resultado que no trae ejecución."
+    },
+    {
+      "id": "fboyctb7",
+      "file": "01-workbench.html",
+      "selector": "#account-instances > div:nth-of-type(1) > label > span",
+      "excerpt": "Trust internal CA for this instance only (https://github.example)",
+      "comment": "esto de \"Trust Internal CA for this instance only\" para que sirve?",
+      "createdAt": "2026-12-05T12:48:12.121Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T12:48:12.246Z",
+      "resolvedAt": "2026-12-05T12:58:13.742Z",
+      "resolution": "Aclarado en Ajustes › Cuentas: solo en servidores propios, indica la CA y el host, exige elegir el certificado y nunca desactiva la verificación."
+    },
+    {
+      "id": "gmyuph4l",
+      "file": "01-workbench.html",
+      "selector": "#open-repository",
+      "excerpt": "Open",
+      "comment": "Tanto este boton, como el de clone, deberia de estar en un header principal, asi como los settings. no tiene sentido meter acciones globales aqui. deberian ir en la misma linea que \"notificacitions\". el \"close tab\" tampoco tiene sentido aqui, deberia ir una \"x\" en cada pestaña y preguntar si estamos seguros de querer cerrarlo.",
+      "createdAt": "2026-12-05T12:49:39.016Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T12:49:39.202Z",
+      "resolvedAt": "2026-12-05T12:59:56.241Z",
+      "resolution": "Abrir, Clonar, Comandos y Ajustes están en la cabecera junto a Notificaciones; cada pestaña tiene su «x» con confirmación y ya no existe «Close tab»."
+    },
+    {
+      "id": "lu1xble3",
+      "file": "01-workbench.html",
+      "selector": "#pr-request",
+      "excerpt": "git push -u origin feature/course-progress POST /repos/evolcampus/evolcampus-web/pulls {\"title\":\"Round progress to a whole percent\",\"head\":\"feature/course-progress\",\"base\":\"main\",\"body_length\":125,\"draft\":false,\"maintainer_can_modify\":false}",
+      "comment": "esta seccion, que sentido tiene? es necesaria?",
+      "createdAt": "2026-12-05T18:20:55.366Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T18:20:55.500Z",
+      "resolvedAt": "2026-12-05T18:43:18.735Z",
+      "resolution": "La vista previa de la petición ya no es un bloque permanente: es el desplegable «Request details», cerrado por defecto; la descripción gana altura (410 px a 1440×900, 120 px a 1024×640)."
+    },
+    {
+      "id": "9rl5zcz0",
+      "file": "01-workbench.html",
+      "selector": "#commit-replaces",
+      "excerpt": "Replaces a7c12e9 · Round progress to a whole percent",
+      "comment": "Toda esta zona es muy extraña de visualizar la verdad. se ve feo, no desplaza bien, no se.. dale una vuelta a ver como lo harias mejor. que lo piense el orquestador.",
+      "createdAt": "2026-12-05T18:55:19.969Z",
+      "status": "resolved",
+      "sentAt": "2026-12-05T18:55:20.109Z",
+      "resolvedAt": "2026-12-05T22:09:16.964Z",
+      "resolution": "El compositor pasa al pie de la columna de commits (apilado, sin scroll anidado ni solapes); el diff recupera su altura (543 px a 1440×900, 276 px a 1024×640)."
+    }
+  ]
+}

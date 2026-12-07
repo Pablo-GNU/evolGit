@@ -1,0 +1,2785 @@
+<!doctype html>
+<html lang="en" data-theme="evolgit">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · EvolGit</title>
+  <style>
+    #app-menu {
+      position: fixed; inset: auto; margin: 0; z-index: 20;
+      width: min(292px, calc(100vw - 16px)); max-height: calc(100dvh - 16px);
+      overflow: auto; overscroll-behavior: contain; scrollbar-gutter: auto;
+      padding: 3px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--raised); color: var(--text); box-shadow: 0 8px 24px #0005;
+    }
+    #app-menu [role="menuitem"], #app-menu [role="menuitemcheckbox"] {
+      display: grid; grid-template-columns: 19px minmax(0, 1fr) auto; align-items: center;
+      gap: 0 6px; width: 100%; min-height: 28px; padding: 4px 7px;
+      font: inherit; text-align: start; color: var(--text); text-decoration: none;
+      border: 0; border-radius: 3px; background: transparent; overflow-wrap: anywhere;
+    }
+    #app-menu :is([role="menuitem"], [role="menuitemcheckbox"]):is(:hover, :focus) { background: var(--selection); }
+    #app-menu :is([role="menuitem"], [role="menuitemcheckbox"]):focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+    #app-menu [aria-disabled="true"] { cursor: default; }
+    #app-menu .app-menu-icon { color: var(--text); text-align: center; }
+    #app-menu .app-menu-icon::before { content: attr(data-menu-icon); }
+    #app-menu :is(.app-menu-reason, kbd) { color: var(--text); font-size: 11px; }
+    #app-menu .app-menu-reason { grid-column: 2 / -1; }
+    #app-menu [role="separator"] { height: 1px; margin: 3px 4px; background: var(--line); }
+    :root,:root[data-theme="evolgit"]{color-scheme:dark;--bg:#24252e;--panel:#20212a;--raised:#2f3241;--line:#49516a;--text:#f1f6ff;--muted:#adb8cc;--green:#85d5a5;--red:#fa9b9e;--amber:#ff8d10;--add-bg:#303a3c;--del-bg:#3e333b;--conflict-bg:#40332a;--selection:#333f54;--accent:#89add0;--on-accent:#000000}
+:root[data-theme="latte"]{color-scheme:light;--bg:#eff1f5;--panel:#e6e9ef;--raised:#ccd0da;--line:#bcc0cc;--text:#494c65;--muted:#4a4c5f;--green:#235818;--red:#9b0b2a;--amber:#6b440e;--add-bg:#dae7dd;--del-bg:#ecd6de;--conflict-bg:#ede4d9;--selection:#b0bfde;--accent:#1546a9;--on-accent:#ffffff}
+:root[data-theme="frappe"]{color-scheme:dark;--bg:#303446;--panel:#292c3c;--raised:#414559;--line:#51576d;--text:#c6d0f5;--muted:#c2cae7;--green:#afd695;--red:#f3bebf;--amber:#e5c890;--add-bg:#3e474e;--del-bg:#463d4d;--conflict-bg:#484750;--selection:#4d5571;--accent:#b9cbf5;--on-accent:#000000}
+:root[data-theme="macchiato"]{color-scheme:dark;--bg:#24273a;--panel:#1e2030;--raised:#363a4f;--line:#494d64;--text:#cad3f5;--muted:#b8c0e0;--green:#a6da95;--red:#f2aab4;--amber:#eed49f;--add-bg:#343c45;--del-bg:#3c3345;--conflict-bg:#3e3d47;--selection:#434c69;--accent:#a3bef6;--on-accent:#000000}
+:root[data-theme="mocha"]{color-scheme:dark;--bg:#1e1e2e;--panel:#181825;--raised:#313244;--line:#45475a;--text:#cdd6f4;--muted:#bac2de;--green:#a6e3a1;--red:#f59cb5;--amber:#f9e2af;--add-bg:#2e363c;--del-bg:#382b3d;--conflict-bg:#3a373f;--selection:#3f4761;--accent:#8eb7fa;--on-accent:#000000}
+
+    * { box-sizing: border-box; }
+    :root { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; }
+    body { margin: 0; min-height: 100dvh; overflow: hidden; color: var(--text, CanvasText); background: transparent; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button, a, input[type="color"], input[type="checkbox"] { cursor: pointer; }
+    a { color: inherit; }
+    :focus-visible { outline: 2px solid var(--text, CanvasText); outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    code, kbd, .diff-lines { font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; }
+    h1, h2, h3, h4, p, dl, dd, figure, ul { margin: 0; }
+    ul { padding: 0; list-style: none; }
+    .muted, .help { color: var(--muted, inherit); }
+    .help { margin-top: 3px; }
+    .hint { font-size: 12px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    .action { display: inline-flex; gap: 7px; align-items: center; justify-content: center; min-height: 34px; padding: 5px 10px; text-decoration: none; background: var(--raised, Canvas); border: 1px solid var(--muted, GrayText); border-radius: 4px; }
+    .action:hover:not(:disabled) { background: var(--selection); }
+    .action:disabled { color: var(--muted, GrayText); border-color: var(--line); cursor: default; }
+    kbd { display: inline-block; padding: 1px 5px; background: var(--bg, Canvas); border: 1px solid var(--line); border-radius: 3px; font-size: 11px; white-space: nowrap; }
+
+    #workbench-background { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+
+    /* Fixed modal header and rail; the content column owns its scroll. */
+    #settings { width: min(912px, calc(100% - 40px)); max-width: none; height: min(684px, calc(100dvh - 40px)); max-height: none; padding: 0; overflow: clip; background: var(--panel, Canvas); color: var(--text, CanvasText); border: 1px solid var(--muted, GrayText); border-radius: 8px; box-shadow: 0 18px 62px #0006; }
+    #settings::backdrop, :root[data-settings-embedded] body::before { background: #1012184d; }
+    :root[data-settings-embedded] body::before { content: ""; position: fixed; inset: 0; }
+    :root[data-settings-embedded] #settings { position: fixed; inset: 0; margin: auto; }
+    .settings-frame { height: 100%; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+    .settings-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px 9px 19px; border-bottom: 1px solid var(--line, GrayText); background: var(--panel, Canvas); }
+    .settings-title { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 650; }
+    .settings-title .icon { color: var(--muted, inherit); }
+    .close { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 4px; background: transparent; }
+    .close:hover { background: var(--raised); }
+    .settings-body { display: grid; grid-template-columns: 184px minmax(0, 1fr); min-height: 0; }
+    .category-rail { display: flex; flex-direction: column; gap: 3px; padding: 16px 10px; overflow: auto; background: var(--bg, Canvas); border-inline-end: 1px solid var(--line, GrayText); }
+    .category-rail button { display: flex; flex: none; align-items: center; gap: 9px; padding: 7px 10px; min-height: 38px; text-align: start; border: 1px solid transparent; border-radius: 4px; background: transparent; }
+    .category-rail button:hover { background: var(--raised); }
+    .category-rail button[aria-current="true"] { background: var(--selection, Canvas); border-inline-start: 2px solid var(--text, CanvasText); padding-inline-start: 9px; font-weight: 650; }
+    .category-rail .icon { color: var(--muted, inherit); }
+    .settings-content { --settings-block-padding: 23px; overflow: auto; overscroll-behavior: contain; padding: var(--settings-block-padding) 26px; scrollbar-color: var(--muted) var(--panel); }
+    .settings-content:focus-visible { outline-offset: -3px; }
+    .section-heading { font-size: 22px; line-height: 1.25; font-weight: 650; }
+    .section-intro { margin: 4px 0 20px; }
+    .group-title, .themes legend { font-size: 13px; font-weight: 650; }
+    .themes { min-width: 0; margin: 0; padding: 0; border: 0; }
+    .themes legend { padding: 0; margin-bottom: 8px; }
+    .preset-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+    .preset { position: relative; display: grid; min-width: 0; cursor: pointer; }
+    .preset input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+    .preset-face { display: grid; gap: 5px; min-width: 0; padding: 5px; border: 1px solid var(--muted, GrayText); border-radius: 5px; background: var(--raised, Canvas); }
+    .preset-name { display: flex; align-items: center; justify-content: space-between; gap: 3px; padding-inline: 3px; overflow-wrap: anywhere; }
+    .preset-tick { visibility: hidden; flex: none; font-weight: 700; }
+    .preset:hover .preset-face, .preset input:checked + .preset-face { background: var(--selection, Canvas); }
+    .preset input:checked + .preset-face { border-color: var(--text, CanvasText); }
+    .preset input:checked + .preset-face .preset-tick { visibility: visible; }
+    .preset input:focus-visible + .preset-face { outline: 2px solid var(--text, CanvasText); outline-offset: 3px; }
+    .preset:has(input:disabled) { cursor: default; }
+    /* Fixed color samples identify the choices; the shared tokens paint the actual UI. */
+    .sample { display: grid; grid-template-columns: 26% 1fr; height: 34px; overflow: hidden; border-radius: 3px; border: 1px solid var(--line); background: var(--sample-bg); }
+    .sample::before { content: ""; background: var(--sample-rail); }
+    .sample::after { content: ""; width: 48%; height: 4px; margin: auto auto auto 11%; border-radius: 1px; background: var(--sample-accent); }
+    .sample-evolgit { --sample-bg: #1d2630; --sample-rail: #4981b7; --sample-accent: #ff8d10; }
+    .sample-latte { --sample-bg: #eff1f5; --sample-rail: #dce0e8; --sample-accent: #1e66f5; }
+    .sample-frappe { --sample-bg: #303446; --sample-rail: #232634; --sample-accent: #8caaee; }
+    .sample-macchiato { --sample-bg: #24273a; --sample-rail: #181926; --sample-accent: #8aadf4; }
+    .sample-mocha { --sample-bg: #1e1e2e; --sample-rail: #11111b; --sample-accent: #89b4fa; }
+    .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 13px 0; border-top: 1px solid var(--line, GrayText); }
+    .row-controls { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+
+    .preview { margin: 4px 0 16px; }
+    .preview figcaption { margin-bottom: 8px; }
+    .diff { min-width: 0; overflow: hidden; background: var(--bg, Canvas); }
+    .preview .diff { border: 1px solid var(--line, GrayText); border-radius: 5px; }
+    .diff-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-height: 34px; padding: 5px 10px; background: var(--raised, Canvas); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+    .diff-file { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+    .diff-file .icon { color: var(--muted, inherit); }
+    .preview .diff-file .icon { box-sizing: content-box; padding: 2px; border-radius: 3px; color: var(--on-accent, CanvasText); background: var(--accent, Canvas); }
+    .diff-count { display: inline-flex; gap: 8px; font-size: 12px; }
+    .diff-lines { font-size: 12px; }
+    .diff-line { display: grid; grid-template-columns: 4ch 4ch 2ch minmax(0, 1fr); gap: 4px; padding: 3px 8px; }
+    .diff-line code { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .number { text-align: end; padding-inline-end: 4px; color: var(--muted, inherit); border-inline-end: 1px solid var(--line); }
+    .sign { text-align: center; font-weight: 700; }
+    .deleted { background: var(--del-bg); }
+    .added { background: var(--add-bg); }
+    .deleted .sign { color: var(--red, inherit); }
+    .added .sign { color: var(--green, inherit); }
+    body.no-line-numbers .number { display: none; }
+    body.no-line-numbers .diff-line { grid-template-columns: 2ch minmax(0, 1fr); }
+    #profile-pictures { margin-top: 20px; }
+    #profile-pictures-help { margin: 0 0 10px; }
+    #picture-cache-confirm { margin-top: 8px; }
+    #picture-cache-confirm .row-controls { margin-top: 5px; }
+    .settings-section:not(#appearance) { overflow-wrap: anywhere; }
+    .settings-section:not(#appearance) .setting-row > div:first-child { flex: 1 1 220px; min-width: 0; }
+    .setting-input { min-width: 0; max-width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid var(--muted, GrayText); border-radius: 4px; background: var(--bg, Canvas); }
+    .setting-check { inline-size: 24px; block-size: 24px; margin: 0; accent-color: var(--accent); flex: none; }
+    .inline-check { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; cursor: pointer; }
+    .refresh-toggle { cursor: pointer; }
+    .refresh-toggle > .group-title, .refresh-toggle > .commit-signoff-copy { flex: 1 1 220px; }
+    .refresh-control { display: inline-flex; align-items: center; gap: 7px; }
+    .refresh-state { min-width: 3ch; }
+    .refresh-control input:checked ~ .refresh-off, .refresh-control input:not(:checked) ~ .refresh-on { display: none; }
+    .refresh-track { position: relative; display: inline-flex; align-items: center; width: 36px; height: 22px; padding: 3px; border: 1px solid var(--muted); border-radius: 12px; background: var(--bg); }
+    .refresh-track::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--text); }
+    .refresh-control input:checked + .refresh-track { justify-content: flex-end; background: var(--selection); }
+    .refresh-control input:focus-visible + .refresh-track { outline: 2px solid var(--text); outline-offset: 3px; }
+    #refresh-interval:disabled { color: var(--muted); }
+    #refresh-off-reason { display: flex; align-items: center; gap: 7px; }
+    #refresh-watch-help, #commit-environment-help, #stash-worktree-help, #pull-request-template-help { margin: 6px 0 20px; }
+    #commit-signoff-help:not([hidden]) { display: block; }
+    .scope-label { margin-top: 20px; font-size: 12px; font-weight: 650; color: var(--muted); }
+    .scope-label + .help { margin-bottom: 10px; }
+    .section-link { margin-top: 12px; }
+    .shortcut-search { margin-top: 6px; }
+    #shortcut-search { flex: 1; }
+    #shortcut-status { margin-top: 7px; }
+    .binding-status { color: var(--muted); }
+    .binding-status[data-conflict] { color: var(--amber); }
+    #accounts { scroll-margin-block-start: var(--settings-block-padding); }
+    #accounts .section-intro { margin-bottom: 12px; }
+    .connection-toolbar { justify-content: space-between; }
+    #account-instances { display: grid; gap: 8px; margin-block: 0 10px; }
+    .connection-card, .connection-panel { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--bg); }
+    .connection-card { display: grid; gap: 5px; padding-block: 8px; }
+    .connection-head, .connection-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; }
+    .connection-head > div { flex: 1 1 180px; }
+    .connection-mark { display: inline-grid; place-items: center; flex: none; background: var(--selection); }
+    .connection-mark { width: 34px; height: 34px; border-radius: 5px; }
+    .connection-mark .icon { width: 20px; height: 20px; }
+    .profile-person { display: inline-flex; align-items: center; vertical-align: top; min-width: 0; max-width: 100%; }
+    .profile-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .profile-avatar { position: relative; flex: none; width: var(--avatar-size); height: 0; margin-inline-end: 4px; pointer-events: none; }
+    .profile-avatar::before, .profile-avatar img { position: absolute; inset: 0 auto auto 0; width: var(--avatar-size); height: var(--avatar-size); transform: translateY(-50%); border-radius: 50%; }
+    .profile-avatar::before { content: attr(data-initials); display: grid; place-items: center; color: var(--avatar-ink); background: var(--avatar-bg); font: 700 9px/1 system-ui, sans-serif; }
+    :root[data-profile-pictures="off"] .profile-avatar, :root[data-profile-pictures="failed"] .profile-avatar img { display: none; }
+    .connection-meta { min-height: 24px; column-gap: 13px; }
+    .connection-meta [data-connection-login] { line-height: 24px; }
+    .connection-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+    .connection-chip { padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; }
+    .connection-card .action { min-height: 26px; padding-block: 2px; }
+    .connection-confirm { border-top: 1px solid var(--line); padding-top: 6px; }
+    .connection-confirm .row-controls { margin-top: 5px; }
+    .connection-primary, .connection-primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); font-weight: 650; }
+    .connection-primary:hover:not(:disabled) { text-decoration: underline; }
+    .connection-scopes { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .connection-scopes caption { text-align: left; margin: 8px 0; }
+    .connection-scopes th, .connection-scopes td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+    .connection-scopes thead { background: var(--raised); }
+    .connection-scopes th:first-child { width: 30%; }
+    #connection-guide { width: min(704px, calc(100% - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; overflow: hidden; color: var(--text); background: var(--panel); border: 1px solid var(--muted); border-radius: 8px; box-shadow: 0 18px 62px #0006; }
+    #connection-guide[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+    #connection-guide::backdrop { background: #10121880; }
+    .connection-guide-head, .connection-guide-foot { padding: 9px 18px; }
+    .connection-guide-head { border-bottom: 1px solid var(--line); }
+    .connection-stepper { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0; margin: 6px 0 0; color: var(--muted); }
+    .connection-stepper [aria-current="step"] { color: var(--text); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+    .connection-guide-body { padding: 10px 18px; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--muted) var(--panel); overflow-wrap: anywhere; }
+    .connection-guide-foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; border-top: 1px solid var(--line); }
+    .connection-guide-foot .row-controls { margin-inline-start: auto; }
+    .connection-stack { display: grid; gap: 6px; min-width: 0; }
+    #connection-guide .help { margin-top: 0; }
+    #connection-guide .connection-panel { padding-block: 8px; }
+    .connection-stack :is(h3, legend) { font-size: 15px; font-weight: 650; }
+    .connection-field { display: grid; gap: 4px; min-width: 0; }
+    .connection-field > input { width: 100%; }
+    .connection-providers { border: 0; margin: 0; padding: 0; }
+    .connection-providers legend { padding: 0; margin-bottom: 8px; }
+    .connection-provider { display: flex; align-items: center; gap: 10px; min-height: 55px; padding: 8px 12px; border: 1px solid var(--muted); border-radius: 5px; cursor: pointer; }
+    .connection-provider:has(:checked) { border-color: var(--text); background: var(--selection); }
+    .connection-provider .hint { display: block; }
+    .connection-radio { width: 24px; height: 24px; margin: 0 0 0 auto; flex: none; accent-color: var(--accent); cursor: pointer; }
+    .connection-panel ul { list-style: disc; padding-inline-start: 17px; }
+    #connection-guide .action { min-height: 32px; }
+    .connection-code { font-size: 24px; font-weight: 650; letter-spacing: .04em; }
+    .connection-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: 50%; animation: connection-spin .8s linear infinite; }
+    @keyframes connection-spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) { .connection-spinner { animation: none; } }
+    .connection-ca { padding-top: 6px; border-top: 1px solid var(--line); }
+    .connection-ca .setting-row { padding-block: 2px; border: 0; min-height: 32px; }
+    .connection-ca code { user-select: text; }
+    #connection-ca-apply { justify-self: start; }
+    .connection-warning { color: var(--amber); }
+    .connection-results { display: grid; gap: 4px; }
+    .connection-results > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding-block: 4px; border-top: 1px solid var(--line); }
+    .wsl-toolbar { justify-content: space-between; margin-block: 8px; }
+    .wsl-row .row-controls { gap: 5px 9px; }
+    .wsl-version { padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px; font-size: 12px; }
+    .wsl-state { display: inline-flex; align-items: baseline; gap: 5px; }
+    .wsl-state [aria-hidden] { font-size: 10px; }
+    .wsl-row .inline-check:has(:disabled) { cursor: default; }
+    .ssh-actions { margin-top: 8px; }
+    [data-ssh-test][aria-disabled="true"], #wsl-rescan[aria-disabled="true"] { color: var(--muted); cursor: default; }
+    #fixture-confirm { width: min(460px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 18px; color: var(--text); background: var(--panel); border: 1px solid var(--muted); border-radius: 8px; }
+    #fixture-confirm::backdrop { background: #1012184d; }
+    #fixture-confirm .row-controls { margin-top: 16px; justify-content: flex-end; }
+    #fixture-command { padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .facts { margin-top: 12px; }
+    .facts > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 12px; padding: 9px 0; border-top: 1px solid var(--line, GrayText); }
+    .facts dd { overflow-wrap: anywhere; }
+    #repository-url .icon { vertical-align: text-bottom; }
+    .about-notices { margin-top: 16px; border-top: 1px solid var(--line, GrayText); }
+    .about-notices summary { cursor: pointer; padding-block: 9px; }
+
+    @media (max-width: 880px) {
+      .settings-body { grid-template-columns: 156px minmax(0, 1fr); }
+      .settings-content { padding-inline: 20px; }
+    }
+    @media (max-width: 680px) {
+      #settings { width: calc(100% - 20px); height: calc(100dvh - 20px); }
+      .settings-body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+      .category-rail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr)); max-height: 36dvh; padding: 7px 10px; border-inline-end: 0; border-bottom: 1px solid var(--line); }
+      .category-rail button { min-height: 42px; }
+      .settings-content { padding: 17px 15px; }
+      .preset-grid { grid-template-columns: repeat(auto-fit, minmax(min(100px, 100%), 1fr)); }
+      .facts > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    }
+  </style>
+<link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAABU1BMVEVHcEwNgrr/jgD/jQD/jQAAlfwEjtv/jgAEjNMAgr0Ei83/jgAWkf//jQb/jQAAi88FhMD/jQD/jQYKgbsAmf//jQD/Wvf/XPX8X/UMhsL/ixT/jQD/jQD/jwD/jQDsY/j/WvX/XvX/jwAEgrn/jwAAnf8AlP93fP3/W/X/jQDrZP3/jwCndP0AkdnRbPkYif8AlePhaPkAmf//XPZzf/8AleWpdfwFhLz/Xer7YPUAicn/jQAAl/8cgbcAmf//aqn/aq8Am/lSg/8yh///dnYAjc/Hbvv/jQD/W/MAmv8UgbkCgboAkNf/X/cAhb8Ajf8AmfMAlecAk98Ak/8Ah8UAm/sAi88Al+0Aicm8cfvfafkOgbn/f1CLev33YvcXh///iQ6pdP0Al/9mgf//eHD/ZMn/WP1Qg/8+hf/Hbvn/gzz/cJPtZvf/Xuv/aq3/YN+Zdv3T2rNEAAAAR3RSTlMAux9N8YVCCRYFLL8qqeHoW49v47PNWM2QbDL7sWJ+EPFKFM9WYtz5tZUg2ZWl+1BWh/VpZMG+hJvj2T7th9O3OMvX56WbaMDwxG8AAAIUSURBVDjLbZHpV9pAFMWHNSFhCTuUXUCg1L1apbV2zwIBokVUwLSAYGmt/f8/9c1MIinlnsPhzru/896bCUKmcoVENZ7Pn8Sridhz9J9yeye3qqpKhqqxlfzL9s0vKyBJ8YI1f3H942aVeDi25N+vMXEbTxzEYgfHeUlSZ+rj3ZkRe16O/gCxvWeulktIs9nD3e+fn+jZWxkBcWTdvPAI8XQ6fEZOHyaTyujo36XfTYfDxWLhw37nfj6fVEh5oxSsZezEhr6BRCe2m7p+P98BwwRTIlbagct14mGGt6Pr+keo2P2iKR66ZIkD1tUBuaC9U1yqjlCGmBJCEQzAhKAlx7Nph9ewwgXIixBPCqm6WScDUwxC+x0AWITSxlL2EM/Daj5yjMJub8byxRg6hEiFoc/A0FzMgn8ry/LYDTV6RRJnzAttwCkCgFwG46BNa0Hf031CGHfJY1mOYJcxyikzD9JPhTvILLb2bHT5GE6fw/gum5D3IsaBcYTSUb+fr5UY87t5ypD3ui60Vh782+8BsI7wJIthAf7LOO/3D7nVONwEYfu+2+1qfU3bci9j9jSsKAMDYHEDTTs/bwU+CxzLslzSpig0txHcbeSt1uXl1dc21BUCDAZFlo7b1UwA8na7OSCAUhSeRu7S/AoAIJqEsAnWnblDMsAEIHYzK7dONvAECoRPuXXPJmw1AoFAw/bKcl30Fz4znaAn188gAAAAAElFTkSuQmCC">
+</head>
+<body>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="settings-frame">
+      <header class="settings-header">
+        <h1 class="settings-title" id="settings-title">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12M5 2.5v3m6 1v3m-5 1v3"/></svg>
+          Settings
+        </h1>
+        <button type="button" class="close" id="close-settings" aria-label="Close Settings" aria-keyshortcuts="Escape" title="Close (Esc)">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+        </button>
+      </header>
+      <div class="settings-body">
+        <nav class="category-rail" aria-label="Settings sections">
+          <button type="button" aria-controls="general"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M2 6h12m-8 0v7"/></svg>General</button>
+          <button type="button" aria-controls="appearance" aria-current="true"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="9" rx="1"/><path d="M5 14h6m-3 0v-2.5"/></svg>Appearance</button>
+          <button type="button" aria-controls="keyboard"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1"/><path d="M4 6.5h.2m2.5 0h.2m2.5 0h.2m2.5 0h.2M5 9.5h6"/></svg>Keyboard</button>
+          <button type="button" aria-controls="diff-merge"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M8 3v10M3.5 8h2.5m3.7 0h3m-1.5-1.5v3"/></svg>Diff &amp; Merge</button>
+          <button type="button" aria-controls="git"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/><circle cx="12" cy="4" r="1.5"/><path d="M4 4.5v7m0-3.5h4a4 4 0 0 0 3.8-2.5"/></svg>Git</button>
+          <button type="button" aria-controls="accounts"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="2.5"/><path d="M2.5 13a5.5 5.5 0 0 1 11 0"/></svg>Accounts</button>
+          <button type="button" aria-controls="ssh-environments"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="m4 6 2 2-2 2m4 0h3"/></svg>SSH &amp; Environments</button>
+          <button type="button" aria-controls="notifications"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 11h10l-1.5-2V6a3.5 3.5 0 0 0-7 0v3zm3.5 2a1.5 1.5 0 0 0 3 0"/></svg>Notifications</button>
+          <button type="button" aria-controls="about"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5m0-6h.01"/></svg>About</button>
+        </nav>
+        <div class="settings-content" tabindex="0">
+          <section id="general" class="settings-section" aria-labelledby="general-title" hidden>
+            <h2 class="section-heading" id="general-title">General</h2>
+            <p class="section-intro muted">Workspace defaults for startup, tabs, and windows. Changes here apply only to this preview.</p>
+            <div class="setting-row">
+              <div><label class="group-title" for="restore-repos">Restore repositories on start</label><p class="help" id="restore-help">Reopen the repositories that were open when you quit.</p></div>
+              <input class="setting-check" type="checkbox" id="restore-repos" aria-describedby="restore-help" checked>
+            </div>
+            <div class="setting-row">
+              <label class="group-title" for="repo-tabs">When opening a repository</label>
+              <select class="setting-input" id="repo-tabs"><option>Open in a new tab</option><option>Reuse the current tab</option></select>
+            </div>
+            <div class="setting-row">
+              <label class="group-title" for="startup-window">Window on launch</label>
+              <select class="setting-input" id="startup-window"><option>Restore last window position and size</option><option>Use default position and size</option></select>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="confirm-dirty">Confirm before closing a dirty worktree</label><p class="help" id="dirty-help">Warn if the worktree has uncommitted changes.</p></div>
+              <input class="setting-check" type="checkbox" id="confirm-dirty" aria-describedby="dirty-help" checked>
+            </div>
+          </section>
+
+          <section id="appearance" class="settings-section" aria-labelledby="appearance-title">
+            <h2 class="section-heading" id="appearance-title">Appearance</h2>
+            <p class="section-intro muted">Choose a palette for the workspace. Changes preview immediately.</p>
+            <fieldset class="themes" id="themes">
+              <legend>Color theme</legend>
+              <div class="preset-grid">
+                <label class="preset"><input type="radio" name="theme" value="evolgit" checked><span class="preset-face"><span class="sample sample-evolgit" aria-hidden="true"></span><span class="preset-name">EvolGit <span class="preset-tick" aria-hidden="true">✓</span></span></span></label>
+                <label class="preset"><input type="radio" name="theme" value="latte"><span class="preset-face"><span class="sample sample-latte" aria-hidden="true"></span><span class="preset-name">Latte <span class="preset-tick" aria-hidden="true">✓</span></span></span></label>
+                <label class="preset"><input type="radio" name="theme" value="frappe"><span class="preset-face"><span class="sample sample-frappe" aria-hidden="true"></span><span class="preset-name">Frappé <span class="preset-tick" aria-hidden="true">✓</span></span></span></label>
+                <label class="preset"><input type="radio" name="theme" value="macchiato"><span class="preset-face"><span class="sample sample-macchiato" aria-hidden="true"></span><span class="preset-name">Macchiato <span class="preset-tick" aria-hidden="true">✓</span></span></span></label>
+                <label class="preset"><input type="radio" name="theme" value="mocha"><span class="preset-face"><span class="sample sample-mocha" aria-hidden="true"></span><span class="preset-name">Mocha <span class="preset-tick" aria-hidden="true">✓</span></span></span></label>
+              </div>
+            </fieldset>
+            <figure class="preview">
+              <figcaption class="group-title">Live diff preview</figcaption>
+              <div class="diff" data-sample-diff></div>
+            </figure>
+            <section id="profile-pictures" aria-labelledby="profile-pictures-title">
+              <h3 class="group-title" id="profile-pictures-title">Profile pictures</h3>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Show profile pictures next to user names</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="show-profile-pictures" aria-describedby="profile-pictures-help" checked>
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <p class="help" id="profile-pictures-help">Pictures come only from the provider you connected and are cached on this computer. EvolGit never asks Gravatar. Without a picture, initials are shown.</p>
+              <p class="help" id="picture-cache-summary"></p>
+              <button class="action" type="button" id="clear-picture-cache" data-write aria-controls="picture-cache-confirm" aria-expanded="false">Clear picture cache</button>
+              <span class="help" id="picture-cache-empty" hidden>Nothing to clear</span>
+              <div id="picture-cache-confirm" role="group" aria-labelledby="picture-cache-question" hidden>
+                <p id="picture-cache-question">Clear cached pictures? They are downloaded again when needed.</p>
+                <div class="row-controls">
+                  <button class="action" type="button" id="cancel-picture-cache">Cancel</button>
+                  <button class="action" type="button" id="confirm-picture-cache" data-write>Clear cached pictures</button>
+                  <span class="help" role="status" data-confirm-hint></span>
+                </div>
+              </div>
+              <p class="sr-only" id="profile-pictures-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            </section>
+          </section>
+
+          <section id="keyboard" class="settings-section" aria-labelledby="keyboard-title" hidden>
+            <h2 class="section-heading" id="keyboard-title">Keyboard</h2>
+            <p class="section-intro muted">Shortcuts for this workspace.</p>
+            <label class="group-title" for="shortcut-search">Search shortcuts by action or key</label>
+            <div class="row-controls shortcut-search">
+              <input class="setting-input" type="search" id="shortcut-search" placeholder="e.g. Settings or Ctrl+P">
+              <button class="action" type="button" id="clear-shortcuts" disabled>Clear search</button>
+            </div>
+            <p class="help" id="shortcut-status" role="status"></p>
+            <button class="action" type="button" id="connection-search-result" hidden>Accounts · Add or edit a connection</button>
+            <button class="action" type="button" id="profile-pictures-search-result" hidden>Appearance · Profile pictures</button>
+            <dl class="facts" id="shortcut-list">
+              <div><dt>Open Settings</dt><dd><kbd>Ctrl+,</kbd></dd></div>
+              <div><dt>Close Settings</dt><dd><kbd>Esc</kbd></dd></div>
+              <div><dt>Move between controls</dt><dd><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></dd></div>
+              <div><dt>Change the focused theme</dt><dd><kbd>←</kbd> / <kbd>→</kbd></dd></div>
+              <div data-search-aliases="avatar avatars"><dt>Toggle profile pictures</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Open commands in the Workbench</dt><dd><kbd>Ctrl+P</kbd></dd></div>
+              <div><dt>Refresh repository</dt><dd><kbd>F5</kbd></dd></div>
+              <div><dt>View: Workspace</dt><dd><kbd>Ctrl+1</kbd> · <kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>View: Pull requests</dt><dd><kbd>Ctrl+2</kbd> · <kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>View: Issues</dt><dd><kbd>Ctrl+3</kbd> · <kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Stage all changes</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Unstage all changes</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Discard all changes…</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Expand all files</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Collapse all files</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Open commit editor</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Commit staged changes (opens the commit editor)</dt><dd><kbd>Ctrl+Enter</kbd></dd></div>
+              <div><dt>Amend last commit</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Reword last commit</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Commit without running hooks</dt><dd><kbd><samp>Command palette</samp></kbd> · skips pre-commit and commit-msg only</dd></div>
+              <div><dt>Stash changes</dt><dd><kbd>Ctrl+Shift+S</kbd></dd></div>
+              <div><dt>Pop latest stash</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Apply latest stash</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Show stashes</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div data-search-aliases="pr draft"><dt>Create pull request…</dt><dd><kbd>Ctrl+Alt+P</kbd></dd></div>
+              <div data-search-aliases="pr"><dt>Open pull request in browser</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
+              <div><dt>Previous conflict</dt><dd><kbd>Alt+↑</kbd></dd></div>
+              <div><dt>Next conflict</dt><dd><kbd>Alt+↓</kbd></dd></div>
+            </dl>
+            <div class="setting-row">
+              <div><label class="group-title" for="binding-choice">Rebind Open Settings (demo)</label><p class="help" id="binding-help">Try a binding below. The active shortcut stays Ctrl+, on this board.</p></div>
+              <div class="row-controls">
+                <select class="setting-input" id="binding-choice" aria-describedby="binding-help binding-status">
+                  <option>Ctrl+,</option><option>Ctrl+Alt+S</option><option>Ctrl+P</option>
+                </select>
+                <button class="action" type="button" id="reset-binding">Reset</button>
+              </div>
+            </div>
+            <p class="binding-status" id="binding-status" role="status">Preview binding: Ctrl+,</p>
+          </section>
+
+          <section id="diff-merge" class="settings-section" aria-labelledby="diff-merge-title" hidden>
+            <h2 class="section-heading" id="diff-merge-title">Diff &amp; Merge</h2>
+            <p class="section-intro muted">Choose display defaults. Line numbers update the sample diff; the other choices don't change the linked boards.</p>
+            <div class="setting-row">
+              <label class="group-title" for="diff-layout">Default diff view</label>
+              <select class="setting-input" id="diff-layout"><option>Unified</option><option>Split</option></select>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="show-lines">Show diff line numbers</label><p class="help" id="lines-help">In the workspace and live diff preview on this board.</p></div>
+              <input class="setting-check" type="checkbox" id="show-lines" aria-describedby="lines-help" checked>
+            </div>
+            <div class="setting-row">
+              <label class="group-title" for="show-whitespace">Show whitespace characters</label>
+              <input class="setting-check" type="checkbox" id="show-whitespace">
+            </div>
+            <div class="setting-row">
+              <label class="group-title" for="merge-layout">Merge tool layout</label>
+              <select class="setting-input" id="merge-layout"><option>Ours · Result · Theirs</option><option>Theirs · Result · Ours</option></select>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="show-base">Show Base by default</label><p class="help" id="base-help">Start with the common ancestor visible in the center pane.</p></div>
+              <input class="setting-check" type="checkbox" id="show-base" aria-describedby="base-help">
+            </div>
+          </section>
+
+          <section id="git" class="settings-section" aria-labelledby="git-title" hidden>
+            <h2 class="section-heading" id="git-title">Git</h2>
+            <p class="section-intro muted">Auto-refresh, executable, and worktree defaults. This preview doesn't read or change Git configuration.</p>
+            <section aria-labelledby="auto-refresh-title">
+              <h3 class="group-title" id="auto-refresh-title">Auto-refresh</h3>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Refresh automatically when files or branches change outside EvolGit</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="auto-refresh" checked>
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <div class="setting-row">
+                <div>
+                  <label class="group-title" for="refresh-interval">When watching is limited, check every</label>
+                  <p class="help" id="refresh-off-reason" hidden><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5m0-6h.01"/></svg>Automatic refresh is off</p>
+                </div>
+                <select class="setting-input" id="refresh-interval" aria-describedby="refresh-watch-help">
+                  <option value="5">5 seconds</option>
+                  <option value="10" selected>10 seconds</option>
+                  <option value="30">30 seconds</option>
+                  <option value="60">60 seconds</option>
+                  <option value="never">Never (refresh manually)</option>
+                </select>
+              </div>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Mark changes made outside EvolGit</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="mark-outside-changes" checked>
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <p class="help" id="refresh-watch-help">Watching is limited on Windows drives accessed from WSL, on network drives, or when Linux reaches its file-watch limit.</p>
+              <p class="sr-only" id="refresh-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            </section>
+            <section id="commit-settings" aria-labelledby="commits-title">
+              <h3 class="group-title" id="commits-title">Commits</h3>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Confirm before skipping hooks</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="confirm-skip-hooks" checked>
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <div class="setting-row">
+                <label class="group-title" for="hook-output">Show hook output</label>
+                <select class="setting-input" id="hook-output">
+                  <option>Only when a hook fails</option>
+                  <option>Always</option>
+                  <option>Never</option>
+                </select>
+              </div>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Warn before amending a commit that is already on the remote</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="warn-amend-remote" checked>
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <label class="setting-row refresh-toggle">
+                <span class="commit-signoff-copy">
+                  <span class="group-title" id="commit-signoff-label">Add Signed-off-by to commits by default</span>
+                  <span class="help" id="commit-signoff-help">Git has no setting for this, so EvolGit adds the option itself.</span>
+                </span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="commit-signoff" aria-labelledby="commit-signoff-label" aria-describedby="commit-signoff-help">
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <div class="setting-row">
+                <label class="group-title" for="sign-commits">Sign commits</label>
+                <select class="setting-input" id="sign-commits">
+                  <option>Follow Git configuration</option>
+                  <option>Always</option>
+                  <option>Never</option>
+                </select>
+              </div>
+              <p class="help" id="commit-environment-help">Hooks run with the Git of the repository's environment (Windows, or the WSL distribution).</p>
+              <p class="sr-only" id="commit-settings-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            </section>
+            <section id="stash-settings" aria-labelledby="stash-title">
+              <h3 class="group-title" id="stash-title">Stash</h3>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Confirm before dropping a stash</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="confirm-drop-stash" checked>
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Include untracked files by default</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="stash-include-untracked">
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Restore staged state when applying (--index)</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="stash-restore-index">
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <p class="help">Git keeps the stash when pop or apply stops on a conflict.</p>
+              <p class="help" id="stash-worktree-help">Stashes belong to the repository and are shared by all its worktrees.</p>
+              <p class="sr-only" id="stash-settings-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            </section>
+            <section id="pull-request-settings" aria-labelledby="pull-request-title">
+              <h3 class="group-title" id="pull-request-title">Pull requests</h3>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Create as draft by default</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="pull-request-draft">
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <label class="setting-row refresh-toggle">
+                <span class="group-title">Open the pull request in the browser after creating</span>
+                <span class="refresh-control">
+                  <input class="sr-only" type="checkbox" role="switch" id="pull-request-open-browser">
+                  <span class="refresh-track" aria-hidden="true"></span>
+                  <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+                  <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+                </span>
+              </label>
+              <p class="help" id="pull-request-template-help">Templates are read from the default branch of the remote, not from your working tree.</p>
+              <p class="sr-only" id="pull-request-settings-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            </section>
+            <h3 class="group-title">Git executable by environment</h3>
+            <div id="git-executables"></div>
+            <div class="setting-row" id="git-wsl-empty">
+              <p class="muted">No WSL distribution enabled</p>
+              <button class="action" type="button" id="manage-wsl">Manage WSL distributions</button>
+            </div>
+            <h3 class="scope-label">Worktree defaults</h3>
+            <div class="setting-row">
+              <label class="group-title" for="worktree-location">New worktree location</label>
+              <select class="setting-input" id="worktree-location"><option>Alongside the repository</option><option>In the environment’s worktrees folder</option></select>
+            </div>
+            <div class="setting-row">
+              <label class="group-title" for="worktree-start">Starting point for new branches</label>
+              <select class="setting-input" id="worktree-start"><option>Selected commit</option><option>Repository default branch</option></select>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="fetch-interval">Fetch interval</label><p class="help" id="fetch-help">Refresh Git refs while EvolGit is running. This is separate from checking CI results.</p></div>
+              <select class="setting-input" id="fetch-interval" aria-describedby="fetch-help"><option>Manual only</option><option>5 minutes</option><option>15 minutes</option><option>30 minutes</option></select>
+            </div>
+            <h3 class="scope-label">Effective author identity · evolcampus-web</h3>
+            <p class="help">Sample values for <code>feature/course-progress</code> in WSL · Ubuntu.</p>
+            <dl class="facts">
+              <div><dt>Name</dt><dd><span id="effective-author">Example User</span><p class="help">Source: WSL user config (<code>~/.gitconfig</code>)</p></dd></div>
+              <div><dt>Email</dt><dd><code>user@example.invalid</code><p class="help">Source: repository config (shared by its worktrees)</p></dd></div>
+            </dl>
+          </section>
+
+          <section id="accounts" class="settings-section" aria-labelledby="accounts-title" hidden>
+            <div class="row-controls connection-toolbar">
+              <h2 class="section-heading" id="accounts-title">Accounts</h2>
+              <button class="action connection-primary" type="button" id="add-connection" aria-haspopup="dialog">Add connection…</button>
+            </div>
+            <p class="section-intro muted">Provider API connections · HTTPS only · Offline prototype</p>
+            <ul id="account-instances"></ul>
+            <p class="connection-panel" id="connection-empty" hidden>No connections yet</p>
+            <div class="setting-row">
+              <label class="group-title" for="default-account">Default account for new repositories</label>
+              <select class="setting-input" id="default-account"><option value="">No default</option></select>
+            </div>
+            <table class="connection-scopes">
+              <caption class="group-title">What each capability needs</caption>
+              <thead><tr><th scope="col">Capability</th><th scope="col">GitHub</th><th scope="col">Gitea</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Pull requests &amp; Issues (read)</th><td>Pull requests read, Issues read, Contents read, Metadata read</td><td><code>read:repository</code>, <code>read:issue</code></td></tr>
+                <tr><th scope="row">CI status</th><td>Actions read (Metadata read)</td><td><code>read:repository</code></td></tr>
+                <tr><th scope="row">Create pull requests</th><td>Pull requests read and write, Contents read (to read the template)</td><td><code>write:repository</code> (also allows changing and deleting repository content)</td></tr>
+                <tr><th scope="row">Profile picture and identity</th><td>No extra permission</td><td><code>read:user</code></td></tr>
+              </tbody>
+            </table>
+            <p class="help">EvolGit uses only the permissions you give the token. If the server refuses an action, EvolGit says so and keeps your work.</p>
+            <p class="help">Git transport over SSH is configured separately under SSH &amp; Environments.</p>
+            <p class="sr-only" id="connections-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          </section>
+
+          <section id="ssh-environments" class="settings-section" aria-labelledby="ssh-environments-title" hidden>
+            <h2 class="section-heading" id="ssh-environments-title">SSH &amp; Environments</h2>
+            <p class="section-intro muted">A repository’s location determines which environment and SSH tools Git uses. No commands or connections run in this offline demo.</p>
+            <section aria-labelledby="wsl-distributions">
+              <h3 class="group-title" id="wsl-distributions" tabindex="-1">WSL distributions</h3>
+              <p class="help" id="wsl-disable-help">Turning off a distribution removes it from the available environments but leaves its agent installed.</p>
+              <div class="row-controls wsl-toolbar">
+                <div class="row-controls">
+                  <label for="wsl-scenario">Demo scenario</label>
+                  <select class="setting-input" id="wsl-scenario">
+                    <option value="normal">Normal</option>
+                    <option value="missing-wsl">WSL not installed</option>
+                    <option value="no-distributions">No distributions installed</option>
+                  </select>
+                </div>
+                <button class="action" type="button" id="wsl-rescan">Rescan</button>
+              </div>
+              <label class="inline-check" id="wsl-show-tool-option"><input class="setting-check" type="checkbox" id="wsl-show-tool"> Show tool-owned distributions</label>
+              <p class="help" id="wsl-scan-status" role="status" aria-live="polite"></p>
+              <div id="wsl-scan-results">
+                <ul id="wsl-list" aria-label="Detected WSL distributions"></ul>
+                <div class="setting-row" id="wsl-missing" hidden>
+                  <p><strong>WSL isn't installed on this PC</strong></p>
+                  <button class="action" type="button" disabled>Install WSL</button>
+                </div>
+                <div class="setting-row" id="wsl-none" hidden>
+                  <p><strong>No distributions installed</strong></p>
+                  <button class="action" type="button" disabled>Install a distribution</button>
+                </div>
+              </div>
+            </section>
+            <h3 class="scope-label">SSH by environment</h3>
+            <dl class="facts" id="ssh-statuses">
+              <div data-shell="powershell" data-key-loaded><dt><strong>Windows</strong></dt><dd><p role="status"><span data-ssh-key>Key available</span> · <span data-ssh-agent>Key loaded in agent</span></p></dd></div>
+            </dl>
+            <p class="help"><strong>WSL paths:</strong> Use the distribution’s filesystem for WSL worktrees when possible. Repositories under <code>/mnt/c</code> can be slower and have different file permission and case-sensitivity behavior.</p>
+          </section>
+
+          <section id="notifications" class="settings-section" aria-labelledby="notifications-title" hidden>
+            <h2 class="section-heading" id="notifications-title">Notifications</h2>
+            <p class="section-intro muted">Set how EvolGit checks CI and where it alerts you. Demo changes stay on this board; they don’t change the inbox fixtures or send alerts.</p>
+            <h3 class="scope-label">Repository overrides</h3>
+            <p class="help">Watch only upstream branches you explicitly enroll. Muting a repository suppresses its toasts and desktop alerts; results still go to the inbox.</p>
+            <h4 class="group-title">Watched branches</h4>
+            <div class="setting-row" data-watch-row>
+              <div><strong id="course-upstream"><code>origin/feature/course-progress</code></strong><p class="help">evolcampus-web · WSL · Ubuntu</p><p class="help" role="status" data-watch-status>Enrolled</p></div>
+              <div class="row-controls">
+                <button class="action" type="button" id="watch-course" data-watch="enrolled" aria-labelledby="watch-course course-upstream">Unenroll</button>
+                <label class="inline-check"><input class="setting-check" type="checkbox"> Mute alerts<span class="sr-only"> for evolcampus-web</span></label>
+              </div>
+            </div>
+            <div class="setting-row" data-watch-row>
+              <div><strong id="report-upstream"><code>origin/feature/report-export</code></strong><p class="help">evolcampus-api · Windows</p><p class="help" role="status" data-watch-status>Enrolled</p></div>
+              <div class="row-controls">
+                <button class="action" type="button" id="watch-report" data-watch="enrolled" aria-labelledby="watch-report report-upstream">Unenroll</button>
+                <label class="inline-check"><input class="setting-check" type="checkbox"> Mute alerts<span class="sr-only"> for evolcampus-api</span></label>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div><strong><code>origin/main</code></strong><p class="help">evolcampus-web · Shared default branch. Shared branches are excluded from personal CI watches.</p></div>
+              <span class="muted">Not monitored</span>
+            </div>
+
+            <h3 class="scope-label">Application defaults</h3>
+            <p class="help">Polling and catch-up apply to all enrolled upstreams. Repository mute overrides alert delivery only.</p>
+            <div class="setting-row">
+              <label class="group-title" for="ci-results">Results to notify on</label>
+              <select class="setting-input" id="ci-results"><option>Failures only</option><option>All completed results</option></select>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="ci-toasts">In-app toasts</label><p class="help" id="toast-help">Show a toast inside the EvolGit window.</p></div>
+              <input class="setting-check" type="checkbox" id="ci-toasts" aria-describedby="toast-help" checked>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="ci-desktop">Desktop alerts</label><p class="help" id="desktop-help">The running desktop app shows OS alerts, not the WSL agent. Windows requires an installed app.</p></div>
+              <input class="setting-check" type="checkbox" id="ci-desktop" aria-describedby="desktop-help">
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="ci-interval">Check interval</label><p class="help" id="interval-help">Poll enrolled upstreams while EvolGit is running, slowing down if the provider asks. No checks after quitting.</p></div>
+              <select class="setting-input" id="ci-interval" aria-describedby="interval-help"><option>1 minute</option><option selected>2 minutes</option><option>5 minutes</option><option>10 minutes</option></select>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="ci-catch-up">Catch up on launch</label><p class="help" id="catch-up-help">Put results missed while EvolGit was closed in the inbox without replaying old alerts.</p></div>
+              <input class="setting-check" type="checkbox" id="ci-catch-up" aria-describedby="catch-up-help" checked>
+            </div>
+            <div class="setting-row">
+              <div><label class="group-title" for="ci-offline">Pause while offline</label><p class="help" id="offline-help">Keep last-known results marked stale until the provider is reachable. Unreachable is not a failed run.</p></div>
+              <input class="setting-check" type="checkbox" id="ci-offline" aria-describedby="offline-help" checked>
+            </div>
+            <p class="help">Server webhooks require a relay the provider can reach. EvolGit doesn't receive webhooks directly.</p>
+            <p class="section-link"><a class="action" id="ci-inbox" href="04-notifications.html">Open CI inbox</a></p>
+          </section>
+
+          <section id="about" class="settings-section" aria-labelledby="about-title" hidden>
+            <h2 class="section-heading" id="about-title">About EvolGit</h2>
+            <p class="section-intro muted">EvolGit is open-source software released under the MIT License.</p>
+            <dl class="facts">
+              <div><dt class="group-title">Version</dt><dd>0.1.0 prototype</dd></div>
+              <div><dt class="group-title">License</dt><dd>MIT License (SPDX: <code>MIT</code>)</dd></div>
+              <div>
+                <dt class="group-title">Source repository</dt>
+                <dd>
+                  <a id="repository-url" href="https://github.com/Pablo-GNU/evolGit" target="_blank" rel="noopener noreferrer"><code>https://github.com/Pablo-GNU/evolGit</code><span class="sr-only"> (external link)</span>
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3H3v10h10V8m-3-6h4v4m0-4L7 9"/></svg>
+                  </a>
+                </dd>
+              </div>
+            </dl>
+            <p class="help">Contributions and redistribution follow the MIT License terms; the project will distribute the licence text in the <code>LICENSE</code> file at the repository root.</p>
+            <details class="about-notices">
+              <summary class="group-title">Third-party notices</summary>
+              <ul>
+                <li>Catppuccin colour palette — MIT License. Its copyright and permission notice is included with the application.</li>
+              </ul>
+            </details>
+          </section>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="fixture-confirm" aria-labelledby="fixture-title" aria-describedby="fixture-description">
+    <form method="dialog">
+      <h2 class="section-heading" id="fixture-title"></h2>
+      <p class="help" id="fixture-description"></p>
+      <pre id="fixture-command" hidden><code></code></pre>
+      <div class="row-controls">
+        <button class="action" value="cancel">Cancel</button>
+        <button class="action" id="fixture-accept" value="confirm" data-write>Confirm</button>
+      </div>
+      <p class="help" role="status" data-confirm-hint></p>
+    </form>
+  </dialog>
+
+  <template id="connection-mark-github"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 13v-2.2c-2.1.4-2.6-.6-3-1.6m8.6 3.8v-2.2c0-1-.3-1.4-.7-1.7 2-.2 3.7-.8 3.7-3.5 0-.8-.3-1.4-.8-2 .2-.7.1-1.5-.1-2.1-1.1 0-1.9.4-2.4.8a9 9 0 0 0-5 0c-.5-.4-1.3-.8-2.4-.8-.2.6-.3 1.4-.1 2.1-.5.6-.8 1.2-.8 2 0 2.7 1.7 3.3 3.7 3.5-.4.3-.7.7-.7 1.7"/></svg></template>
+  <template id="connection-mark-gitea"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h10v4c0 3.4-2 5.5-5 5.5S4 10.4 4 7V3Zm0 1H2v1.5a3 3 0 0 0 2.2 3M5 14h8m-7-8 2.5 2.5L11 6M8.5 8.5V10"/></svg></template>
+  <template id="connection-card">
+    <li class="connection-card">
+      <div class="connection-head">
+        <span class="connection-mark" aria-hidden="true"></span>
+        <div><h3 class="group-title" data-connection-name></h3><code class="muted" data-connection-host></code></div>
+        <span data-connection-status></span>
+      </div>
+      <p class="connection-meta">
+        <strong data-connection-login></strong>
+        <span class="muted" data-connection-method></span>
+        <span class="muted" data-connection-token></span>
+        <span class="muted" data-connection-ca></span>
+      </p>
+      <ul class="connection-chips"></ul>
+      <div class="row-controls">
+        <button class="action" type="button" data-connection-edit aria-haspopup="dialog">Edit connection</button>
+        <button class="action" type="button" data-connection-test aria-haspopup="dialog">Test connection</button>
+        <button class="action" type="button" data-connection-remove data-write aria-expanded="false">Remove…</button>
+      </div>
+      <div class="connection-confirm" hidden>
+        <p data-connection-confirm></p>
+        <div class="row-controls">
+          <button class="action" type="button" data-connection-keep>Cancel</button>
+          <button class="action" type="button" data-connection-accept data-write>Remove connection</button>
+          <span class="help" role="status" data-confirm-hint></span>
+        </div>
+      </div>
+    </li>
+  </template>
+
+  <dialog id="connection-guide" aria-labelledby="connection-guide-title">
+    <header class="connection-guide-head">
+      <h2 class="section-heading" id="connection-guide-title">Add connection</h2>
+      <ol class="connection-stepper" aria-label="Connection setup steps">
+        <li>1. Provider</li><li>2. Connect</li><li>3. Check</li><li>4. Done</li>
+      </ol>
+    </header>
+    <div class="connection-guide-body" tabindex="-1">
+      <fieldset class="connection-providers" data-connection-step="provider">
+        <legend>Choose a provider</legend>
+        <div class="connection-stack">
+          <label class="connection-provider">
+            <span class="connection-mark" data-provider-mark="github" aria-hidden="true"></span>
+            <span><strong>GitHub</strong><span class="muted hint">github.com</span></span>
+            <input class="connection-radio" type="radio" name="connection-provider" value="github" aria-label="GitHub" checked>
+          </label>
+          <label class="connection-provider">
+            <span class="connection-mark" data-provider-mark="gitea" aria-hidden="true"></span>
+            <span><strong>Gitea</strong><span class="muted hint">gitea.com · hosted</span></span>
+            <input class="connection-radio" type="radio" name="connection-provider" value="gitea" aria-label="Gitea">
+          </label>
+          <label class="connection-provider">
+            <span class="connection-mark" data-provider-mark="self" aria-hidden="true"></span>
+            <span><strong>Gitea self-hosted</strong><span class="muted hint">Your own server</span></span>
+            <input class="connection-radio" type="radio" name="connection-provider" value="self" aria-label="Gitea self-hosted">
+          </label>
+        </div>
+      </fieldset>
+
+      <section class="connection-stack" data-connection-step="server" aria-labelledby="connection-server-title" hidden>
+        <h3 id="connection-server-title">Your server</h3>
+        <div class="connection-field">
+          <label class="group-title" for="connection-server-url">Server URL</label>
+          <input class="setting-input" type="url" id="connection-server-url" placeholder="https://git.example.test:8443/dev/git" autocomplete="off" spellcheck="false" aria-describedby="connection-url-help connection-server-result">
+          <p class="help" id="connection-url-help">Use the HTTPS base URL with an optional port and path prefix. Do not include credentials.</p>
+          <p class="help connection-warning" id="connection-server-change" hidden>Changing the server signs this connection out.</p>
+        </div>
+        <div class="row-controls">
+          <button class="action" type="button" id="connection-check-server">Check server</button>
+          <label class="muted" for="connection-server-demo">Prototype: simulate server</label>
+          <select class="setting-input" id="connection-server-demo">
+            <option value="detected">Gitea detected</option><option value="other">Not a Gitea server</option>
+            <option value="unreachable">Unreachable</option><option value="certificate">Untrusted certificate</option>
+          </select>
+        </div>
+        <div class="connection-panel" id="connection-server-response" hidden>
+          <p id="connection-server-probe" class="muted"></p>
+          <p id="connection-server-result"></p>
+        </div>
+        <div class="connection-stack connection-ca" id="connection-ca" hidden>
+          <label class="setting-row refresh-toggle">
+            <span class="group-title">Trust this server’s certificate authority <code id="connection-ca-host"></code></span>
+            <span class="refresh-control">
+              <input class="sr-only" type="checkbox" role="switch" id="connection-ca-trust" aria-describedby="connection-ca-help">
+              <span class="refresh-track" aria-hidden="true"></span>
+              <span class="refresh-state refresh-on" aria-hidden="true">On</span>
+              <span class="refresh-state refresh-off" aria-hidden="true">Off</span>
+            </span>
+          </label>
+          <p class="help" id="connection-ca-help">Use if the server uses your company’s own certificate. Trust is for this instance only; certificate checks stay on everywhere else.</p>
+          <p class="connection-warning" id="connection-ca-warning" hidden><span aria-hidden="true">⚠</span> No certificate chosen: connections to this server will fail until you choose one.</p>
+          <div class="connection-stack" id="connection-ca-options" hidden>
+            <div class="row-controls">
+              <button class="action" type="button" id="connection-ca-choose" aria-expanded="false" aria-controls="connection-ca-picker connection-ca-details">Choose CA file…</button>
+              <button class="action" type="button" id="connection-ca-remove" hidden>Remove certificate</button>
+              <span class="row-controls" id="connection-ca-picker" hidden>
+                <label class="muted" for="connection-ca-sample">Prototype: CA file</label>
+                <select class="setting-input" id="connection-ca-sample">
+                  <option value="0">internal-ca.pem</option><option value="1">internal-ca-2029.pem</option>
+                </select>
+              </span>
+            </div>
+            <div id="connection-ca-details" hidden>
+              <p><strong id="connection-ca-file"></strong> · Issuer: <span id="connection-ca-issuer"></span> · Expires <time id="connection-ca-expiry"></time></p>
+              <p>SHA-256 fingerprint: <code id="connection-ca-fingerprint"></code></p>
+              <p class="help" id="connection-ca-trusted">Trusted for this server only.</p>
+            </div>
+            <button class="action" type="button" id="connection-ca-apply" hidden>Trust it for this server only</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="connection-stack" data-connection-step="method" aria-labelledby="connection-method-title" hidden>
+        <h3 id="connection-method-title">Connect</h3>
+        <div class="connection-field">
+          <label class="group-title" for="connection-method">Connection method</label>
+          <select class="setting-input" id="connection-method"></select>
+        </div>
+        <div class="connection-field" id="connection-hosted" hidden>
+          <label for="connection-hosted-url">Gitea URL</label>
+          <input class="setting-input" id="connection-hosted-url" value="https://gitea.com" readonly>
+        </div>
+        <p class="help" id="connection-method-server" hidden></p>
+
+        <div class="connection-panel connection-stack" id="connection-browser" hidden>
+          <div class="row-controls" id="connection-browser-actions" hidden>
+            <button class="action" type="button" id="connection-authorize"></button>
+            <button class="action" type="button" id="connection-sign-out" hidden>Sign out</button>
+          </div>
+          <div class="connection-stack" id="connection-oauth" hidden>
+            <p>In Gitea › Settings › Applications, create an OAuth2 application. Uncheck confidential client, set the redirect URI to <code>http://127.0.0.1</code>, and paste its Client ID.</p>
+            <div class="connection-field">
+              <label for="connection-client-id">Client ID</label>
+              <input class="setting-input" id="connection-client-id" autocomplete="off" spellcheck="false">
+            </div>
+            <div><button class="action" type="button" id="connection-open-gitea">Open Gitea to authorize</button></div>
+            <p class="help">EvolGit uses PKCE and listens on a local port only during sign-in.</p>
+          </div>
+          <div class="connection-stack" id="connection-device" hidden>
+            <p>Open <strong>github.com/login/device</strong> and enter the code:</p>
+            <div class="row-controls"><code class="connection-code" id="connection-device-code">ABCD-1234</code><button class="action" type="button" id="connection-copy-code">Copy</button></div>
+            <p class="muted" id="connection-expiry">Expires in 14:52</p>
+          </div>
+          <div class="row-controls" id="connection-auth-feedback" hidden>
+            <p><span class="connection-spinner" id="connection-spinner" aria-hidden="true" hidden></span> <span id="connection-auth-status"></span></p>
+            <button class="action" type="button" id="connection-cancel-auth" hidden>Cancel sign-in</button>
+          </div>
+          <div class="row-controls" id="connection-auth-simulate" hidden>
+            <label class="muted" for="connection-auth-demo">Prototype: simulate sign-in</label>
+            <select class="setting-input" id="connection-auth-demo">
+              <option value="waiting">Waiting</option><option value="authorized">Authorized</option><option value="denied">Access denied</option>
+              <option value="expired">Code expired</option><option value="redirect">Redirect mismatch</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="connection-panel connection-stack" id="connection-token-box" hidden>
+          <p id="connection-token-current" hidden></p>
+          <div class="connection-stack" id="connection-github-scopes" hidden>
+            <strong>Fine-grained token checklist</strong>
+            <ul>
+              <li>Choose the repositories EvolGit should access.</li>
+              <li>Metadata read (automatic), Contents read, Issues read, Pull requests read.</li>
+              <li>Add Pull requests read and write only if you want to create pull requests from EvolGit.</li>
+              <li>Actions read for CI status.</li>
+            </ul>
+            <div><a class="action" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create a token on GitHub</a></div>
+          </div>
+          <div class="connection-stack" id="connection-gitea-scopes" hidden>
+            <strong>Access token checklist</strong>
+            <ul>
+              <li>Repository read (needed): <code>read:repository</code></li>
+              <li>Issue read and user read: <code>read:issue</code>, <code>read:user</code></li>
+              <li>Notification read (optional): <code>read:notification</code></li>
+              <li><code>write:repository</code> only if you want to create pull requests from EvolGit.</li>
+            </ul>
+            <p class="help"><code>write:repository</code> also allows changing and deleting repository content; Gitea does not split it further.</p>
+            <div id="connection-gitea-token-link"><a class="action" href="https://gitea.com/user/settings/applications" target="_blank" rel="noopener noreferrer">Create a token in Gitea</a></div>
+            <p class="help" id="connection-self-token-note" hidden>On your server: Settings › Applications.</p>
+          </div>
+          <div class="connection-field">
+            <label class="group-title" id="connection-token-label" for="connection-token">Personal access token</label>
+            <input class="setting-input" id="connection-token" type="password" autocomplete="off" spellcheck="false" aria-describedby="connection-token-note">
+            <p class="help" id="connection-token-note">Offline prototype: use a sample token, not a real credential.</p>
+          </div>
+        </div>
+        <p class="connection-warning" id="connection-method-error" hidden></p>
+      </section>
+
+      <section class="connection-stack" data-connection-step="check" aria-labelledby="connection-check-title" hidden>
+        <h3 id="connection-check-title">Check</h3>
+        <div class="row-controls">
+          <label for="connection-check-demo">Prototype: simulate result</label>
+          <select class="setting-input" id="connection-check-demo">
+            <option value="success">Connected</option><option value="invalid">Invalid token (401)</option>
+            <option value="permission">Insufficient permission (403)</option><option value="unreachable">Unreachable</option>
+            <option value="certificate">Untrusted certificate</option><option value="old">Server too old</option>
+            <option value="expired">Token expired</option><option value="expiring">Token expires in 7 days</option><option value="pending" hidden>Needs reconnect</option>
+          </select>
+        </div>
+        <div id="connection-check-success" class="connection-panel connection-stack">
+          <p class="connection-meta"><strong id="connection-check-identity"></strong></p>
+          <dl id="connection-check-capabilities" class="connection-results"></dl>
+          <p class="muted" id="connection-check-expiring" hidden><span aria-hidden="true">◷</span> Token expires in 7 days</p>
+          <p>Create pull requests: the server decides when you try</p>
+        </div>
+        <div id="connection-check-failure" class="connection-panel connection-stack" hidden>
+          <p><span aria-hidden="true">⚠</span> <strong id="connection-check-problem"></strong></p>
+          <p class="muted" id="connection-check-advice"></p>
+          <div class="row-controls">
+            <button class="action" type="button" id="connection-fix"></button>
+            <button class="action" type="button" id="connection-retry">Retry</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="connection-stack" data-connection-step="done" aria-labelledby="connection-done-title" hidden>
+        <h3 id="connection-done-title">Done</h3>
+        <div class="connection-field">
+          <label for="connection-display-name">Display name (optional)</label>
+          <input class="setting-input" id="connection-display-name" maxlength="64" autocomplete="off">
+        </div>
+        <label class="inline-check"><input class="setting-check" type="checkbox" id="connection-use-default"> Use as default account for new repositories</label>
+      </section>
+      <p class="sr-only" id="connection-guide-status" role="status" aria-live="polite" aria-atomic="true" data-confirm-hint></p>
+    </div>
+    <footer class="connection-guide-foot">
+      <button class="action" type="button" id="connection-back">Back</button>
+      <div class="row-controls">
+        <button class="action" type="button" id="connection-cancel">Cancel</button>
+        <button class="action connection-primary" type="button" id="connection-next">Next</button>
+      </div>
+    </footer>
+  </dialog>
+
+  <template id="git-executable">
+    <div class="setting-row">
+      <div>
+        <label class="group-title" data-git-environment></label>
+        <p class="help" data-git-resolution></p>
+      </div>
+      <div class="row-controls">
+        <select class="setting-input"><option value="path">Use PATH</option><option value="custom">Custom path</option></select>
+        <input class="setting-input" type="text" placeholder="Path to Git executable" hidden>
+      </div>
+    </div>
+  </template>
+
+  <template id="wsl-distribution">
+    <li class="setting-row wsl-row">
+      <div>
+        <div class="row-controls">
+          <h4 class="group-title" data-wsl-name></h4>
+          <span class="wsl-state"><span data-wsl-icon aria-hidden="true"></span><span data-wsl-state></span></span>
+          <span class="wsl-version" data-wsl-version></span>
+          <span class="muted hint" data-wsl-default hidden>Default</span>
+          <span class="muted hint" data-wsl-suggested hidden>Suggested</span>
+          <span class="muted hint" data-wsl-owner hidden></span>
+        </div>
+        <p class="help">Agent: <span data-wsl-agent></span></p>
+        <p class="help">Git: <span data-wsl-git></span></p>
+      </div>
+      <label class="inline-check"><input class="setting-check" type="checkbox" role="switch" aria-describedby="wsl-disable-help"> <span>Use with EvolGit<span class="sr-only" data-wsl-label></span></span></label>
+    </li>
+  </template>
+
+  <template id="ssh-environment">
+    <div><dt><strong></strong></dt><dd><p role="status"><span data-ssh-key>Key available</span> · <span data-ssh-agent>No key loaded in agent</span></p></dd></div>
+  </template>
+
+  <template id="ssh-actions">
+    <div class="row-controls ssh-actions">
+      <button class="action" type="button" data-ssh-test>Test connection</button>
+      <button class="action" type="button" data-ssh-load>Load key into agent</button>
+      <button class="action" type="button" data-ssh-generate data-write aria-haspopup="dialog">Generate ed25519 key…</button>
+    </div>
+    <p class="help" role="status" data-ssh-test-status></p>
+  </template>
+
+  <template id="sample-diff">
+    <div class="diff-header">
+      <span class="diff-file"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4zm5 0v3h3M6 8h4m-4 3h4"/></svg><code>src/features/progress/course-progress.ts</code></span>
+      <span class="diff-count"><span>+2 added</span><span>−1 removed</span></span>
+    </div>
+    <ul class="diff-lines" aria-label="Sample line changes">
+      <li class="diff-line"><span class="number" aria-hidden="true">18</span><span class="number" aria-hidden="true">18</span><span></span><code>export function getCourseProgress(completed: number, total: number) {</code></li>
+      <li class="diff-line deleted"><span class="number" aria-hidden="true">19</span><span class="number" aria-hidden="true"></span><span class="sign"><span aria-hidden="true">−</span><span class="sr-only">Removed:</span></span><code>  const ratio = completed / total;</code></li>
+      <li class="diff-line added"><span class="number" aria-hidden="true"></span><span class="number" aria-hidden="true">19</span><span class="sign"><span aria-hidden="true">+</span><span class="sr-only">Added:</span></span><code>  if (total &lt;= 0) return 0;</code></li>
+      <li class="diff-line added"><span class="number" aria-hidden="true"></span><span class="number" aria-hidden="true">20</span><span class="sign"><span aria-hidden="true">+</span><span class="sr-only">Added:</span></span><code>  const ratio = Math.min(1, Math.max(0, completed / total));</code></li>
+      <li class="diff-line"><span class="number" aria-hidden="true">20</span><span class="number" aria-hidden="true">21</span><span></span><code>  return Math.round(ratio * 100);</code></li>
+      <li class="diff-line"><span class="number" aria-hidden="true">21</span><span class="number" aria-hidden="true">22</span><span></span><code>}</code></li>
+    </ul>
+  </template>
+  <script>
+  // Kept identical in the four standalone boards (including embedded Settings).
+  (() => {
+    const delay = 600, prompt = 'Press again to confirm.';
+    const fresh = new WeakSet(), confirms = new WeakMap();
+    let spaceDownTarget;
+    const activatable = 'button, [role="button"], [role^="menuitem"], summary, input:is([type="button"], [type="submit"], [type="checkbox"], [type="radio"]), a';
+    const stop = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
+    const activation = (event) => event.target instanceof Element && event.target.closest(activatable);
+    const clearSpace = () => { spaceDownTarget = undefined; };
+    document.addEventListener('keydown', (event) => {
+      // A second non-repeat keydown without a keyup cannot occur on a physical keyboard.
+      // Treat it as fresh: synthetic input must not make a lost keyup swallow a real press.
+      if (!event.repeat) clearSpace();
+      if (!['Enter', ' '].includes(event.key) || event.isComposing) return;
+      if (event.repeat) {
+        // A single-line form field can also activate a submit button via Enter.
+        const implicitSubmit = event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.form;
+        if (activation(event) || implicitSubmit) stop(event);
+        return;
+      }
+      if (event.key === ' ') spaceDownTarget = event.target;
+      if (event.target === document.activeElement) fresh.add(event);
+    }, true);
+    document.addEventListener('keyup', (event) => {
+      // Unlike Enter, Space activates on release. Require its original target.
+      const origin = spaceDownTarget;
+      clearSpace();
+      if (event.key === ' ' && activation(event) && origin !== event.target) stop(event);
+    }, true);
+    // Capture focus leaving a control, including moves into a dialog or another document.
+    document.addEventListener('blur', clearSpace, true);
+    window.addEventListener('blur', clearSpace);
+    document.addEventListener('visibilitychange', clearSpace);
+
+    // Tab identity owns the expiry; object and action IDs never depend on a panel or control.
+    const expiry = new WeakMap();
+    let commandAttempt;
+    const cooldown = {
+      key: (tab, object, action) => [tab, JSON.stringify([object, action])],
+      arm([tab, id], ms = delay) {
+        if (!expiry.has(tab)) expiry.set(tab, new Map());
+        expiry.get(tab).set(id, performance.now() + ms);
+      },
+      blocked([tab, id]) {
+        const entries = expiry.get(tab);
+        if (!entries?.has(id)) return false;
+        if (performance.now() >= entries.get(id)) {
+          entries.delete(id);
+          return false;
+        }
+        if (commandAttempt && !commandAttempt.announced) {
+          commandAttempt.announced = true;
+          cooldown.announce?.('Wait a moment before trying again');
+        }
+        return true;
+      },
+      command(run) {
+        const previous = commandAttempt;
+        commandAttempt = { announced: false };
+        try { return run(); }
+        finally { commandAttempt = previous; }
+      },
+    };
+
+    const pointer = (event) => event?.detail > 0;
+    let shieldUntil = 0, shieldScope, shieldPoint, menuActivation = false;
+    function shield(point, scope) {
+      shieldUntil = performance.now() + delay;
+      shieldPoint = point;
+      shieldScope = scope;
+    }
+    function arm(key, scope) {
+      confirms.set(key, { until: performance.now() + delay, hint: '' });
+      if (menuActivation && scope) shield(null, scope);
+      const region = scope?.()?.querySelector('[data-confirm-hint]');
+      if (region) region.textContent = '';
+    }
+    function early(event, key) {
+      return pointer(event) && performance.now() < confirms.get(key)?.until;
+    }
+    function confirm(event, key, scope) {
+      if (!early(event, key)) return true;
+      const state = confirms.get(key);
+      const region = scope.querySelector('[data-confirm-hint]');
+      if (region) {
+        // Publish on each click before the panel can close, without adding a live region.
+        state.hint = region.textContent === prompt ? prompt + '\u200b' : prompt;
+        region.textContent = state.hint;
+      }
+      event.preventDefault();
+      return false;
+    }
+
+    function wireMenu(menu, isOpen, dismiss) {
+      let blockedPress = false, beganInMenu = false;
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick']) {
+        document.addEventListener(type, (event) => {
+          if (![0, 1].includes(event.button) || (type === 'click' && !pointer(event))) return;
+          const inside = menu.contains(event.target);
+          if (type === 'pointerdown') {
+            beganInMenu = inside && isOpen();
+            blockedPress = false;
+            if (isOpen() && !inside) {
+              // Consume the outside press and the next 600 ms; right-click can still replace the menu.
+              dismiss();
+              shield();
+              blockedPress = true;
+            }
+          }
+          if (type === 'pointerup' && beganInMenu && !inside) blockedPress = true;
+          const protectedPanel = shieldScope?.();
+          let insidePanel = protectedPanel?.contains(event.target);
+          if (insidePanel && event.target === protectedPanel && protectedPanel.matches(':modal')) {
+            // Modal backdrop input is retargeted to the dialog even outside its visible bounds.
+            const { left, right, top, bottom } = protectedPanel.getBoundingClientRect();
+            insidePanel = event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom;
+          }
+          const within = performance.now() < shieldUntil && !inside && !insidePanel &&
+            (!shieldPoint || Math.abs(event.clientX - shieldPoint.x) <= 4 && Math.abs(event.clientY - shieldPoint.y) <= 4);
+          if (type === 'pointerdown' && within) blockedPress = true;
+          if (blockedPress || within) stop(event);
+          else if (type === 'mousedown' && insidePanel && performance.now() < shieldUntil &&
+              !protectedPanel.contains(event.target.closest('button, a[href], input, select, textarea, label, summary, [tabindex], [contenteditable]'))) {
+            // A second click on panel copy must not move focus off Cancel.
+            event.preventDefault();
+          }
+        }, true);
+      }
+    }
+    function menuAction(event, run) {
+      menuActivation = pointer(event);
+      if (menuActivation) shield({ x: event.clientX, y: event.clientY });
+      try { cooldown.command(run); }
+      finally { menuActivation = false; }
+    }
+
+    window.writeGuard = { arm, early, confirm, cooldown, shield, wireMenu, menuAction,
+      fresh: (event) => fresh.has(event), hint: (key) => confirms.get(key)?.hint || '' };
+  })();
+  // Standalone boards use the same offline menu; each document owns its focus and selection.
+  (() => {
+    const menu = document.createElement('div');
+    menu.id = 'app-menu';
+    menu.hidden = true;
+    menu.setAttribute('popover', 'manual');
+    menu.setAttribute('role', 'menu');
+    const items = document.getElementById('ref-menu') || document.createElement('div');
+    items.hidden = true;
+    items.setAttribute('role', 'group');
+    menu.append(items);
+    document.body.append(menu);
+
+    const editorAdapters = new WeakMap();
+    const copyStatus = document.createElement('span');
+    copyStatus.setAttribute('role', 'status');
+    copyStatus.setAttribute('aria-atomic', 'true');
+    Object.assign(copyStatus.style, { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clipPath: 'inset(50%)' });
+    let invocation, pointerFocus, prefix = '', lastKey = 0;
+    const guard = window.writeGuard;
+    guard.wireMenu(menu, () => Boolean(invocation), () => close(true));
+    const fieldSelector = 'textarea, input:not([type]), input:is([type="text"], [type="search"], [type="url"], [type="email"], [type="tel"], [type="password"]), [contenteditable="true"], [contenteditable="plaintext-only"]';
+    const focusable = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex], [contenteditable="true"]';
+    const focus = (el) => { if (el?.isConnected) el.focus({ preventScroll: true }); };
+    const shortcuts = { cut: 'X', copy: 'C', paste: 'V', 'select-all': 'A' };
+    const symbols = { cut: '✂', copy: '⧉', paste: '▤', 'select-all': '▣', open: '↗', discard: '×', delete: '×', hide: '◌', show: '◉', stage: '+', unstage: '−' };
+
+    function close(restore = false) {
+      if (!invocation) return;
+      const { returnTo, trigger } = invocation;
+      invocation = null;
+      prefix = '';
+      if (trigger?.hasAttribute('aria-expanded')) trigger.setAttribute('aria-expanded', 'false');
+      menu.hidePopover();
+      menu.hidden = true;
+      items.hidden = true;
+      if (restore) focus(returnTo);
+    }
+
+    function reasonFor(item, reason) {
+      let description = item.querySelector('.app-menu-reason');
+      if (!reason) return;
+      if (!description) {
+        description = document.createElement('span');
+        description.className = 'app-menu-reason';
+        item.append(description);
+      }
+      description.textContent = reason;
+      item.setAttribute('aria-description', reason);
+      item.setAttribute('aria-disabled', 'true');
+    }
+
+    function validate() {
+      if (!invocation) return false;
+      const { anchor, isCurrent } = invocation;
+      if (anchor.isConnected && !anchor.closest('[hidden]') && (!isCurrent || isCurrent())) return true;
+      close(true);
+      return false;
+    }
+
+    function open({ kind, actions, anchor, point, trigger, legacyLabel, isCurrent }) {
+      const wasInMenu = menu.contains(document.activeElement);
+      const previous = wasInMenu ? invocation?.returnTo : document.activeElement;
+      close();
+      if (!actions.some((action) => action.cmd)) return;
+      const returnTo = point ? point.target.closest(focusable) || pointerFocus || previous : anchor;
+      const current = invocation = { anchor, trigger, returnTo, isCurrent, scroll: new Map() };
+      menu.setAttribute('aria-label', kind);
+      if (legacyLabel) items.setAttribute('aria-label', legacyLabel);
+      else items.removeAttribute('aria-label');
+      if (trigger?.hasAttribute('aria-expanded')) trigger.setAttribute('aria-expanded', 'true');
+      items.replaceChildren(...actions.map((action) => {
+        if (!action.cmd) {
+          const separator = document.createElement('div');
+          separator.setAttribute('role', 'separator');
+          return separator;
+        }
+        const item = action.link || document.createElement('button');
+        if (!action.link) item.type = 'button';
+        item.tabIndex = -1;
+        item.dataset.cmd = action.cmd;
+        item.dataset.label = action.label;
+        item.setAttribute('role', action.checked === undefined ? 'menuitem' : 'menuitemcheckbox');
+        if (action.checked !== undefined) item.setAttribute('aria-checked', String(action.checked));
+        const icon = document.createElement('span'), label = document.createElement('span');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.className = 'app-menu-icon';
+        icon.dataset.menuIcon = symbols[action.cmd.split('-')[0]] || '›';
+        label.textContent = action.label;
+        item.replaceChildren(icon, label);
+        if (action.shortcut) {
+          const hint = document.createElement('kbd');
+          hint.textContent = action.shortcut;
+          item.append(hint);
+        }
+        reasonFor(item, action.reason);
+        let reading = false;
+        item.addEventListener('click', (event) => {
+          if (current !== invocation || !validate() || reading || item.getAttribute('aria-disabled') === 'true') {
+            event.preventDefault();
+            return;
+          }
+          if (action.paste) {
+            reading = true;
+            navigator.clipboard.readText().then((text) => {
+              if (current !== invocation) return;
+              guard.menuAction(event, () => {
+                close(true);
+                if (text) action.paste(text);
+              });
+            }).catch(() => {
+              if (current !== invocation) return;
+              reasonFor(item, 'Use Ctrl+V');
+              place(anchor, point);
+            });
+          } else guard.menuAction(event, () => {
+            close(true);
+            action.run?.(event);
+          });
+        });
+        return item;
+      }));
+      const home = anchor.closest('dialog[open]') || document.querySelector('main') || document.body;
+      home.append(menu);
+      if (kind === 'Text field' || kind === 'Selected text') {
+        copyStatus.textContent = '';
+        home.append(copyStatus);
+      }
+      items.hidden = false;
+      menu.hidden = false;
+      menu.showPopover();
+      place(anchor, point);
+      menu.scrollTop = 0;
+      focus(items.querySelector('[data-cmd]:not([aria-disabled="true"])') || items.querySelector('[data-cmd]'));
+      for (let el = anchor; el; el = el.parentElement) current.scroll.set(el, [el.scrollLeft, el.scrollTop]);
+    }
+
+    function place(anchor, point) {
+      const bounds = anchor.getBoundingClientRect();
+      const { width, height } = menu.getBoundingClientRect();
+      const { clientWidth, clientHeight } = document.documentElement;
+      const x = point?.clientX ?? bounds.left, y = point?.clientY ?? bounds.bottom;
+      const left = point && x + width > clientWidth - 8 ? x - width : x;
+      const top = y + height > clientHeight - 8 ? (point?.clientY ?? bounds.top) - height : y;
+      menu.style.left = Math.max(8, Math.min(left, clientWidth - width - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(top, clientHeight - height - 8)) + 'px';
+    }
+
+    async function copy(text) {
+      if (navigator.clipboard?.writeText) {
+        try { await navigator.clipboard.writeText(text); return true; } catch { /* use the browser's copy event */ }
+      }
+      const write = (event) => {
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', text);
+      };
+      document.addEventListener('copy', write, { capture: true, once: true });
+      try { return document.execCommand('copy'); }
+      catch { return false; }
+      finally { document.removeEventListener('copy', write, true); }
+    }
+
+    async function copyFromTextMenu(text) {
+      if (!await copy(text)) copyStatus.replaceChildren('Could not copy. Use Ctrl+C');
+    }
+
+    function fieldMenu(field, target) {
+      const editable = field.isContentEditable;
+      const adapter = editorAdapters.get(field);
+      const selection = getSelection();
+      const range = editable && selection.rangeCount && field.contains(selection.getRangeAt(0).commonAncestorContainer)
+        ? selection.getRangeAt(0).cloneRange() : null;
+      const inputRange = !editable && field.selectionStart != null
+        ? [field.selectionStart, field.selectionEnd, field.selectionDirection] : null;
+      const secret = field.type === 'password';
+      const text = secret ? '' : range ? range.toString() : inputRange ? field.value.slice(inputRange[0], inputRange[1]) :
+        document.activeElement === field ? selection.toString() : '';
+      const readonly = field.matches(':disabled, [readonly], [aria-readonly="true"]') || (editable && !target.isContentEditable);
+      const protectedText = adapter?.reason(target, range);
+      const editReason = readonly ? 'This field is read-only' : protectedText || '';
+      const copyReason = secret ? 'Password text cannot be copied' : text ? '' : 'No text selected';
+      const pasteReason = editReason || (!navigator.clipboard?.readText ? 'Use Ctrl+V' : '');
+      const restore = () => {
+        focus(field);
+        if (range && field.contains(range.commonAncestorContainer)) selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+        if (inputRange) field.setSelectionRange(...inputRange);
+      };
+      const paste = (value) => {
+        if (!field.isConnected || field.matches(':disabled, [readonly], [aria-readonly="true"]')) return;
+        restore();
+        if (adapter) adapter.paste(value, target);
+        else document.execCommand('insertText', false, value);
+      };
+      const action = (cmd, label, reason, run) => ({ cmd, label, reason, run, shortcut: 'Ctrl+' + shortcuts[cmd] });
+      return [
+        action('cut', 'Cut', editReason || copyReason, () => { restore(); document.execCommand('cut'); }),
+        action('copy', 'Copy', copyReason, () => copyFromTextMenu(text)),
+        { ...action('paste', 'Paste', pasteReason), paste },
+        action('select-all', 'Select all', field.disabled ? 'This field is disabled' : '', () => {
+          restore();
+          if (editable) selection.selectAllChildren(field);
+          else field.select();
+        }),
+      ];
+    }
+
+    function dispatch(target, point) {
+      if (menu.contains(target)) return;
+      const field = target.closest(fieldSelector);
+      if (field) {
+        open({ kind: 'Text field', actions: fieldMenu(field, target), anchor: field, point });
+        return;
+      }
+      const selection = getSelection();
+      if (!selection.isCollapsed && selection.rangeCount) {
+        const range = selection.getRangeAt(0), text = selection.toString();
+        const overSelection = point ? [...range.getClientRects()].some((r) =>
+          point.clientX >= r.left && point.clientX <= r.right && point.clientY >= r.top && point.clientY <= r.bottom) :
+          range.intersectsNode(target);
+        if (text && overSelection) {
+          open({ kind: 'Selected text', actions: [{ cmd: 'copy', label: 'Copy', shortcut: 'Ctrl+C', run: () => copyFromTextMenu(text) }], anchor: target, point });
+          return;
+        }
+      }
+      const object = api.resolve?.(target);
+      if (object) open({ ...object, point });
+      else close(true);
+    }
+
+    document.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      // A context click on another object replaces the menu; an outside primary press only dismisses it.
+      dispatch(event.target, event);
+      pointerFocus = null;
+    }, true);
+    document.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+          !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) dispatch(event.target);
+    }, true);
+    menu.addEventListener('keydown', (event) => {
+      const { key } = event;
+      if (key === 'Escape' || key === 'Tab') {
+        event.stopPropagation();
+        if (key === 'Escape') event.preventDefault();
+        close(true);
+        return;
+      }
+      const choices = [...items.querySelectorAll('[data-cmd]')], i = choices.indexOf(document.activeElement);
+      const next = { ArrowDown: (i + 1) % choices.length, ArrowUp: (i + choices.length - 1) % choices.length,
+        Home: 0, End: choices.length - 1 }[key];
+      if (next !== undefined) {
+        event.preventDefault();
+        event.stopPropagation();
+        choices[next].focus();
+      } else if (key === ' ' && event.target.matches('a[data-cmd]')) {
+        event.preventDefault();
+        event.target.click();
+      } else if (key.length === 1 && key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const letter = key.toLocaleLowerCase(), now = performance.now();
+        prefix = now - lastKey > 650 || prefix === letter ? letter : prefix + letter;
+        lastKey = now;
+        for (let offset = 1; offset <= choices.length; offset++) {
+          const item = choices[(i + offset) % choices.length];
+          if (item.dataset.label.toLocaleLowerCase().startsWith(prefix)) { item.focus(); break; }
+        }
+      }
+    });
+    document.addEventListener('pointerdown', (event) => {
+      pointerFocus = event.button === 2 ? invocation?.returnTo || document.activeElement : null;
+      if (event.button === 2 && !menu.contains(event.target)) close(true);
+    }, true);
+    const closeOnScroll = (event) => {
+      if (!invocation || event.target instanceof Node && menu.contains(event.target)) return;
+      const scroller = event.target === document ? document.scrollingElement : event.target;
+      const before = invocation.scroll.get(scroller);
+      // Focus can scroll the anchor into view before opening, with its event delivered after opening.
+      if (event.type === 'scroll' && before && scroller.scrollLeft === before[0] && scroller.scrollTop === before[1]) return;
+      close();
+    };
+    window.addEventListener('scroll', closeOnScroll, true);
+    window.addEventListener('wheel', closeOnScroll, { capture: true, passive: true });
+    window.addEventListener('resize', () => close());
+    window.addEventListener('blur', () => close());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) close(); });
+    document.addEventListener('close', (event) => { if (event.target.contains(menu)) close(); }, true);
+    // Forms can be rendered after board load (for example, inline review fields).
+    function markFields(root) {
+      if (!(root instanceof Element) || root === menu || menu.contains(root)) return;
+      if (root.matches(fieldSelector)) root.dataset.ctx = 'text-field';
+      for (const field of root.querySelectorAll(fieldSelector)) field.dataset.ctx = 'text-field';
+    }
+    markFields(document.body);
+    new MutationObserver((records) => {
+      for (const record of records) for (const node of record.addedNodes) markFields(node);
+    }).observe(document.body, { childList: true, subtree: true });
+    const api = window.appContextMenu = { open, close, validate, copy, editorAdapters, get anchor() { return invocation?.anchor; } };
+  })();
+  </script>
+  <script>
+(() => {
+  const root = document.documentElement;
+  const themes = new Set(['evolgit','latte','frappe','macchiato','mocha']);
+  const storage = 'evolgit-desktop.appearance';
+  let value;
+  function apply(theme) {
+    root.dataset.theme = themes.has(theme) ? theme : 'evolgit';
+    value = {theme:root.dataset.theme};
+    try { localStorage.setItem(storage, JSON.stringify(value)); } catch {}
+    return {...value};
+  }
+  let initial;
+  try { initial = JSON.parse(localStorage.getItem(storage) || '{}')?.theme; } catch {}
+  const theme = new URL(location.href).searchParams.get('theme');
+  window.evolgitTheme = Object.freeze({apply,current:()=>({...value})});
+  apply(themes.has(theme) ? theme : initial);
+  window.addEventListener('storage',e=>{
+    if (e.key !== storage) return;
+    try { const next = JSON.parse(e.newValue || '{}')?.theme; if(next!==value.theme) apply(next); } catch {}
+  });
+  document.addEventListener('click', e => {
+    const link = e.target.closest('a[href]');
+    if (!link || !/^0[1-3]-[a-z-]+\.html(?:[?#]|$)/.test(link.getAttribute('href'))) return;
+    const target = new URL(link.href);
+    target.searchParams.set('theme', value.theme);
+    link.href = target.href;
+  });
+})();
+</script>
+  <script type="module">
+    const settings = document.querySelector('#settings');
+    const embedded = location.href === 'about:srcdoc' && window.name === 'evolgit-settings-overlay';
+    const sandboxed = window.origin === 'null' && location.protocol !== 'file:';
+    const root = document.documentElement;
+    const post = data => { if (embedded) window.parent.postMessage(data, '*'); };
+    function boardURL(file) {
+      const { theme } = window.evolgitTheme.current();
+      const url = new URL(file, document.baseURI);
+      url.searchParams.set('theme', theme);
+      return url.href;
+    }
+
+    if (!embedded && !sandboxed) {
+      const background = document.createElement('iframe');
+      background.id = 'workbench-background';
+      background.title = 'Workbench (background)';
+      background.inert = true;
+      background.setAttribute('aria-hidden', 'true');
+      background.tabIndex = -1;
+      background.referrerPolicy = 'no-referrer';
+      background.src = boardURL('01-workbench.html');
+      document.body.prepend(background);
+    }
+    if (embedded) {
+      root.setAttribute('data-settings-embedded', '');
+      // The host is already modal; avoid a second native autofocus in the subframe.
+      settings.open = true;
+      document.body.addEventListener('click', event => {
+        if (event.target === document.body) closeSettings();
+      });
+    }
+    function closeSettings() {
+      if (embedded) post({type: 'evolgit:settings:close'});
+      else if (sandboxed) {
+        // A sandbox can refuse top navigation; keep the dialog open in that case.
+        try { window.top.location.href = boardURL('01-workbench.html'); } catch {}
+      } else window.top.location.href = boardURL('01-workbench.html');
+    }
+    document.querySelector('#close-settings').addEventListener('click', closeSettings);
+    settings.addEventListener('cancel', event => { event.preventDefault(); closeSettings(); });
+    settings.addEventListener('click', event => {
+      if (event.target !== settings) return;
+      const { left, right, top, bottom } = settings.getBoundingClientRect();
+      if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) closeSettings();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.key === ',') {
+        event.preventDefault();
+        if (!event.repeat) closeSettings();
+      }
+      if (!embedded || event.defaultPrevented) return;
+      const activeDialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+      if (event.key === 'Escape' && activeDialog === settings) {
+        event.preventDefault();
+        closeSettings();
+      }
+      if (event.key !== 'Tab') return;
+      const tabs = [...activeDialog.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
+        .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.checkVisibility() &&
+          (el.type !== 'radio' || el.checked));
+      const first = tabs[0], last = tabs.at(-1);
+      if (event.shiftKey ? event.target === first : event.target === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    });
+
+    const content = settings.querySelector('.settings-content');
+    function focusContent(control, visibleTarget = control) {
+      control.focus({ preventScroll: true });
+      const panel = content.getBoundingClientRect();
+      const target = visibleTarget.getBoundingClientRect();
+      if (target.top < panel.top || target.bottom > panel.bottom) {
+        content.scrollTop += (target.top + target.bottom - panel.top - panel.bottom) / 2;
+      }
+    }
+    const categories = [...settings.querySelectorAll('.category-rail button')];
+    function selectCategory(category) {
+      for (const item of categories) {
+        const active = item === category;
+        const section = document.getElementById(item.getAttribute('aria-controls'));
+        if (active) {
+          item.setAttribute('aria-current', 'true');
+        } else {
+          item.removeAttribute('aria-current');
+        }
+        section.hidden = !active;
+      }
+      content.scrollTop = 0;
+    }
+    for (const category of categories) {
+      category.addEventListener('click', () => selectCategory(category));
+    }
+    document.querySelector('#manage-wsl').addEventListener('click', () => {
+      selectCategory(settings.querySelector('.category-rail [aria-controls="ssh-environments"]'));
+      focusContent(document.querySelector('#wsl-distributions'));
+    });
+    const categoryFor = id => categories.find(item => item.getAttribute('aria-controls') === id);
+    function openSection(category) {
+      selectCategory(category);
+      if (!settings.open) settings.showModal();
+      (embedded ? categories[0] : category).focus({preventScroll: true});
+    }
+    function openSectionHash() {
+      openSection(categoryFor(location.hash.slice(1)) ?? categoryFor('appearance'));
+    }
+    if (!embedded) window.addEventListener('hashchange', openSectionHash);
+
+    const diffTemplate = document.querySelector('#sample-diff');
+    for (const diff of document.querySelectorAll('[data-sample-diff]')) {
+      diff.append(diffTemplate.content.cloneNode(true));
+    }
+    document.querySelector('#show-lines').addEventListener('change', (event) => {
+      document.body.classList.toggle('no-line-numbers', !event.target.checked);
+    });
+    if (!embedded) openSectionHash();
+
+    const search = document.querySelector('#shortcut-search');
+    const clearSearch = document.querySelector('#clear-shortcuts');
+    const shortcuts = [...document.querySelectorAll('#shortcut-list > div')];
+    const shortcutStatus = document.querySelector('#shortcut-status');
+    const connectionResult = document.querySelector('#connection-search-result');
+    connectionResult.addEventListener('click', () => {
+      selectCategory(categories.find(category => category.getAttribute('aria-controls') === 'accounts'));
+      focusContent(document.querySelector('#add-connection'));
+    });
+    const profilePicturesResult = document.querySelector('#profile-pictures-search-result');
+    profilePicturesResult.addEventListener('click', () => {
+      selectCategory(categories.find(category => category.getAttribute('aria-controls') === 'appearance'));
+      const control = document.querySelector('#show-profile-pictures');
+      focusContent(control, control.labels[0]);
+    });
+    function filterShortcuts() {
+      const query = search.value.trim().toLowerCase();
+      const aliasMatches = shortcuts.filter(shortcut => shortcut.dataset.searchAliases?.split(' ').includes(query));
+      let count = 0;
+      for (const shortcut of shortcuts) {
+        shortcut.hidden = aliasMatches.length ? !aliasMatches.includes(shortcut) : !shortcut.textContent.toLowerCase().includes(query);
+        if (!shortcut.hidden) count++;
+      }
+      clearSearch.disabled = !search.value;
+      connectionResult.hidden = !/\b(connections?|providers?|tokens?|github|gitea)\b/.test(query);
+      profilePicturesResult.hidden = !/\b(pictures?|avatars?|profiles?)\b/.test(query);
+      let status = 'No shortcuts match. Try another action or key, or clear the search.';
+      if (!connectionResult.hidden) status = 'Accounts setting found.';
+      else if (!profilePicturesResult.hidden) status = 'Appearance setting found.';
+      else if (count) status = `${count} ${count === 1 ? 'shortcut' : 'shortcuts'}`;
+      shortcutStatus.textContent = status;
+    }
+    search.addEventListener('input', filterShortcuts);
+    clearSearch.addEventListener('click', () => {
+      search.value = '';
+      filterShortcuts();
+      focusContent(search);
+    });
+    filterShortcuts();
+
+    const autoRefresh = document.querySelector('#auto-refresh');
+    const refreshInterval = document.querySelector('#refresh-interval');
+    const refreshReason = document.querySelector('#refresh-off-reason');
+    const markOutsideChanges = document.querySelector('#mark-outside-changes');
+    const refreshStatus = document.querySelector('#refresh-status');
+    function showAutoRefresh() {
+      refreshInterval.disabled = !autoRefresh.checked;
+      refreshReason.hidden = autoRefresh.checked;
+      refreshInterval.setAttribute('aria-describedby', autoRefresh.checked
+        ? 'refresh-watch-help' : 'refresh-off-reason refresh-watch-help');
+    }
+    function announceAutoRefresh() {
+      showAutoRefresh();
+      refreshStatus.textContent = `Automatic refresh is ${autoRefresh.checked ? 'on' : 'off'}.`;
+    }
+    function announceRefreshInterval() {
+      refreshStatus.textContent = refreshInterval.value === 'never'
+        ? 'Refresh manually when watching is limited.'
+        : `Check every ${refreshInterval.selectedOptions[0].textContent} when watching is limited.`;
+    }
+    function announceOutsideMarks() {
+      refreshStatus.textContent = `Outside-change marks are ${markOutsideChanges.checked ? 'on' : 'off'}.`;
+    }
+    autoRefresh.addEventListener('change', announceAutoRefresh);
+    refreshInterval.addEventListener('change', announceRefreshInterval);
+    markOutsideChanges.addEventListener('change', announceOutsideMarks);
+    showAutoRefresh();
+
+    const pictureSwitch = document.querySelector('#show-profile-pictures');
+    const clearPictures = document.querySelector('#clear-picture-cache');
+    const pictureCacheSummary = document.querySelector('#picture-cache-summary');
+    const pictureCacheEmpty = document.querySelector('#picture-cache-empty');
+    const pictureConfirmation = document.querySelector('#picture-cache-confirm');
+    const cancelClearPictures = document.querySelector('#cancel-picture-cache');
+    function setPictureCache(filled) {
+      pictureCacheSummary.textContent = filled ? 'Picture cache: 14 pictures · 212 KB' : 'Picture cache: empty';
+      clearPictures.disabled = !filled;
+      pictureCacheEmpty.hidden = filled;
+      if (filled) clearPictures.removeAttribute('aria-describedby');
+      else clearPictures.setAttribute('aria-describedby', pictureCacheEmpty.id);
+    }
+    function syncPictures() {
+      root.dataset.profilePictures = pictureSwitch.checked ? 'on' : 'off';
+    }
+    setPictureCache(true);
+    syncPictures();
+    pictureSwitch.addEventListener('change', () => {
+      if (pictureSwitch.checked) setPictureCache(true);
+      syncPictures();
+      post({type: 'evolgit:settings:pictures', value: pictureSwitch.checked});
+    });
+    const pictureGuard = window.writeGuard;
+    const pictureKey = pictureGuard.cooldown.key(document, 'pictures', 'clear-cache');
+    function setPictureConfirmation(open) {
+      if (open && pictureGuard.cooldown.blocked(pictureKey)) return;
+      pictureConfirmation.hidden = !open;
+      clearPictures.setAttribute('aria-expanded', String(open));
+      if (open) {
+        pictureGuard.arm(pictureConfirmation, () => pictureConfirmation);
+        cancelClearPictures.focus();
+      } else (clearPictures.disabled ? pictureSwitch : clearPictures).focus();
+    }
+    clearPictures.addEventListener('click', () => setPictureConfirmation(pictureConfirmation.hidden));
+    cancelClearPictures.addEventListener('click', () => setPictureConfirmation(false));
+    pictureConfirmation.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPictureConfirmation(false);
+    });
+    document.querySelector('#confirm-picture-cache').addEventListener('click', event => {
+      if (pictureGuard.cooldown.blocked(pictureKey) || !pictureGuard.confirm(event, pictureConfirmation, pictureConfirmation)) return;
+      if (clearPictures.disabled) { pictureGuard.cooldown.arm(pictureKey); return; }
+      setPictureCache(false);
+      setPictureConfirmation(false);
+      document.querySelector('#profile-pictures-status').textContent = 'Picture cache cleared.';
+    });
+
+    for (const group of document.querySelectorAll('#profile-pictures, #commit-settings, #stash-settings, #pull-request-settings')) {
+      const status = group.querySelector(`#${group.id}-status`);
+      group.addEventListener('change', ({target: setting}) => {
+        const label = setting.labels[0];
+        const title = (label.querySelector('.group-title') ?? label).textContent;
+        let state;
+        if (setting.type === 'checkbox') state = setting.checked ? 'On' : 'Off';
+        else state = setting.selectedOptions[0].textContent;
+        status.textContent = `${title}: ${state}.`;
+      });
+    }
+
+    const binding = document.querySelector('#binding-choice');
+    const bindingStatus = document.querySelector('#binding-status');
+    let previewBinding = binding.value;
+    function showBinding(conflict = false) {
+      binding.value = previewBinding;
+      bindingStatus.toggleAttribute('data-conflict', conflict);
+      bindingStatus.textContent = conflict
+        ? `Conflict: Ctrl+P opens Workbench commands. Preview binding unchanged: ${previewBinding}`
+        : `Preview binding: ${previewBinding}`;
+    }
+    binding.addEventListener('change', () => {
+      if (binding.value === 'Ctrl+P') showBinding(true);
+      else {
+        previewBinding = binding.value;
+        showBinding();
+      }
+    });
+    document.querySelector('#reset-binding').addEventListener('click', () => {
+      previewBinding = binding.options[0].value;
+      showBinding();
+    });
+
+    for (const watch of document.querySelectorAll('[data-watch]')) {
+      watch.addEventListener('click', () => {
+        const enroll = watch.dataset.watch !== 'enrolled';
+        watch.dataset.watch = enroll ? 'enrolled' : 'unenrolled';
+        watch.textContent = enroll ? 'Unenroll' : 'Enroll';
+        watch.closest('[data-watch-row]').querySelector('[data-watch-status]').textContent = enroll ? 'Enrolled' : 'Not enrolled';
+      });
+    }
+    const inboxLink = document.querySelector('#ci-inbox');
+    inboxLink.addEventListener('click', () => { inboxLink.href = boardURL('04-notifications.html'); });
+    const themes = document.querySelector('#themes');
+    function syncAppearance() {
+      const { theme } = window.evolgitTheme.current();
+      for (const choice of themes.querySelectorAll('input')) choice.checked = choice.value === theme;
+    }
+    syncAppearance();
+    window.addEventListener('storage', syncAppearance);
+    themes.addEventListener('change', event => {
+      const theme = event.target.value;
+      window.evolgitTheme.apply(theme);
+      syncAppearance();
+      post({type: 'evolgit:settings:appearance', theme});
+    });
+
+    if (embedded) {
+      inboxLink.target = '_blank';
+      inboxLink.rel = 'noopener noreferrer';
+      const allowedThemes = new Set([...themes.querySelectorAll('input[name=theme]')].map(choice => choice.value));
+      function goTo(category) {
+        for (const dialog of document.querySelectorAll('dialog[open]:not(#settings)')) {
+          if (dialog.dispatchEvent(new Event('cancel', {cancelable: true}))) dialog.close();
+        }
+        openSection(category);
+      }
+      window.addEventListener('message', ({source, data}) => {
+        if (source !== window.parent || !data || Object.getPrototypeOf(data) !== Object.prototype) return;
+        const size = Object.keys(data).length;
+        switch (data.type) {
+          case 'evolgit:settings:init': {
+            const category = categoryFor(data.section);
+            if (size !== 4 || !category || !allowedThemes.has(data.theme) || typeof data.pictures !== 'boolean') return;
+            window.evolgitTheme.apply(data.theme);
+            syncAppearance();
+            pictureSwitch.checked = data.pictures;
+            syncPictures();
+            goTo(category);
+            break;
+          }
+          case 'evolgit:settings:goto': {
+            const category = categoryFor(data.section);
+            if (size === 2 && category) goTo(category);
+            break;
+          }
+          case 'evolgit:settings:pictures':
+            if (size === 2 && typeof data.value === 'boolean') {
+              pictureSwitch.checked = data.value;
+              syncPictures();
+            }
+            break;
+        }
+      });
+      post({type: 'evolgit:settings:ready'});
+    }
+  </script>
+  <script type="module">
+    const fixtureDialog = document.querySelector('#fixture-confirm');
+    const fixtureTitle = document.querySelector('#fixture-title');
+    const fixtureDescription = document.querySelector('#fixture-description');
+    const fixtureCommand = document.querySelector('#fixture-command');
+    const fixtureAccept = document.querySelector('#fixture-accept');
+    const guard = window.writeGuard, { cooldown } = guard;
+    const settingsKey = (object, action) => cooldown.key(document, object, action);
+    let pendingConfirmation;
+    function confirmFixture(opener, { key, title, description, command = '', actionLabel, apply }) {
+      if (cooldown.blocked(key)) return;
+      pendingConfirmation = { opener, apply, key };
+      fixtureTitle.textContent = title;
+      fixtureDescription.textContent = description;
+      fixtureCommand.querySelector('code').textContent = command;
+      fixtureCommand.hidden = !command;
+      fixtureDialog.setAttribute('aria-describedby', command ? 'fixture-description fixture-command' : 'fixture-description');
+      fixtureAccept.textContent = actionLabel;
+      fixtureDialog.returnValue = 'cancel';
+      guard.arm(fixtureDialog, () => fixtureDialog);
+      fixtureDialog.showModal();
+    }
+    fixtureAccept.addEventListener('click', event => {
+      if (cooldown.blocked(pendingConfirmation.key)) event.preventDefault();
+      else guard.confirm(event, fixtureDialog, fixtureDialog);
+    });
+    fixtureDialog.addEventListener('close', () => {
+      const { opener, apply } = pendingConfirmation;
+      if (fixtureDialog.returnValue === 'confirm') apply();
+      opener.focus();
+    });
+
+    const q = id => document.getElementById(id);
+    const guide = q('connection-guide');
+    const control = name => q('connection-' + name);
+    const guideBody = guide.querySelector('.connection-guide-body');
+    const panes = [...guide.querySelectorAll('[data-connection-step]')];
+    const stepper = [...guide.querySelectorAll('.connection-stepper li')];
+    const radios = [...guide.querySelectorAll('input[type="radio"]')];
+    const list = q('account-instances');
+    const cardTemplate = q('connection-card');
+    const addConnection = q('add-connection');
+    const defaultAccount = q('default-account');
+    const portraits = new Map([
+      ['example author', '<path fill="#f3b4be" d="M0 0h24v24H0z"/><path fill="#523344" d="M4 20V10a8 8 0 0 1 16 0v10Z"/><path fill="#a52f57" d="M4 24v-2a8 8 0 0 1 16 0v2Z"/><circle fill="#ffceab" cx="12" cy="12" r="5"/><path fill="#523344" d="M6 11a6 6 0 0 1 12-1l-5-3-3 4Z"/><path stroke="#523344" stroke-width="1.5" stroke-linecap="round" d="M10 12h.1m3.9 0h.1"/>'],
+      ['example user', '<path fill="#98d9cb" d="M0 0h24v24H0z"/><path fill="#20685c" d="M3 24a9 8 0 0 1 18 0Z"/><circle fill="#bf7e57" cx="12" cy="11" r="6"/><path fill="#3c2925" d="M6 10V7l4-4 7 2 1 5-5-3Z"/><path fill="none" stroke="#3c2925" stroke-width="1.3" d="M7.5 10.5h4v3h-4Zm5 0h4v3h-4Zm-1 1h1"/>'],
+      ['example reviewer', '<path fill="#c6bcf0" d="M0 0h24v24H0z"/><path fill="#533c9b" d="M3 24a9 8 0 0 1 18 0Z"/><path fill="#4a2632" d="M4 10a8 8 0 0 1 16 0v5l-3 4H7l-3-4Z"/><circle fill="#9a543b" cx="12" cy="12" r="5"/><path fill="#4a2632" d="M5 10a7 7 0 0 1 14 0l-4 1-3-4-3 4Z"/><path stroke="#ffdb7b" stroke-width="2" d="M7 15v3m10-3v3"/>'],
+      ['pablo-gnu', '<path fill="#f4cb82" d="M0 0h24v24H0z"/><path fill="#315959" d="M2 24a10 8 0 0 1 20 0Z"/><circle fill="#e6a577" cx="12" cy="11" r="6"/><path fill="#2c3d4d" d="M5 9V7a7 5 0 0 1 14 0v2h3v2H5ZM7 13l3 2h4l3-2-2 5H9Z"/><path stroke="#2c3d4d" stroke-width="1.5" stroke-linecap="round" d="M10 12h.1m3.9 0h.1"/>'],
+    ]);
+    const avatarColors = ['#34326a', '#b9dbcf', '#6a3a2a', '#c4cee1'];
+    function avatar(name, size = 16, label = name, resolved = true) {
+      const key = name.normalize('NFC').trim().toLowerCase();
+      const identity = key === 'example-user' ? 'example user' : key;
+      const person = document.createElement('span');
+      person.className = 'profile-person';
+      const badge = document.createElement('span');
+      badge.className = 'profile-avatar';
+      badge.setAttribute('aria-hidden', 'true');
+      const words = identity.match(/\p{L}+/gu) ?? ['U'];
+      badge.dataset.initials = [...words.slice(0, 2).map(word => [...word][0]).join('').toUpperCase()].slice(0, 2).join('');
+      const hash = [...identity].reduce((sum, char) => (Math.imul(sum, 31) + char.codePointAt(0)) >>> 0, 0);
+      const background = avatarColors[hash % avatarColors.length];
+      const [r, g, b] = background.slice(1).match(/../g).map(hex => {
+        const c = parseInt(hex, 16) / 255;
+        return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+      });
+      const luminance = .2126 * r + .7152 * g + .0722 * b;
+      badge.style.setProperty('--avatar-size', size + 'px');
+      badge.style.setProperty('--avatar-bg', background);
+      badge.style.setProperty('--avatar-ink', (luminance + .05) / .05 > 1.05 / (luminance + .05) ? '#000' : '#fff');
+      const portrait = resolved && portraits.get(identity);
+      if (portrait) {
+        const image = document.createElement('img');
+        image.alt = '';
+        image.setAttribute('role', 'presentation');
+        image.addEventListener('error', () => image.remove(), { once: true });
+        image.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' + portrait + '</svg>');
+        badge.append(image);
+      }
+      const text = document.createElement('span');
+      text.className = 'profile-name';
+      text.textContent = label;
+      person.append(badge, text);
+      return person;
+    }
+    const effectiveAuthor = q('effective-author');
+    effectiveAuthor.replaceChildren(avatar(effectiveAuthor.textContent, 20));
+    const field = name => control(name).value;
+    const show = (name, visible) => control(name).hidden = !visible;
+    const write = (name, message) => control(name).textContent = message;
+    const say = message => write('guide-status', message);
+    const tellAccounts = message => q('connections-status').textContent = message;
+    const on = (name, fn, event = 'click') => control(name).addEventListener(event, fn);
+
+    const providers = {
+      github: { name: 'GitHub', url: 'https://github.com', login: 'pablo-gnu' },
+      gitea: { name: 'Gitea', url: 'https://gitea.com', login: 'example-user' },
+      self: { name: 'Self-hosted Gitea', url: '', login: 'example-user' },
+    };
+    const providerMark = provider => q(provider === 'github' ? 'connection-mark-github' : 'connection-mark-gitea').content.cloneNode(true);
+    for (const mark of guide.querySelectorAll('[data-provider-mark]')) mark.append(providerMark(mark.dataset.providerMark));
+
+    const certificates = [
+      { file: 'internal-ca.pem', name: 'Internal CA', expiry: '2028-11-18',
+        fingerprint: '4C:2E:80:B3:A1:AF:2A:9E:ED:C4:6B:40:1C:13:46:C3:52:D4:59:C6:A7:4A:10:7B:50:71:A9:EE:3F:2E:9B:CE' },
+      { file: 'internal-ca-2029.pem', name: 'Internal CA (2029)', expiry: '2031-11-18',
+        fingerprint: '7B:F8:37:56:40:6A:1E:21:95:9B:C6:51:6B:83:8D:49:E1:32:DE:1C:C4:24:B9:9B:78:56:50:40:7B:62:DF:4A' },
+    ];
+    // These are invented summaries, not values extracted from the password field.
+    const demoToken = { ending: '…a3f9', expiry: 'Jan 14, 2027' };
+    const replacementToken = { ending: '…b701', expiry: '' };
+    const accounts = [
+      { id: '1', name: 'GitHub', provider: 'github', url: providers.github.url, login: 'pablo-gnu', method: 'browser', state: 'success' },
+      { id: '2', name: 'Self-hosted Gitea', provider: 'self', url: 'https://git.example.test:8443/dev/git', login: 'example-user',
+        method: 'token', token: demoToken, certificate: certificates[0], state: 'success' },
+    ];
+    let nextAccount = 3;
+    let draft;
+    let clock;
+
+    const capabilityState = {
+      detected: ['✓', 'Detected'], denied: ['!', 'Not granted'], unknown: ['?', 'Unknown until used'],
+    };
+    const hostPath = url => url.replace(/^https:\/\//, '');
+    const tokenSummary = token => token ? `Token ending ${token.ending}${token.expiry ? ' · expires ' + token.expiry : ''}` : '';
+    const cardStatus = state => ({
+      success: '✓ Connected', expiring: '◷ Token expires in 7 days', unreachable: '⚠ Unreachable',
+      expired: '⚠ Token expired on Dec 20, 2026 — Reconnect',
+    })[state] ?? '⚠ Needs reconnect';
+    function capabilities(state) {
+      const connected = state === 'success' || state === 'expiring';
+      return [connected || state === 'permission' ? 'detected' : 'unknown',
+        state === 'permission' ? 'denied' : connected ? 'detected' : 'unknown', 'unknown',
+        connected ? 'detected' : 'unknown'];
+    }
+    function capabilityText(state) {
+      const [icon, label] = capabilityState[state];
+      const detail = document.createElement('span');
+      detail.className = 'muted';
+      const glyph = document.createElement('span');
+      glyph.setAttribute('aria-hidden', 'true');
+      glyph.textContent = icon;
+      detail.append(glyph, ' ' + label);
+      return detail;
+    }
+    function updateCard(account) {
+      const card = list.querySelector(`[data-connection-id="${account.id}"]`);
+      const find = name => card.querySelector(`[data-connection-${name}]`);
+      find('name').textContent = account.name;
+      find('host').textContent = hostPath(account.url);
+      const status = cardStatus(account.state);
+      const statusIcon = document.createElement('span');
+      statusIcon.setAttribute('aria-hidden', 'true');
+      statusIcon.textContent = status.slice(0, status.indexOf(' '));
+      find('status').replaceChildren(statusIcon, status.slice(status.indexOf(' ')));
+      find('login').replaceChildren(avatar(account.login));
+      find('method').textContent = account.method === 'browser' ? 'Browser sign-in' : 'Access token';
+      find('token').textContent = tokenSummary(account.token);
+      find('token').hidden = !account.token;
+      find('ca').textContent = account.certificate ? `Trusted: ${account.certificate.name}` : '';
+      find('ca').hidden = !account.certificate;
+      find('confirm').textContent = `Remove ${account.name}? Repositories linked to it show No account. Nothing on the server is changed.`;
+      for (const action of ['edit', 'test', 'remove', 'accept']) {
+        const button = find(action);
+        button.setAttribute('aria-label', `${button.textContent} · ${account.name} · ${hostPath(account.url)}`);
+      }
+      const states = capabilities(account.state).slice(1);
+      card.querySelector('.connection-chips').replaceChildren(...['Pull requests & Issues · read', 'CI status', 'Profile picture']
+        .map((label, index) => {
+          const chip = document.createElement('li');
+          chip.className = 'connection-chip';
+          chip.append(label + ' · ', capabilityText(states[index]));
+          return chip;
+        }));
+    }
+    function updateDefaults(selected = defaultAccount.value) {
+      defaultAccount.replaceChildren(new Option('No default', ''), ...accounts.map(account =>
+        new Option(`${account.name} · ${hostPath(account.url)}`, account.id)));
+      defaultAccount.value = accounts.some(account => account.id === selected) ? selected : '';
+      q('connection-empty').hidden = Boolean(accounts.length);
+    }
+    function insertCard(account) {
+      const card = cardTemplate.content.firstElementChild.cloneNode(true);
+      const find = name => card.querySelector(`[data-connection-${name}]`);
+      card.dataset.connectionId = account.id;
+      card.querySelector('.connection-mark').append(providerMark(account.provider));
+      list.append(card);
+      updateCard(account);
+      const confirmation = card.querySelector('.connection-confirm');
+      const key = settingsKey(account.id, 'connection.remove');
+      const remove = find('remove');
+      confirmation.id = `remove-connection-${account.id}`;
+      remove.setAttribute('aria-controls', confirmation.id);
+      function setConfirmation(open) {
+        if (open && cooldown.blocked(key)) return;
+        confirmation.hidden = !open;
+        remove.setAttribute('aria-expanded', String(open));
+        if (open) guard.arm(confirmation, () => confirmation);
+        (open ? find('keep') : remove).focus();
+      }
+      remove.addEventListener('click', () => setConfirmation(confirmation.hidden));
+      find('keep').addEventListener('click', () => setConfirmation(false));
+      confirmation.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmation(false);
+      });
+      find('accept').addEventListener('click', event => {
+        if (cooldown.blocked(key) || !guard.confirm(event, confirmation, confirmation)) return;
+        if (!accounts.includes(account)) { cooldown.arm(key); return; }
+        const neighbour = card.nextElementSibling ?? card.previousElementSibling;
+        accounts.splice(accounts.indexOf(account), 1);
+        card.remove();
+        updateDefaults();
+        (neighbour?.querySelector('[data-connection-edit]') ?? addConnection).focus();
+        tellAccounts(`Connection removed: ${account.name}.`);
+      });
+      for (const action of ['edit', 'test']) {
+        find(action).addEventListener('click', () => openGuide(find(action), action, account));
+      }
+    }
+    const serverMessages = {
+      detected: '✓ Gitea 1.24 detected', other: '⚠ Not a Gitea server', unreachable: '⚠ Unreachable',
+      certificate: '⚠ Certificate not trusted by this computer',
+    };
+    function validateServer() {
+      const input = field('server-url').trim();
+      let url;
+      try { url = new URL(input); } catch {}
+      let error = '';
+      if (url?.protocol === 'http:') error = 'Tokens are never sent over plain HTTP. Use an HTTPS URL.';
+      else if (!url || !/^https:\/\//i.test(input)) error = 'Enter a complete HTTPS URL.';
+      else if (url.username || url.password || /[?#@]/.test(input) || input.includes(String.fromCharCode(92))) {
+        error = 'Use a base URL without credentials, a query, or a fragment.';
+      }
+      return { error, endpoint: error ? '' : url.origin + url.pathname.replace(/\/+$/, '') };
+    }
+    function renderCA() {
+      const ca = draft.choosingCA ? certificates[Number(field('ca-sample'))] : draft.certificate;
+      const missing = draft.trust && !draft.certificate && !draft.choosingCA;
+      const url = draft.endpoint && new URL(draft.endpoint);
+      show('ca', Boolean(url && (draft.account || draft.needsCA || draft.trust)));
+      write('ca-host', url ? '(' + url.host + ')' : '');
+      control('ca-trust').checked = draft.trust;
+      control('ca-trust').setAttribute('aria-describedby', 'connection-ca-help' + (missing ? ' connection-ca-warning' : ''));
+      show('ca-warning', missing);
+      show('ca-options', draft.trust);
+      show('ca-details', Boolean(ca));
+      show('ca-remove', Boolean(draft.certificate && !draft.choosingCA));
+      show('ca-picker', draft.choosingCA);
+      show('ca-apply', draft.choosingCA);
+      show('ca-trusted', !draft.choosingCA);
+      control('ca-choose').setAttribute('aria-expanded', String(Boolean(draft.choosingCA)));
+      write('ca-choose', draft.certificate ? 'Replace CA file…' : 'Choose CA file…');
+      write('ca-file', ca?.file ?? '');
+      write('ca-issuer', ca?.name ?? '');
+      write('ca-expiry', ca?.expiry ?? '');
+      control('ca-expiry').dateTime = ca?.expiry ?? '';
+      write('ca-fingerprint', ca?.fingerprint ?? '');
+    }
+    function renderServer() {
+      const { error } = validateServer();
+      const invalid = draft.server === 'invalid';
+      control('server-url').setAttribute('aria-invalid', String(invalid));
+      show('server-change', Boolean(draft.account));
+      show('server-response', draft.probed || invalid || draft.needsCA);
+      const probe = draft.probed && !invalid ? `GET ${draft.endpoint}/api/v1/version` : '';
+      write('server-probe', probe);
+      show('server-probe', Boolean(probe));
+      write('server-result', invalid ? error : serverMessages[draft.server] ?? '');
+      renderCA();
+      control('next').disabled = draft.server !== 'detected' || (draft.trust && !draft.certificate);
+    }
+    function checkServer() {
+      const { error, endpoint } = validateServer();
+      if (error) {
+        draft.server = 'invalid';
+        draft.probed = false;
+      } else {
+        draft.endpoint = endpoint;
+        draft.probed = true;
+        const simulation = field('server-demo');
+        draft.server = simulation === 'certificate' && draft.certificate && draft.trust ? 'detected' : simulation;
+        draft.needsCA = draft.server === 'certificate';
+      }
+      renderServer();
+      say(control('server-result').textContent);
+      if (error) control('server-url').focus();
+    }
+    on('check-server', checkServer);
+    on('server-url', () => {
+      const { endpoint } = validateServer();
+      if (endpoint === draft.endpoint) return;
+      Object.assign(draft, { endpoint, certificate: null, trust: false, needsCA: false, choosingCA: false,
+        server: '', probed: false, auth: 'idle' });
+      stopClock();
+      control('client-id').value = '';
+      renderServer();
+    }, 'input');
+    on('server-url', event => {
+      if (event.key === 'Enter') { event.preventDefault(); checkServer(); }
+    }, 'keydown');
+    on('ca-trust', event => {
+      if (draft.certificate && !control('ca-trust').checked) guard.confirm(event, draft, guide);
+    });
+    on('ca-trust', () => {
+      draft.trust = control('ca-trust').checked;
+      if (!draft.trust) { draft.certificate = null; draft.choosingCA = false; }
+      if (!draft.certificate && field('server-demo') === 'certificate') draft.server = 'certificate';
+      renderServer();
+      say(`Trust this server’s certificate authority (${new URL(draft.endpoint).host}): ${draft.trust ? 'On' : 'Off'}.`);
+    }, 'change');
+    on('ca-choose', () => {
+      draft.choosingCA = !draft.choosingCA;
+      if (draft.choosingCA && draft.certificate) guard.arm(control('ca-apply'), () => guide);
+      renderCA();
+    });
+    on('ca-sample', renderCA, 'change');
+    on('ca-apply', event => {
+      const certificate = certificates[Number(field('ca-sample'))];
+      if (draft.certificate && draft.certificate !== certificate && !guard.confirm(event, control('ca-apply'), guide)) return;
+      draft.certificate = certificate;
+      draft.choosingCA = false;
+      renderServer();
+      control('ca-choose').focus();
+      say(`Certificate selected for ${new URL(draft.endpoint).host}: ${draft.certificate.file}.`);
+    });
+    on('ca-remove', event => {
+      if (!guard.confirm(event, draft, guide)) return;
+      draft.certificate = null;
+      draft.choosingCA = false;
+      if (field('server-demo') === 'certificate') draft.server = 'certificate';
+      renderServer();
+      control('ca-choose').focus();
+      say(`Certificate removed for ${new URL(draft.endpoint).host}.`);
+    });
+
+    const sameServer = () => draft.account?.url === draft.endpoint;
+    const activeBrowser = () => sameServer() && draft.account.method === 'browser' && !['pending', 'invalid', 'expired'].includes(draft.account.state);
+    const authMessages = {
+      waiting: 'Waiting for you to authorize…', authorized: 'Authorized', expired: 'Code expired — get a new code',
+      denied: 'Access denied', redirect: 'Redirect mismatch — verify the redirect URI.',
+    };
+    const device = () => draft.provider === 'github';
+    function methodOptions() {
+      const browser = device() ? 'Sign in with your browser (device code) · Recommended' : 'Sign in with your browser (OAuth2)';
+      const token = device() ? 'Personal access token' : 'Access token';
+      const options = [new Option(browser, 'browser'), new Option(token, 'token')];
+      control('method').replaceChildren(...(device() ? options : options.reverse()));
+      control('method').value = draft.method;
+      for (const option of control('auth-demo').options) {
+        const excluded = option.value === (device() ? 'redirect' : 'expired');
+        option.hidden = option.disabled = excluded;
+      }
+    }
+    function renderMethod() {
+      const browser = draft.method === 'browser';
+      const existingToken = sameServer() && draft.account.method === 'token' ? draft.account.token : null;
+      const waiting = draft.auth === 'waiting';
+      show('hosted', draft.provider === 'gitea');
+      write('method-server', hostPath(draft.endpoint));
+      show('method-server', draft.provider === 'self');
+      show('browser', browser);
+      const reconnect = Boolean(draft.account?.method === 'browser' && sameServer());
+      show('browser-actions', device() || reconnect);
+      show('authorize', device() || reconnect);
+      show('sign-out', reconnect && activeBrowser());
+      show('oauth', !device());
+      show('device', device() && waiting);
+      show('spinner', waiting);
+      show('cancel-auth', waiting);
+      show('auth-feedback', draft.auth !== 'idle');
+      show('auth-simulate', draft.auth !== 'idle');
+      control('auth-demo').value = draft.auth === 'idle' ? 'waiting' : draft.auth;
+      write('auth-status', authMessages[draft.auth] ?? '');
+      write('authorize', draft.auth === 'expired' ? 'Get a new code' : reconnect ? 'Reconnect' : 'Get device code');
+      control('authorize').disabled = waiting;
+      show('token-box', !browser);
+      show('token-current', Boolean(existingToken));
+      write('token-current', tokenSummary(existingToken));
+      write('token-label', existingToken ? 'Replace token' : device() ? 'Personal access token' : 'Access token');
+      show('github-scopes', device());
+      show('gitea-scopes', !device());
+      show('gitea-token-link', draft.provider === 'gitea');
+      show('self-token-note', draft.provider === 'self');
+    }
+    function stopClock() { clearInterval(clock); }
+    function showClock() {
+      const seconds = Math.max(0, Math.ceil((draft.expiresAt - Date.now()) / 1000));
+      write('expiry', `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
+      if (!seconds) setAuth('expired');
+    }
+    function setAuth(state, announce = true) {
+      stopClock();
+      draft.auth = state;
+      if (device() && state === 'waiting') {
+        draft.expiresAt = Date.now() + (14 * 60 + 52) * 1000;
+        showClock();
+        clock = setInterval(showClock, 1000);
+      }
+      renderMethod();
+      if (announce && draft.pane === 'method') say(authMessages[state] ?? '');
+    }
+    function methodError(message, focus) {
+      write('method-error', message);
+      show('method-error', Boolean(message));
+      if (message) say(message);
+      if (focus) control(focus).focus();
+    }
+    function beginAuth(implicit = false) {
+      if (!device() && !field('client-id').trim()) {
+        methodError('Enter your Gitea OAuth2 Client ID.', 'client-id');
+        return;
+      }
+      methodError('');
+      if (!implicit && sameServer() && draft.account.method === 'browser') {
+        draft.account.state = 'pending';
+        updateCard(draft.account);
+      }
+      setAuth('waiting', !implicit);
+      if (!implicit && device()) control('copy-code').focus();
+    }
+    for (const action of ['authorize', 'open-gitea']) on(action, event => {
+      let key;
+      if (activeBrowser()) key = draft;
+      else if (action === 'authorize' && sameServer()) key = draft.account;
+      if (!key || guard.confirm(event, key, guide)) beginAuth();
+    });
+    on('sign-out', event => {
+      if (!guard.confirm(event, draft, guide)) return;
+      draft.account.state = 'pending';
+      updateCard(draft.account);
+      setAuth('idle', false);
+      if (event.detail > 0) guard.arm(draft.account, () => guide);
+      say(`Signed out of ${draft.account.name}.`);
+      control('authorize').focus();
+    });
+    on('cancel-auth', () => {
+      setAuth('idle', false);
+      say('Sign-in canceled.');
+      control(device() ? 'authorize' : 'open-gitea').focus();
+    });
+    on('auth-demo', () => setAuth(field('auth-demo')), 'change');
+    on('copy-code', async () => {
+      // Only a fixed public demo code is copied, never an input or a token.
+      const current = draft;
+      try {
+        await navigator.clipboard.writeText(control('device-code').textContent);
+        if (draft === current && draft.pane === 'method') say('Device code copied.');
+      } catch {
+        if (draft === current && draft.pane === 'method') say('Could not copy the device code.');
+      }
+    });
+    on('method', () => {
+      clearSecrets();
+      draft.method = field('method');
+      methodError('');
+      renderMethod();
+      if (device() && draft.method === 'browser' && !draft.account && draft.auth === 'idle') beginAuth(true);
+    }, 'change');
+    for (const name of ['client-id', 'token']) on(name, () => methodError(''), 'input');
+    const failures = {
+      invalid: ['Invalid token (401)', 'Replace the token and test the connection again.'],
+      permission: ['Insufficient permission (403): Pull requests & Issues (read)', 'Review the required read scopes and test the connection again.'],
+      unreachable: ['Unreachable', 'Check the address and network, then retry.'],
+      certificate: ['Certificate not trusted by this computer', 'Check the server certificate before retrying.'],
+      old: ['Server too old', 'Update Gitea on the server, then retry.'],
+      expired: ['Token expired on Dec 20, 2026 — Reconnect', 'Replace the expired access token and test again.'],
+      pending: ['Needs reconnect', 'Sign in again before testing this connection.'],
+    };
+    const login = () => sameServer() ? draft.account.login : providers[draft.provider].login;
+    const passed = () => ['success', 'expiring'].includes(draft.result);
+    function renderCheck(announce = false) {
+      const connected = passed();
+      const account = draft.account;
+      if (draft.mode === 'test' && account.state !== draft.result) {
+        account.state = draft.result;
+        updateCard(account);
+      }
+      show('check-success', connected);
+      show('check-failure', !connected);
+      show('next', draft.mode !== 'test');
+      control('next').disabled = !connected;
+      control('check-identity').replaceChildren('Connected as ', avatar(login(), 20));
+      const states = capabilities(draft.result);
+      control('check-capabilities').replaceChildren(...['Repositories (read)', 'Pull requests & Issues (read)', 'CI status', 'Profile picture']
+        .map((label, index) => {
+          const row = document.createElement('div');
+          const term = document.createElement('dt');
+          const detail = document.createElement('dd');
+          term.textContent = label;
+          detail.append(capabilityText(states[index]));
+          row.append(term, detail);
+          return row;
+        }));
+      show('check-expiring', draft.result === 'expiring');
+      if (connected) {
+        if (announce) say(`Connected as ${login()}.${draft.result === 'expiring' ? ' Token expires in 7 days.' : ''}`);
+      } else {
+        const [title, advice] = failures[draft.result];
+        const authFailure = ['invalid', 'permission', 'expired', 'pending'].includes(draft.result);
+        write('check-problem', title);
+        write('check-advice', draft.result === 'invalid' && draft.method === 'browser' ? 'Sign in again and test the connection.' : advice);
+        write('fix', authFailure ? draft.method === 'token' ? 'Edit token' : 'Reconnect' : 'Back to connection');
+        if (announce) say(title);
+      }
+    }
+    const connectionKey = (action, connection = draft) =>
+      settingsKey(connection.account?.id || [connection.provider, connection.endpoint], 'connection.' + action);
+    function checkResult(value, announce) {
+      draft.result = value;
+      renderCheck(announce);
+      if (!passed()) cooldown.arm(connectionKey('test'));
+    }
+    function checkOptions(value) {
+      for (const option of control('check-demo').options) {
+        const hidden = (option.value === 'pending' && value !== 'pending') ||
+          (['expired', 'expiring'].includes(option.value) && draft.method !== 'token') ||
+          (option.value === 'old' && device());
+        option.hidden = option.disabled = hidden;
+      }
+      control('check-demo').value = value;
+      draft.result = value;
+    }
+    on('check-demo', () => checkResult(field('check-demo'), true), 'change');
+    on('retry', () => {
+      if (!cooldown.blocked(connectionKey('test'))) checkResult(field('check-demo'), true);
+    });
+    on('fix', () => {
+      const authFailure = ['invalid', 'permission', 'expired', 'pending'].includes(draft.result);
+      if (draft.mode === 'test') {
+        draft.mode = 'edit';
+        write('guide-title', 'Edit connection');
+      }
+      if (draft.provider === 'self' && !authFailure) {
+        if (draft.result === 'certificate') {
+          draft.needsCA = true;
+          draft.server = 'certificate';
+          control('server-demo').value = 'certificate';
+        }
+        go('server');
+        return;
+      }
+      go('method', authFailure ? draft.method === 'token' ? 'token' : device() ? 'authorize' : 'client-id' : 'method');
+    });
+
+    function go(pane, focus) {
+      if (draft.pane !== pane) {
+        clearSecrets();
+        guard.arm(draft, () => guide);
+      }
+      draft.pane = pane;
+      for (const panel of panes) panel.hidden = panel.dataset.connectionStep !== pane;
+      const number = { provider: 0, server: 1, method: 1, check: 2, done: 3 }[pane];
+      stepper.forEach((step, index) => {
+        if (index === number) step.setAttribute('aria-current', 'step');
+        else step.removeAttribute('aria-current');
+      });
+      const testOnly = draft.mode === 'test';
+      write('cancel', testOnly ? 'Close' : 'Cancel');
+      show('back', pane !== 'provider' && !testOnly &&
+        (draft.mode === 'add' || pane !== 'server' && (pane !== 'method' || draft.provider === 'self')));
+      show('next', !testOnly);
+      write('next', pane === 'done' ? 'Finish' : pane === 'method' && draft.mode === 'edit' ? 'Test connection' : 'Next');
+      control('next').disabled = false;
+      say('');
+      if (pane === 'server') renderServer();
+      if (pane === 'method') {
+        methodError('');
+        renderMethod();
+        if (device() && draft.method === 'browser' && !draft.account && draft.auth === 'idle') beginAuth(true);
+      }
+      if (pane === 'check') renderCheck();
+      guideBody.scrollTop = 0;
+      const target = focus ? control(focus) : pane === 'provider' ? radios.find(radio => radio.checked) :
+        control({ server: 'server-url', method: 'method', check: 'check-demo', done: 'display-name' }[pane]);
+      if (guide.open) target.focus();
+      return target;
+    }
+    function providerStep() {
+      const provider = radios.find(radio => radio.checked).value;
+      if (provider !== draft.provider) {
+        stopClock();
+        Object.assign(draft, { provider, endpoint: providers[provider].url, method: provider === 'github' ? 'browser' : 'token',
+          auth: 'idle', server: '', probed: false, needsCA: false, trust: false, certificate: null, choosingCA: false });
+        control('server-url').value = control('client-id').value = '';
+        control('server-demo').value = 'detected';
+        control('display-name').placeholder = providers[provider].name;
+        methodOptions();
+      }
+      go(provider === 'self' ? 'server' : 'method');
+    }
+    function keepToken() {
+      return sameServer() && draft.account.method === 'token' && draft.account.token &&
+        !['invalid', 'expired'].includes(draft.account.state) && !['invalid', 'expired'].includes(draft.result);
+    }
+    function testDraft() {
+      if (cooldown.blocked(connectionKey('test'))) return;
+      const hasSampleToken = draft.method === 'token' && Boolean(field('token').trim());
+      if (draft.method === 'token' && !hasSampleToken && !keepToken()) {
+        methodError('Enter a sample access token.', 'token');
+        return;
+      }
+      if (draft.method === 'browser' && draft.auth !== 'authorized' && !(draft.auth === 'idle' && activeBrowser())) {
+        methodError('Complete browser sign-in before testing.');
+        return;
+      }
+      draft.hasSampleToken = hasSampleToken;
+      checkOptions('success');
+      go('check');
+      say(`Connected as ${login()}.`);
+    }
+    function saveConnection(event) {
+      const key = connectionKey('save');
+      if (cooldown.blocked(key)) return;
+      if (!passed()) { cooldown.arm(key); return; }
+      const original = draft.account;
+      // 'Replace token' stages a draft; Finish is where the saved credential changes.
+      const replaces = original && (!sameServer() || original.method !== draft.method ||
+        draft.hasSampleToken && original.token || draft.auth === 'authorized' ||
+        original.certificate && original.certificate !== draft.certificate);
+      if (replaces && !guard.confirm(event, draft, guide)) return;
+      const name = field('display-name').trim() || providers[draft.provider].name;
+      const account = original ?? { id: String(nextAccount++) };
+      const token = draft.method === 'token' ? (draft.hasSampleToken ? replacementToken : original?.token) : null;
+      const identity = login();
+      Object.assign(account, { name, provider: draft.provider, url: draft.endpoint, login: identity, method: draft.method,
+        token, certificate: draft.certificate, state: draft.result });
+      if (draft.method === 'browser' && !device()) account.clientId = field('client-id').trim();
+      else delete account.clientId;
+      if (original) updateCard(account);
+      else {
+        accounts.push(account);
+        insertCard(account);
+      }
+      updateDefaults(control('use-default').checked ? account.id : defaultAccount.value === account.id ? '' : defaultAccount.value);
+      closeGuide();
+      tellAccounts(`Connection ${original ? 'updated' : 'added'}: ${name}`);
+    }
+    function openGuide(opener, mode, account) {
+      if (guide.open || mode === 'test' && cooldown.blocked(settingsKey(account.id, 'connection.test'))) return;
+      const provider = account?.provider ?? 'github';
+      draft = { opener, mode, account, provider, method: account?.method ?? 'browser',
+        endpoint: account?.url ?? providers[provider].url, auth: 'idle', server: account?.provider === 'self' ? 'detected' : '',
+        certificate: account?.certificate ?? null, trust: Boolean(account?.certificate) };
+      write('guide-title', { add: 'Add connection', edit: 'Edit connection', test: 'Test connection' }[mode]);
+      radios.forEach(radio => radio.checked = radio.value === provider);
+      control('server-url').value = provider === 'self' ? draft.endpoint : '';
+      control('client-id').value = account?.clientId ?? '';
+      control('display-name').value = account?.name ?? '';
+      control('display-name').placeholder = providers[provider].name;
+      control('use-default').checked = Boolean(account && account.id === defaultAccount.value);
+      control('server-demo').value = 'detected';
+      control('ca-sample').value = '0';
+      methodOptions();
+      checkOptions(account?.state ?? 'success');
+      const target = go(mode === 'add' ? 'provider' : mode === 'test' ? 'check' : provider === 'self' ? 'server' : 'method');
+      guide.showModal();
+      target.focus();
+    }
+    function clearSecrets() {
+      for (const input of guide.querySelectorAll('input[type="password"], #connection-token')) input.value = '';
+    }
+    function closeGuide() {
+      clearSecrets();
+      stopClock();
+      control('client-id').value = control('server-url').value = control('display-name').value = '';
+      control('use-default').checked = false;
+      const opener = draft.opener;
+      draft = null;
+      guide.close();
+      if (opener.checkVisibility()) opener.focus({ preventScroll: true });
+    }
+    control('next').dataset.write = '';
+    on('next', event => {
+      switch (draft.pane) {
+        case 'provider': providerStep(); break;
+        case 'server': go('method'); break;
+        case 'method': testDraft(); break;
+        case 'check': if (passed()) go('done'); break;
+        case 'done': saveConnection(event); break;
+      }
+    });
+    on('back', () => go({
+      done: 'check', check: 'method', method: draft.provider === 'self' ? 'server' : 'provider', server: 'provider',
+    }[draft.pane]));
+    on('cancel', closeGuide);
+    guide.addEventListener('cancel', event => { event.preventDefault(); closeGuide(); });
+    window.addEventListener('pagehide', () => {
+      clearSecrets();
+      stopClock();
+    });
+    window.addEventListener('hashchange', () => {
+      if (!guide.open || !q('accounts').hidden) return;
+      closeGuide();
+      q('settings').querySelector('.category-rail [aria-current="true"]').focus();
+    });
+    guide.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && radios.includes(event.target)) { event.preventDefault(); providerStep(); }
+      if (event.key !== 'Tab') return;
+      const tabs = [...guide.querySelectorAll('button, input, select, a[href]')].filter(el =>
+        !el.disabled && (el.type !== 'radio' || el.checked) && el.checkVisibility());
+      const first = tabs[0];
+      const last = tabs.at(-1);
+      if (event.shiftKey ? event.target === first : event.target === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    });
+    accounts.forEach(insertCard);
+    updateDefaults();
+    addConnection.addEventListener('click', () => openGuide(addConnection, 'add'));
+
+    const sshActions = document.querySelector('#ssh-actions');
+    function initializeSshRow(row) {
+      const environment = row.querySelector('dt').textContent.trim();
+      row.querySelector('dd').append(sshActions.content.cloneNode(true));
+      const key = row.querySelector('[data-ssh-key]');
+      const agent = row.querySelector('[data-ssh-agent]');
+      const test = row.querySelector('[data-ssh-test]');
+      const testStatus = row.querySelector('[data-ssh-test-status]');
+      const load = row.querySelector('[data-ssh-load]');
+      const generate = row.querySelector('[data-ssh-generate]');
+      const setLabel = button => button.setAttribute('aria-label', `${button.textContent} (${environment})`);
+      setLabel(test);
+      setLabel(generate);
+      function updateAgent(loaded) {
+        row.toggleAttribute('data-key-loaded', loaded);
+        agent.textContent = loaded ? 'Key loaded in agent' : 'No key loaded in agent';
+        load.textContent = loaded ? 'Unload' : 'Load key into agent';
+        setLabel(load);
+      }
+      updateAgent(row.hasAttribute('data-key-loaded'));
+      load.addEventListener('click', () => updateAgent(!row.hasAttribute('data-key-loaded')));
+      test.addEventListener('click', () => {
+        if (test.hasAttribute('aria-disabled')) return;
+        test.setAttribute('aria-disabled', 'true');
+        testStatus.textContent = 'Testing fixture connection…';
+        setTimeout(() => {
+          testStatus.textContent = row.hasAttribute('data-key-loaded')
+            ? 'Fixture result: connection succeeded.'
+            : 'Fixture result: no key loaded. Load a key and test again.';
+          test.removeAttribute('aria-disabled');
+        }, 500);
+      });
+      generate.addEventListener('click', () => {
+        const command = row.dataset.shell === 'powershell'
+          ? 'ssh-keygen -t ed25519 -f "$env:USERPROFILE\\.ssh\\evolgit_ed25519"'
+          : 'ssh-keygen -t ed25519 -f "$HOME/.ssh/evolgit_ed25519"';
+        confirmFixture(generate, {
+          key: settingsKey(environment, 'ssh.generate'),
+          title: `Generate ed25519 key · ${environment}`,
+          description: 'Command preview only. Confirm updates the fixture and leaves the new demo key unloaded. No command runs.',
+          command,
+          actionLabel: 'Confirm',
+          apply: () => {
+            key.textContent = 'Demo ed25519 key generated';
+            updateAgent(false);
+          },
+        });
+      });
+    }
+
+    const gitExecutables = document.querySelector('#git-executables');
+    const gitWslEmpty = document.querySelector('#git-wsl-empty');
+    const gitExecutable = document.querySelector('#git-executable');
+    function makeGitRow(id, name, path) {
+      const row = gitExecutable.content.firstElementChild.cloneNode(true);
+      const label = row.querySelector('[data-git-environment]');
+      const mode = row.querySelector('select');
+      const customPath = row.querySelector('input');
+      const resolution = row.querySelector('[data-git-resolution]');
+      label.htmlFor = mode.id = id;
+      label.textContent = name;
+      resolution.id = `${id}-resolution`;
+      mode.setAttribute('aria-describedby', resolution.id);
+      customPath.setAttribute('aria-label', `Custom Git path for ${name}`);
+      customPath.setAttribute('aria-describedby', resolution.id);
+      customPath.value = path || '';
+      const resolvedPath = document.createElement('code');
+      resolvedPath.textContent = path;
+      function showGitPath() {
+        const custom = mode.value === 'custom';
+        customPath.hidden = !custom;
+        if (custom) resolution.textContent = 'Custom paths are not checked in this demo.';
+        else if (path) resolution.replaceChildren('Resolved: ', resolvedPath);
+        else resolution.textContent = 'Git not found on PATH';
+      }
+      mode.addEventListener('change', showGitPath);
+      showGitPath();
+      return row;
+    }
+
+    const windowsGit = makeGitRow('git-windows', 'Windows', 'C:\\Program Files\\Git\\cmd\\git.exe');
+    const sshStatuses = document.querySelector('#ssh-statuses');
+    const windowsSsh = sshStatuses.firstElementChild;
+    initializeSshRow(windowsSsh);
+    const sshEnvironment = document.querySelector('#ssh-environment');
+    const currentAgentVersion = '0.1.0';
+    const distributions = [
+      { name: 'Ubuntu', running: true, wsl: 2, isDefault: true, gitId: 'git-wsl', git: { path: '/usr/bin/git', version: '2.43.0' } },
+      { name: 'Debian', running: false, wsl: 2, agentVersion: '0.0.9', gitId: 'git-wsl-debian', git: { path: '/usr/bin/git', version: '2.39.5' } },
+      { name: 'Alpine', running: false, wsl: 1, gitId: 'git-wsl-alpine' },
+      { name: 'docker-desktop', running: true, wsl: 2, owner: 'Docker Desktop' },
+    ];
+    const wslScenario = document.querySelector('#wsl-scenario');
+    const wslList = document.querySelector('#wsl-list');
+    const wslDistribution = document.querySelector('#wsl-distribution');
+    const wslShowTool = document.querySelector('#wsl-show-tool');
+    const wslShowToolOption = document.querySelector('#wsl-show-tool-option');
+    const wslMissing = document.querySelector('#wsl-missing');
+    const wslNone = document.querySelector('#wsl-none');
+    const wslRescan = document.querySelector('#wsl-rescan');
+    const wslScanStatus = document.querySelector('#wsl-scan-status');
+    const wslScanResults = document.querySelector('#wsl-scan-results');
+    const detectedDistributions = () => wslScenario.value === 'normal' ? distributions : [];
+
+    const wslRows = distributions.map(distro => {
+      const row = wslDistribution.content.firstElementChild.cloneNode(true);
+      const toggle = row.querySelector('input');
+      const state = row.querySelector('[data-wsl-state]');
+      const stateIcon = row.querySelector('[data-wsl-icon]');
+      const agent = row.querySelector('[data-wsl-agent]');
+      const suggested = row.querySelector('[data-wsl-suggested]');
+      row.querySelector('[data-wsl-name]').textContent = distro.name;
+      row.querySelector('[data-wsl-label]').textContent = ` for ${distro.name}`;
+      row.querySelector('[data-wsl-version]').textContent = `WSL ${distro.wsl}`;
+      row.querySelector('[data-wsl-default]').hidden = !distro.isDefault;
+      row.querySelector('[data-wsl-git]').textContent = distro.git ? `Found at ${distro.git.path} · ${distro.git.version}` : 'Not found';
+      if (distro.owner) {
+        const owner = row.querySelector('[data-wsl-owner]');
+        owner.textContent = `Managed by ${distro.owner}`;
+        owner.hidden = false;
+        toggle.disabled = true;
+      }
+      let gitRow, sshRow;
+      if (!distro.owner) {
+        const environment = `WSL · ${distro.name}`;
+        gitRow = makeGitRow(distro.gitId, environment, distro.git?.path);
+        sshRow = sshEnvironment.content.firstElementChild.cloneNode(true);
+        sshRow.querySelector('strong').textContent = environment;
+        sshRow.toggleAttribute('data-key-loaded', distro.name === 'Ubuntu');
+        initializeSshRow(sshRow);
+        toggle.addEventListener('change', () => {
+          if (!toggle.checked) {
+            distro.enabled = false;
+            refresh();
+            showEnvironments();
+            return;
+          }
+          toggle.checked = false;
+          confirmFixture(toggle, {
+            key: settingsKey(distro.name, 'wsl.enable'),
+            title: `Use ${distro.name} with EvolGit?`,
+            description: `EvolGit will install its agent in ${distro.name} if needed and start the distribution if it is stopped. Confirm only updates this demo.`,
+            actionLabel: 'Confirm',
+            apply: () => {
+              distro.running = true;
+              distro.agentVersion = currentAgentVersion;
+              distro.enabled = true;
+              refresh();
+              showEnvironments();
+            },
+          });
+        });
+      }
+      function refresh() {
+        toggle.checked = Boolean(distro.enabled);
+        state.textContent = distro.running ? 'Running' : 'Stopped';
+        stateIcon.textContent = distro.running ? '▶' : '■';
+        agent.textContent = !distro.agentVersion ? 'Not installed'
+          : distro.agentVersion === currentAgentVersion ? `Installed · ${distro.agentVersion}` : 'Update available';
+        suggested.hidden = !distro.isDefault || !!distro.enabled;
+      }
+      refresh();
+      wslList.append(row);
+      return { distro, row, gitRow, sshRow };
+    });
+
+    function showEnvironments() {
+      const detected = detectedDistributions();
+      const enabled = wslRows.filter(({ distro }) => distro.enabled && detected.includes(distro));
+      gitExecutables.replaceChildren(windowsGit, ...enabled.map(({ gitRow }) => gitRow));
+      sshStatuses.replaceChildren(windowsSsh, ...enabled.map(({ sshRow }) => sshRow));
+      gitWslEmpty.hidden = enabled.length > 0;
+    }
+    function showDistributions() {
+      const detected = detectedDistributions();
+      wslMissing.hidden = wslScenario.value !== 'missing-wsl';
+      wslNone.hidden = wslScenario.value !== 'no-distributions';
+      wslList.hidden = wslShowToolOption.hidden = !detected.length;
+      let hidden = 0;
+      for (const { distro, row } of wslRows) {
+        const toolHidden = Boolean(distro.owner) && !wslShowTool.checked;
+        row.hidden = !detected.includes(distro) || toolHidden;
+        if (toolHidden && detected.includes(distro)) hidden++;
+      }
+      if (!wslRescan.hasAttribute('aria-disabled')) {
+        wslScanStatus.textContent = wslScenario.value === 'missing-wsl'
+          ? 'No distributions scanned.'
+          : `Found ${detected.length} distributions${hidden ? ` · ${hidden} hidden` : ''}`;
+      }
+    }
+    wslShowTool.addEventListener('change', showDistributions);
+    wslScenario.addEventListener('change', () => {
+      showDistributions();
+      showEnvironments();
+    });
+    wslRescan.addEventListener('click', () => {
+      if (wslRescan.hasAttribute('aria-disabled')) return;
+      wslRescan.setAttribute('aria-disabled', 'true');
+      wslScanResults.setAttribute('aria-busy', 'true');
+      wslScanStatus.textContent = 'Rescanning WSL distributions…';
+      setTimeout(() => {
+        wslRescan.removeAttribute('aria-disabled');
+        showDistributions();
+        wslScanResults.removeAttribute('aria-busy');
+      }, 500);
+    });
+    showDistributions();
+    showEnvironments();
+  </script>
+</body>
+</html>
