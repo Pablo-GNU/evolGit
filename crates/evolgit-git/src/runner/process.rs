@@ -4,7 +4,8 @@ use std::{
     process::{Child, Command, ExitStatus},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc, Arc,
+        mpsc::{self, TrySendError},
+        Arc, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -33,23 +34,44 @@ pub(super) fn run(
     result
 }
 
-const MAX_REAPERS: usize = 16;
-static REAPERS: AtomicUsize = AtomicUsize::new(0);
+const REAPER_QUEUE: usize = 64;
+static REAPER: OnceLock<Option<mpsc::SyncSender<Child>>> = OnceLock::new();
 
-/// Reaps a killed child off-thread: a Git stuck in uninterruptible I/O must not
-/// block the caller. At the limit the child is left to the OS to reap on exit.
+/// The sender of the one background reaper thread, started on first use.
+/// `None` if the thread could not be spawned.
+fn reaper() -> Option<&'static mpsc::SyncSender<Child>> {
+    REAPER
+        .get_or_init(|| {
+            let (sender, receiver) = mpsc::sync_channel::<Child>(REAPER_QUEUE);
+            thread::Builder::new()
+                .name("git-reaper".into())
+                .spawn(move || {
+                    for mut child in receiver {
+                        let _ = child.wait();
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        })
+        .as_ref()
+}
+
+/// Hands a killed child to the reaper thread and returns at once: a Git stuck
+/// in uninterruptible I/O must not block the caller. If the queue is full or
+/// the thread is gone, the child gets a single non-blocking `try_wait` (which
+/// reaps it if the kill already took effect) and, if it is still running, is
+/// dropped unreaped. That happens only in the pathological case of
+/// `REAPER_QUEUE` children stuck at once; the OS reaps them when we exit.
 fn reap(mut child: Child) {
-    if REAPERS.fetch_add(1, Ordering::AcqRel) >= MAX_REAPERS {
-        REAPERS.fetch_sub(1, Ordering::AcqRel);
-        return;
+    if let Some(sender) = reaper() {
+        match sender.try_send(child) {
+            Ok(()) => return,
+            Err(TrySendError::Full(returned) | TrySendError::Disconnected(returned)) => {
+                child = returned;
+            }
+        }
     }
-    let spawned = thread::Builder::new().spawn(move || {
-        let _ = child.wait();
-        REAPERS.fetch_sub(1, Ordering::AcqRel);
-    });
-    if spawned.is_err() {
-        REAPERS.fetch_sub(1, Ordering::AcqRel);
-    }
+    let _ = child.try_wait();
 }
 
 enum Stream {

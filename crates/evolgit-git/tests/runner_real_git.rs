@@ -34,6 +34,15 @@ impl Drop for TempDir {
 }
 
 fn git(cwd: &Path, args: &[&str]) {
+    let output = git_output(cwd, args);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git_output(cwd: &Path, args: &[&str]) -> process::Output {
     let mut command = Command::new("git");
     for (name, _) in env::vars_os() {
         if name
@@ -44,7 +53,7 @@ fn git(cwd: &Path, args: &[&str]) {
             command.env_remove(name);
         }
     }
-    let output = command
+    command
         .arg("-C")
         .arg(cwd)
         .args([
@@ -64,12 +73,7 @@ fn git(cwd: &Path, args: &[&str]) {
         .env("LC_ALL", "C")
         .args(args)
         .output()
-        .unwrap_or_else(|error| panic!("run git {args:?}: {error}"));
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        .unwrap_or_else(|error| panic!("run git {args:?}: {error}"))
 }
 
 fn committed_repo(root: &Path) -> PathBuf {
@@ -256,17 +260,6 @@ fn status_does_not_refresh_a_stale_index() {
     );
 }
 
-#[test]
-fn status_rejects_filter_names_it_cannot_override() {
-    let temp = TempDir::new();
-    let repo = committed_repo(&temp.0);
-    git(&repo, &["config", "filter.a=b.clean", "true"]);
-    assert!(matches!(
-        GitRunner::new().status(&repo),
-        Err(GitError::Io { .. })
-    ));
-}
-
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -412,6 +405,103 @@ mod unix {
         assert!(marker.is_file(), "fixture did not run the clean filter");
     }
 
+    /// Makes status rehash `tracked.txt` by invalidating its cached stat data.
+    fn make_index_stale(repo: &Path) {
+        fs::File::options()
+            .write(true)
+            .open(repo.join("tracked.txt"))
+            .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(86_400)))
+            .unwrap_or_else(|error| panic!("invalidate tracked.txt stat data: {error}"));
+    }
+
+    #[test]
+    fn status_survives_a_required_filter_it_neutralised() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        let marker = temp.0.join("required.ran");
+        fs::write(repo.join(".gitattributes"), "* filter=req\n").unwrap();
+        let clean = format!("touch '{}'; exit 1", marker.display());
+        git(&repo, &["config", "filter.req.clean", &clean]);
+        git(&repo, &["config", "filter.req.required", "true"]);
+        make_index_stale(&repo);
+
+        GitRunner::new().status(&repo).unwrap();
+        assert!(!marker.exists());
+        // Control: plain status runs the failing required filter (and aborts).
+        let control = git_output(&repo, &["status", "--porcelain=v2"]);
+        assert!(marker.is_file(), "fixture did not run the clean filter");
+        assert!(!control.status.success(), "fixture filter was not required");
+    }
+
+    #[test]
+    fn status_neutralises_filter_names_that_are_not_valid_in_dash_c() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        let marker = temp.0.join("equals.ran");
+        fs::write(repo.join(".gitattributes"), "* filter=a=b\n").unwrap();
+        let clean = format!("touch '{}'; cat", marker.display());
+        git(&repo, &["config", "filter.a=b.clean", &clean]);
+        make_index_stale(&repo);
+
+        GitRunner::new().status(&repo).unwrap();
+        assert!(!marker.exists());
+        git(&repo, &["status", "--porcelain=v2"]);
+        assert!(marker.is_file(), "fixture did not run the clean filter");
+    }
+
+    #[test]
+    fn status_skips_filter_names_git_config_cannot_hold() {
+        // The fake answers `config` with a newline-bearing key (not a valid
+        // subsection) and one good key, then echoes the config it receives.
+        let (_temp, runner) = fake(
+            r#"for arg do
+    case "$arg" in
+        config) printf 'filter.x\ny.clean\nv\0filter.ok.clean\nv\0'; exit ;;
+        status) printf '%s|%s|%s|%s' "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_0" \
+            "$GIT_CONFIG_KEY_2" "$GIT_CONFIG_VALUE_2"; exit ;;
+    esac
+done"#,
+        );
+        let output = run_fake(&runner, |r| r.status(".")).unwrap();
+        assert_eq!(output.stdout, b"3|filter.ok.clean|filter.ok.required|false");
+    }
+
+    #[test]
+    fn status_passes_the_submodule_and_untracked_options() {
+        let (_temp, runner) = fake(
+            r#"for arg do
+    case "$arg" in
+        config) exit 1 ;;
+        status) printf '%s ' "$@"; exit ;;
+    esac
+    shift
+done"#,
+        );
+        let output = run_fake(&runner, |r| r.status(".")).unwrap();
+        assert_eq!(
+            output.stdout,
+            b"status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=dirty "
+        );
+    }
+
+    #[test]
+    fn status_shares_one_timeout_budget_with_its_config_query() {
+        let timeout = Duration::from_millis(300);
+        let (_temp, runner) = fake(
+            r#"for arg do
+    case "$arg" in
+        config) sleep 0.2; exit 1 ;;
+        status) sleep 0.2; exit ;;
+    esac
+done"#,
+        );
+        let runner = runner.with_timeout(timeout);
+        assert_eq!(
+            run_fake(&runner, |r| r.status(".")),
+            Err(GitError::Timeout { after: timeout })
+        );
+    }
+
     fn object_files(dir: &Path) -> Vec<PathBuf> {
         let mut found = Vec::new();
         for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("read {dir:?}: {error}")) {
@@ -440,7 +530,10 @@ mod unix {
         let objects = object_files(&partial.join(".git/objects"));
 
         // Git 2.53 reports this as "bad tree object HEAD", not as a lazy-fetch error.
-        assert!(GitRunner::new().status(&partial).is_err());
+        assert!(matches!(
+            GitRunner::new().status(&partial),
+            Err(GitError::MissingObjects { stderr }) if stderr.contains("bad tree object")
+        ));
         assert_eq!(object_files(&partial.join(".git/objects")), objects);
         // Control: plain status fetches the missing HEAD tree.
         git(&partial, &["status", "--porcelain=v2"]);
@@ -615,12 +708,92 @@ done"#,
     }
 
     #[test]
-    fn maps_disabled_lazy_fetching_to_missing_objects() {
-        let (_temp, runner) = fake("echo 'fatal: lazy fetching disabled' >&2; exit 128");
+    fn maps_missing_objects_only_for_status_and_worktree_list() {
+        for message in [
+            "fatal: lazy fetching disabled",
+            "fatal: promisor remote",
+            "error: bad tree object HEAD",
+        ] {
+            let (_temp, runner) = fake(&format!("echo '{message}' >&2; exit 128"));
+            assert!(matches!(
+                run_fake(&runner, |r| r.worktree_list(".")),
+                Err(GitError::MissingObjects { stderr }) if stderr.contains(message)
+            ));
+            assert!(matches!(
+                run_fake(&runner, GitRunner::version),
+                Err(GitError::CommandFailed {
+                    code: Some(128),
+                    ..
+                })
+            ));
+        }
+        // The status itself (not its config query) is what maps.
+        let (_temp, runner) = fake(
+            r#"for arg do
+    case "$arg" in
+        config) exit 1 ;;
+        status) echo 'error: bad tree object HEAD' >&2; exit 128 ;;
+    esac
+done"#,
+        );
         assert!(matches!(
-            run_fake(&runner, GitRunner::version),
-            Err(GitError::MissingObjects { stderr }) if stderr.contains("lazy fetching")
+            run_fake(&runner, |r| r.status(".")),
+            Err(GitError::MissingObjects { .. })
         ));
+    }
+
+    /// True when `/proc/<pid>` is gone or the process is not a zombie. Passes
+    /// trivially on systems without /proc, where nothing can be observed.
+    fn is_not_zombie(pid: &str) -> bool {
+        match fs::read_to_string(Path::new("/proc").join(pid).join("stat")) {
+            // `pid (comm) S ...`: the state follows the last closing parenthesis.
+            Ok(stat) => stat
+                .rsplit_once(") ")
+                .is_none_or(|(_, rest)| !rest.starts_with('Z')),
+            Err(_) => true,
+        }
+    }
+
+    #[test]
+    fn many_timed_out_children_are_all_reaped_without_blocking_callers() {
+        const CHILDREN: usize = 40;
+        let results: Vec<(String, Duration)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..CHILDREN)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let timeout = Duration::from_millis(100);
+                        let (temp, runner) = fake(r#"echo $$ > "$0.pid"; sleep 5"#);
+                        let runner = runner.with_timeout(timeout);
+                        let start = Instant::now();
+                        assert_eq!(
+                            run_fake(&runner, GitRunner::version),
+                            Err(GitError::Timeout { after: timeout })
+                        );
+                        let elapsed = start.elapsed();
+                        let pid = fs::read_to_string(temp.0.join("fake git.pid")).unwrap();
+                        (pid.trim().to_owned(), elapsed)
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        for (pid, elapsed) in &results {
+            assert!(*elapsed < Duration::from_millis(1500), "{pid}: {elapsed:?}");
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut zombies: Vec<&str>;
+        loop {
+            zombies = results
+                .iter()
+                .map(|(pid, _)| pid.as_str())
+                .filter(|pid| !is_not_zombie(pid))
+                .collect();
+            if zombies.is_empty() || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(zombies.is_empty(), "unreaped children: {zombies:?}");
     }
 
     #[test]
