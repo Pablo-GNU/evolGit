@@ -7,7 +7,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "dev": "vite",
-    "dev:mock": "vite --mode mock"
+    "dev:mock": "vite --mode mock",
+    "build:mock": "tsc --noEmit && vite build --mode mock && node scripts/classic-html.mjs dist-mock/index.html"
   },
   "devDependencies": {
     "typescript": "7.0.2",

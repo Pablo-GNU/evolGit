@@ -30,6 +30,7 @@ pnpm --dir ui install --offline
 pnpm --dir ui build
 pnpm --dir ui test
 pnpm --dir ui typecheck
+pnpm --dir ui build:mock
 
 . ~/.cargo/env
 cargo build -p evolgit-app --offline
@@ -41,6 +42,10 @@ cargo fmt --all --check
 
 The app tests run Git against disposable repositories and do not open a window. Window startup and real WebView IPC are unverified, as is the folder picker on Windows.
 
+### UI mock mode
+
+`pnpm --dir ui build:mock` writes a mock-data bundle to `ui/dist-mock/` (gitignored) that opens straight from `file://` in a browser, with no Tauri and no Git. `pnpm --dir ui dev:mock` serves the same mock data with Vite. The path typed into the path field selects the scenario: `/demo/main` (linked, detached, locked, prunable/missing, bare and non-UTF-8 worktrees), `/demo/clean`, `/demo/conflict`, `/demo/many` (10,000 untracked files), `/demo/wsl`, and `/demo/errors/<code>` for each stable error code (for example `/demo/errors/git_missing`). Add `?theme=latte` (or `frappe`, `macchiato`, `mocha`) to the URL to switch theme. The production bundle contains none of this mock code.
+
 ### Windows PowerShell — unverified
 
 Install Git for Windows and stable Rust with the MSVC toolchain, including the `rustfmt` and `clippy` components. Install Visual Studio Build Tools with **Desktop development with C++** and the **Microsoft Edge WebView2 Runtime**.
@@ -50,6 +55,7 @@ pnpm --dir ui install --offline
 pnpm --dir ui build
 pnpm --dir ui test
 pnpm --dir ui typecheck
+pnpm --dir ui build:mock
 
 cargo build -p evolgit-app --offline
 cargo test -p evolgit-app --offline

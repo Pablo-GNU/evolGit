@@ -1,13 +1,128 @@
-import type { IpcClient } from "./client";
+// Headless mock IPC (build:mock / dev:mock only). The typed repository path selects the scenario:
+// /demo/main, /demo/clean, /demo/conflict, /demo/many, /demo/wsl and /demo/errors/<code>.
+import errorFixtures from "../../../src-tauri/tests/fixtures/ipc/errors.json";
+import linkedFixture from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
+import repositoryFixture from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import statusFixture from "../../../src-tauri/tests/fixtures/ipc/status.json";
+import worktreeFixtures from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
+import type { IpcClient, IpcResult } from "./client";
+import { parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
+import { conflictKinds, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
 
-async function notImplemented(): Promise<never> {
-  throw new Error("Mock IPC is not implemented");
+interface Scenario {
+  repository: RepositoryDto;
+  worktrees: WorktreeDto[];
+  status: (worktree: WorktreeDto) => IpcResult<WorktreeStatusDto>;
+}
+
+const LATENCY_MS = 50;
+const delay = () => new Promise<void>((resolve) => setTimeout(resolve, LATENCY_MS));
+const ok = <T>(value: T): IpcResult<T> => ({ ok: true, value });
+const fail = <T>(error: IpcError): IpcResult<T> => ({ ok: false, error });
+const pathDto = (display: string): PathDto => ({
+  display,
+  raw: btoa(String.fromCharCode(...new TextEncoder().encode(display))),
+});
+
+function errorFor(code: string): IpcError {
+  const errors = Array.from(errorFixtures, parseIpcError);
+  return errors.find((error) => error.code === code) ?? errors.find((error) => error.code === "not_a_repository")
+    ?? { code: "internal_error", message: "Mock fixture missing" };
+}
+
+const emptyGroups = (): GroupsDto => ({ staged: [], unstaged: [], untracked: [], conflicted: [] });
+
+function withGroups(worktree: WorktreeDto, groups: GroupsDto, detached = worktree.detached): WorktreeStatusDto {
+  const base = parseWorktreeStatusDto(statusFixture);
+  const branch = detached ? { oid: base.branch.oid ?? "", head: { kind: "detached" as const } } : base.branch;
+  return { branch, groups, worktree };
+}
+
+function mainStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
+  if (worktree.kind === "bare") return fail(errorFor("bare_repository_has_no_work_tree"));
+  if (!worktree.existsOnDisk) return fail(errorFor("worktree_missing"));
+  const base = parseWorktreeStatusDto(statusFixture).groups;
+  const groups: GroupsDto = {
+    ...base,
+    untracked: [
+      ...base.untracked,
+      { display: "caf�.txt", raw: "Y2Fm6S50eHQ=" },
+      pathDto(`${"deeply/nested/".repeat(13)}long-file-name.txt`),
+    ],
+  };
+  return ok(withGroups(worktree, groups));
+}
+
+function conflictStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
+  const modified = (name: string, kind: "modified" | "deleted" | "typeChanged" | "added") => ({ path: pathDto(name), kind });
+  return ok(withGroups(worktree, {
+    staged: [modified("src/new module.ts", "added"), modified("README.md", "modified")],
+    unstaged: [modified("src/app.ts", "modified"), modified("old.txt", "deleted"), modified("link", "typeChanged")],
+    untracked: [pathDto("notes.txt")],
+    conflicted: conflictKinds.map((kind) => ({ path: pathDto(`conflicts/${kind}.txt`), kind })),
+  }));
+}
+
+function manyStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
+  const untracked = Array.from({ length: 10_000 }, (_, index) => pathDto(`generated/file-${String(index).padStart(5, "0")}.txt`));
+  untracked.unshift(pathDto(`${"a-very-long-directory-name/".repeat(7)}file.txt`));
+  return ok(withGroups(worktree, { ...emptyGroups(), untracked }));
+}
+
+function scenario(typed: string): IpcResult<Scenario> {
+  const path = typed.replace(/[\\/]+$/, "");
+  if (!/^(\/|[A-Za-z]:|\\\\)/.test(path)) return fail(errorFor("invalid_path"));
+  const errorCode = /^\/demo\/errors\/(.+)$/.exec(path)?.[1];
+  if (errorCode) return fail(errorFor(errorCode));
+  const all = Array.from(worktreeFixtures, parseWorktreeDto);
+  const repository = (fixture: unknown): RepositoryDto => ({
+    ...parseRepositoryDto(fixture), root: pathDto(path), commonDir: pathDto(`${path}/.git`),
+  });
+  const first = all.slice(0, 2);
+  switch (path) {
+    case "/demo/main": return ok({ repository: repository(repositoryFixture), worktrees: all, status: mainStatus });
+    case "/demo/clean": return ok({ repository: repository(repositoryFixture), worktrees: first, status: (w) => ok(withGroups(w, emptyGroups())) });
+    case "/demo/conflict": return ok({ repository: repository(repositoryFixture), worktrees: first, status: conflictStatus });
+    case "/demo/many": return ok({ repository: repository(repositoryFixture), worktrees: first.slice(0, 1), status: manyStatus });
+    case "/demo/wsl": return ok({ repository: repository(linkedFixture), worktrees: first, status: mainStatus });
+    default: return fail(errorFor("not_a_repository"));
+  }
+}
+
+const open = new Map<string, Scenario>();
+let counter = 0;
+
+function lookup<T>(id: string, use: (scenario: Scenario) => IpcResult<T>): IpcResult<T> {
+  const found = open.get(id);
+  return found ? use(found) : fail(errorFor("unknown_repository"));
 }
 
 export const mockIpcClient: IpcClient = {
-  openRepository: notImplemented,
-  listWorktrees: notImplemented,
-  worktreeStatus: notImplemented,
-  closeRepository: notImplemented,
-  pickFolder: notImplemented,
+  async openRepository(path) {
+    await delay();
+    const found = scenario(path);
+    if (!found.ok) return found;
+    const id = `mock-${++counter}`;
+    open.set(id, found.value);
+    return ok({ ...found.value.repository, id });
+  },
+  async listWorktrees(repositoryId) {
+    await delay();
+    return lookup(repositoryId, (found) => ok(found.worktrees));
+  },
+  async worktreeStatus(repositoryId, worktreePathRaw) {
+    await delay();
+    return lookup(repositoryId, (found) => {
+      const worktree = found.worktrees.find((item) => item.path.raw === worktreePathRaw);
+      return worktree ? found.status(worktree) : fail(errorFor("path_outside_repository"));
+    });
+  },
+  async closeRepository(repositoryId) {
+    await delay();
+    return open.delete(repositoryId) ? ok(undefined) : fail(errorFor("unknown_repository"));
+  },
+  async pickFolder() {
+    await delay();
+    return "/demo/main";
+  },
 };
