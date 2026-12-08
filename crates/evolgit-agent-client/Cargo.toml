@@ -10,6 +10,7 @@ authors.workspace = true
 evolgit-wire = { path = "../evolgit-wire" }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 
 [lints]
 workspace = true

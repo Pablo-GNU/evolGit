@@ -16,6 +16,7 @@
 //! failures use `wsl_unavailable`, `distro_not_found`, `agent_not_installed`,
 //! `agent_failed` and `protocol_mismatch`.
 
+mod install;
 mod line;
 mod policy;
 mod ring;
@@ -36,6 +37,7 @@ use evolgit_wire::{
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
+pub use install::{AgentBundle, Installed, Installer, AGENT_VERSION};
 use policy::{classify_stderr, stderr_text, Backoff, Hint};
 use ring::Ring;
 use session::{Fault, Session};
@@ -73,11 +75,28 @@ impl Launcher {
 
     /// Production launcher: `wsl.exe --distribution <distro> --exec <agent> --stdio`.
     /// `--exec` runs the agent directly, so no shell interprets anything.
+    /// `agent_path` is the absolute path the installer returned ([`Installed::path`]).
     pub fn wsl(distro: &str, agent_path: &str) -> Self {
-        Self::new(
-            "wsl.exe",
-            ["--distribution", distro, "--exec", agent_path, "--stdio"],
-        )
+        Self::wsl_via("wsl.exe", Vec::<OsString>::new(), distro, agent_path)
+    }
+
+    /// Like [`Launcher::wsl`] through another program (a fake `wsl` in tests);
+    /// `prefix` goes before the `wsl.exe` arguments.
+    pub fn wsl_via<I, A>(
+        program: impl Into<PathBuf>,
+        prefix: I,
+        distro: &str,
+        agent_path: &str,
+    ) -> Self
+    where
+        I: IntoIterator<Item = A>,
+        A: Into<OsString>,
+    {
+        let mut args: Vec<OsString> = prefix.into_iter().map(Into::into).collect();
+        args.extend(
+            ["--distribution", distro, "--exec", agent_path, "--stdio"].map(OsString::from),
+        );
+        Self::new(program, args)
     }
 
     pub fn program(&self) -> &Path {
@@ -354,7 +373,7 @@ impl AgentClient {
         let ring = Arc::new(Mutex::new(Ring::new(STDERR_CAPACITY)));
         *self.stderr.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&ring);
         let session = session::spawn(&self.launcher, ring)
-            .map_err(|error| spawn_error(&self.launcher, &error))?;
+            .map_err(|error| spawn_error(self.launcher.program(), &error))?;
         inner.last_id += 1;
         match request(&session, inner.last_id, "hello", None, self.start_timeout) {
             Ok(Reply::Result(hello)) => match hello.get("protocolVersion").and_then(Value::as_u64) {
@@ -433,8 +452,8 @@ impl AgentClient {
     }
 }
 
-fn spawn_error(launcher: &Launcher, error: &io::Error) -> IpcError {
-    let program = launcher.program().display();
+fn spawn_error(program: &Path, error: &io::Error) -> IpcError {
+    let program = program.display();
     if error.kind() == io::ErrorKind::NotFound {
         IpcError::wsl_unavailable(format!("WSL launcher was not found: {program}"))
     } else {

@@ -69,6 +69,17 @@ pub struct Session {
     stderr_ended: mpsc::Receiver<()>,
 }
 
+/// CREATE_NO_WINDOW prevents a console flash in the desktop app. Unverified on Windows.
+pub fn no_console_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// `stderr_ring` receives this process's stderr and nothing else.
 pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<Session> {
     let mut command = Command::new(launcher.program());
@@ -77,12 +88,7 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW prevents a console flash in the desktop app. Unverified on Windows.
-        command.creation_flags(0x0800_0000);
-    }
+    no_console_window(&mut command);
     let mut child = command.spawn()?;
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())

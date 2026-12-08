@@ -1,0 +1,6 @@
+# The Linux agent that the Windows app ships (see README, "Build the WSL agent"):
+# a static x86_64-unknown-linux-musl binary linked with Rust's own musl objects
+# and its bundled linker, so no Linux C toolchain is needed.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]

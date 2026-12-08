@@ -754,6 +754,7 @@ dependencies = [
  "evolgit-wire",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
