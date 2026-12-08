@@ -103,19 +103,31 @@ fn wait_until_gone(pid_file: &Path) {
 }
 
 fn agent_binary() -> PathBuf {
-    // The test executable lives under target/<profile>/ (at a depth that
-    // depends on Cargo's build layout), next to the `evolgit-agent` binary.
-    let exe = env::current_exe().unwrap();
-    exe.ancestors()
-        .skip(1)
-        .map(|dir| dir.join("evolgit-agent"))
-        .find(|binary| binary.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "evolgit-agent not found above {}: run `cargo build -p evolgit-agent --offline` first",
-                exe.display()
-            )
+    // Built through this test run's own cargo and target directory, once, so
+    // that no earlier build decides the result.
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let output = Command::new(cargo)
+                .args("build -p evolgit-agent --offline --message-format=json".split(' '))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let binary = stdout
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|message| message["target"]["name"] == "evolgit-agent")
+                .find_map(|message| message["executable"].as_str().map(PathBuf::from));
+            match binary {
+                Some(binary) if output.status.success() => binary,
+                _ => panic!(
+                    "building evolgit-agent: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+            }
         })
+        .clone()
 }
 
 fn git(cwd: &Path, args: &[&str]) {
@@ -606,5 +618,33 @@ exit 0"#,
         !client.stderr_tail().contains("no distribution"),
         "{}",
         client.stderr_tail()
+    );
+}
+
+#[test]
+fn an_agent_that_exits_while_idle_is_replaced_at_once_not_reported_ready() {
+    let dir = TempDir::new();
+    let starts = dir.path("starts");
+    // The first process answers hello and exits; the second stays.
+    let launcher = fake(
+        &dir,
+        "echo s >> \"$1\"\nhello\nif [ \"$(wc -l < \"$1\")\" -ge 2 ]; then read -r _; fi",
+        &[&starts],
+    );
+    let client = quick(launcher);
+    client.ensure_started().unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(client.state(), AgentState::Dead);
+    // A repository of the dead process is gone, and asking does not restart.
+    assert_eq!(
+        code(client.list_worktrees(&h("r1", 1))),
+        "unknown_repository"
+    );
+    client.ensure_started().unwrap();
+    assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 2);
+    assert_eq!(client.state(), AgentState::Ready);
+    assert_eq!(
+        code(client.list_worktrees(&h("r1", 1))),
+        "unknown_repository"
     );
 }

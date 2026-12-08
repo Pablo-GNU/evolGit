@@ -114,6 +114,16 @@ struct Inner {
     backoff: Backoff,
 }
 
+impl Inner {
+    /// A session whose process is still there and whose output has not ended.
+    fn running(&mut self) -> bool {
+        match &mut self.state {
+            State::Ready(session) => session.is_alive(),
+            _ => false,
+        }
+    }
+}
+
 /// A repository opened by the agent, valid only for the session that opened it.
 /// The fields are public so that tests can build handles; production code
 /// takes them from [`AgentClient::open_repository`].
@@ -168,10 +178,12 @@ impl AgentClient {
 
     /// Waits for a request in flight (at most its timeout).
     pub fn state(&self) -> AgentState {
-        match self.lock().state {
+        let mut inner = self.lock();
+        let running = inner.running();
+        match inner.state {
             State::Stopped => AgentState::Stopped,
-            State::Ready(_) => AgentState::Ready,
-            State::Dead { .. } => AgentState::Dead,
+            State::Ready(_) if running => AgentState::Ready,
+            State::Ready(_) | State::Dead { .. } => AgentState::Dead,
         }
     }
 
@@ -258,7 +270,7 @@ impl AgentClient {
     ) -> Result<(T, u64), IpcError> {
         let mut inner = self.lock();
         if let Some(session) = bound_to {
-            if inner.session != session || !matches!(inner.state, State::Ready(_)) {
+            if inner.session != session || !inner.running() {
                 return Err(IpcError::unknown_repository());
             }
         }
@@ -290,6 +302,13 @@ impl AgentClient {
     }
 
     fn start(&self, inner: &mut Inner) -> Result<(), IpcError> {
+        if matches!(inner.state, State::Ready(_)) {
+            if inner.running() {
+                return Ok(());
+            }
+            // Exited while idle: not a failed start, so replace it without backoff.
+            inner.state = State::Stopped;
+        }
         match &inner.state {
             State::Ready(_) => return Ok(()),
             State::Dead { since } => {

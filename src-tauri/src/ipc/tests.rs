@@ -377,17 +377,31 @@ mod wsl {
     use super::*;
 
     fn agent_binary() -> PathBuf {
-        let exe = env::current_exe().unwrap();
-        exe.ancestors()
-            .skip(1)
-            .map(|dir| dir.join("evolgit-agent"))
-            .find(|binary| binary.is_file())
-            .unwrap_or_else(|| {
-                panic!(
-                    "evolgit-agent not found above {}: run `cargo build -p evolgit-agent --offline` first",
-                    exe.display()
-                )
+        // Built through this test run's own cargo and target directory, once, so
+        // that no earlier build decides the result.
+        static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+                let output = Command::new(cargo)
+                    .args("build -p evolgit-agent --offline --message-format=json".split(' '))
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let binary = stdout
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|message| message["target"]["name"] == "evolgit-agent")
+                    .find_map(|message| message["executable"].as_str().map(PathBuf::from));
+                match binary {
+                    Some(binary) if output.status.success() => binary,
+                    _ => panic!(
+                        "building evolgit-agent: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    ),
+                }
             })
+            .clone()
     }
 
     fn client(launcher: Launcher) -> AgentClient {
@@ -517,7 +531,11 @@ mod wsl {
             .unwrap();
         assert!(status.success());
         std::thread::sleep(Duration::from_millis(100));
-        assert_code(list_worktrees(&state, first.id.clone()), "agent_failed");
+        // The agent died: its repositories are gone, and nothing restarts for them.
+        assert_code(
+            list_worktrees(&state, first.id.clone()),
+            "unknown_repository",
+        );
         std::thread::sleep(Duration::from_millis(200));
 
         // The new agent numbers its repositories from r1 again, like the old one.

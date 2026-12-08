@@ -62,6 +62,8 @@ pub struct Session {
     /// Set by the reader when a line found the one-slot queue full: more output
     /// than requests. The reader stops reading, so the pipe applies backpressure.
     flooded: Arc<AtomicBool>,
+    /// Set by the reader when the output ended for good (EOF, I/O error, oversize).
+    ended: Arc<AtomicBool>,
     stderr: Arc<Mutex<Ring>>,
     /// Disconnects when the stderr reader finishes; nothing is ever sent.
     stderr_ended: mpsc::Receiver<()>,
@@ -106,6 +108,8 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
     });
 
     let reader_flooded = Arc::clone(&flooded);
+    let ended = Arc::new(AtomicBool::new(false));
+    let reader_ended = Arc::clone(&ended);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
@@ -125,9 +129,9 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
                     Err(mpsc::TrySendError::Disconnected(_)) => return,
                 },
                 // The last item of a session may wait for a slot.
-                Ok(Line::Eof) => return drop(response_tx.send(Err(Fault::Closed))),
-                Ok(Line::Oversize) => return drop(response_tx.send(Err(Fault::Oversize))),
-                Err(error) => return drop(response_tx.send(Err(Fault::Io(error)))),
+                Ok(Line::Eof) => return finish(&reader_ended, &response_tx, Fault::Closed),
+                Ok(Line::Oversize) => return finish(&reader_ended, &response_tx, Fault::Oversize),
+                Err(error) => return finish(&reader_ended, &response_tx, Fault::Io(error)),
             }
         }
     });
@@ -152,12 +156,27 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
         requests,
         responses,
         flooded,
+        ended,
         stderr: stderr_ring,
         stderr_ended,
     })
 }
 
+fn finish(ended: &AtomicBool, queue: &mpsc::SyncSender<Result<Vec<u8>, Fault>>, fault: Fault) {
+    ended.store(true, Ordering::SeqCst);
+    let _ = queue.send(Err(fault));
+}
+
 impl Session {
+    /// False once the process exited or its output ended: the session is spent.
+    pub fn is_alive(&mut self) -> bool {
+        !self.ended.load(Ordering::SeqCst)
+            && self
+                .child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
     /// Sends one line and waits at most `timeout` for the next line back.
     pub fn exchange(&self, line: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, Fault> {
         // Anything already queued, or an overflow, was not asked for.
