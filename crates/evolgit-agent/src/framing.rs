@@ -33,7 +33,7 @@ pub fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Frame> {
             Err(error) => return Err(error),
         };
         if available.is_empty() {
-            return Ok(finish(&line, oversize).unwrap_or(Frame::Eof));
+            return Ok(finish(&line, oversize, false).unwrap_or(Frame::Eof));
         }
 
         let newline = available.iter().position(|byte| *byte == b'\n');
@@ -51,7 +51,7 @@ pub fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Frame> {
         reader.consume(used);
 
         if newline.is_some() {
-            match finish(&line, oversize) {
+            match finish(&line, oversize, true) {
                 Some(frame) => return Ok(frame),
                 None => {
                     line.clear();
@@ -63,11 +63,14 @@ pub fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Frame> {
 }
 
 /// Turns the bytes of one line into a frame; `None` for a blank line.
-fn finish(line: &[u8], oversize: bool) -> Option<Frame> {
+fn finish(line: &[u8], oversize: bool, terminated: bool) -> Option<Frame> {
     if oversize {
         return Some(Frame::Oversize);
     }
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let line = line
+        .strip_suffix(b"\r")
+        .filter(|_| terminated)
+        .unwrap_or(line);
     if line.len() > MAX_LINE_BYTES {
         return Some(Frame::Oversize);
     }
@@ -169,6 +172,14 @@ mod tests {
         let got = frames(&input);
         assert_eq!(got[0], Frame::Line("a".repeat(MAX_LINE_BYTES)));
         assert_eq!(got[1], line("next"));
+    }
+
+    #[test]
+    fn trailing_cr_is_stripped_only_when_a_newline_terminated_the_line() {
+        assert_eq!(frames(b"one\r"), vec![line("one\r"), Frame::Eof]);
+        let mut input = vec![b'a'; MAX_LINE_BYTES];
+        input.push(b'\r');
+        assert_eq!(frames(&input), vec![Frame::Oversize, Frame::Eof]);
     }
 
     #[test]

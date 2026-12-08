@@ -133,9 +133,9 @@ fn parses_several_distributions_with_stopped_and_wsl1() {
 
 #[test]
 fn maps_every_english_state_and_keeps_other_words_raw() {
-    let text = "NAME STATE VERSION\n\
-                a Running 2\nb Stopped 2\nc Installing 2\nd Converting 2\ne Uninstalling 2\n\
-                f Detenido 2\ng running 1\n";
+    let text = "NAME STATE        VERSION\n\
+                a    Running      2\nb    Stopped      2\nc    Installing   2\nd    Converting   2\ne    Uninstalling 2\n\
+                f    Detenido     2\ng    running      1\n";
     let states: Vec<_> = parse_list_verbose(text)
         .unwrap()
         .into_iter()
@@ -160,7 +160,7 @@ fn maps_every_english_state_and_keeps_other_words_raw() {
 
 #[test]
 fn does_not_depend_on_the_header_words() {
-    let text = "  NOMBRE      ESTADO          VERSIÓN\r\n* Debian    Running         2\r\n  Ubuntu    Detenido        1\r\n";
+    let text = "  NOMBRE      ESTADO          VERSIÓN\r\n* Debian      Running         2\r\n  Ubuntu      Detenido        1\r\n";
     assert_eq!(
         parse_list_verbose(text).unwrap(),
         vec![
@@ -177,8 +177,26 @@ fn does_not_depend_on_the_header_words() {
 }
 
 #[test]
-fn tolerates_crlf_bom_blank_lines_and_marker_without_space() {
-    let text = "\u{feff}\r\n  NAME STATE VERSION\r\n\r\n*Debian Running 2\r\n\r\n   \r\n";
+fn keeps_names_with_spaces_and_multi_word_states_whole() {
+    let text = "  NOMBRE      ESTADO          VERSIÓN\n* Ubuntu Dev  En ejecución    2\n  Debian      Detenido        1\n  Ubuntu Dev  Running         2\n";
+    let got: Vec<_> = parse_list_verbose(text)
+        .unwrap()
+        .into_iter()
+        .map(|d| format!("{}|{}", d.name, d.state_raw))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "Ubuntu Dev|En ejecución",
+            "Debian|Detenido",
+            "Ubuntu Dev|Running"
+        ]
+    );
+}
+
+#[test]
+fn tolerates_crlf_bom_and_blank_lines() {
+    let text = "\u{feff}\r\n  NAME      STATE           VERSION\r\n\r\n* Debian    Running         2\r\n\r\n   \r\n";
     assert_eq!(
         parse_list_verbose(text).unwrap(),
         vec![dist(
@@ -220,7 +238,8 @@ fn output_without_data_rows_is_empty() {
 #[test]
 fn rejects_unsupported_versions_for_the_row() {
     for version in ["0", "3", "12"] {
-        let text = format!("NAME STATE VERSION\n* Debian Running {version}\n");
+        let text =
+            format!("  NAME      STATE           VERSION\n* Debian    Running         {version}\n");
         assert!(
             matches!(
                 parse_list_verbose(&text),
@@ -233,12 +252,14 @@ fn rejects_unsupported_versions_for_the_row() {
 
 #[test]
 fn rejects_malformed_rows() {
-    for text in [
-        "NAME STATE VERSION\nDebian 2\n",
-        "NAME STATE VERSION\n* 2\n",
-        "NAME STATE VERSION\n* Debian Running 2\nthis is garbage 9 9\n",
-        "NAME STATE VERSION\n* Debian Running 2\nnot a row\n  Ubuntu Stopped 2\n",
+    for row in [
+        "* Debian    Running",
+        "            Running         2",
+        "* Debian                    2",
+        "* Debian    Running         x",
+        "? Debian    Running         2",
     ] {
-        assert!(parse_list_verbose(text).is_err(), "{text:?}");
+        let text = format!("  NAME      STATE           VERSION\n{row}\n");
+        assert!(parse_list_verbose(&text).is_err(), "{text:?}");
     }
 }

@@ -86,39 +86,48 @@ fn decode_utf8(bytes: &[u8]) -> Result<String, WslParseError> {
     }
 }
 
-/// The first non-blank line is the header and is skipped, whatever language it
-/// is in. Output with no data rows (including wsl.exe's "no installed
-/// distributions" message) yields an empty list; once any line looks like a
-/// row (its last field is a number), every non-blank line must parse.
+/// Parses by columns: the char offsets of the header's three words (in any
+/// language) are the column starts. A first line without exactly three words,
+/// like the "no installed distributions" message, means no table: an empty
+/// list. Every non-blank line after a table header must parse.
 pub fn parse_list_verbose(text: &str) -> Result<Vec<Distribution>, WslParseError> {
     let text = text.trim_start_matches('\u{feff}');
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    lines.next();
-    let rows: Vec<&str> = lines.collect();
-    if !rows.iter().any(|row| looks_like_row(row)) {
+    let Some(columns) = lines.next().and_then(column_starts) else {
         return Ok(Vec::new());
-    }
-    rows.into_iter().map(parse_row).collect()
+    };
+    lines.map(|row| parse_row(row, columns)).collect()
 }
 
-fn looks_like_row(line: &str) -> bool {
-    line.split_whitespace()
-        .next_back()
-        .is_some_and(|field| field.bytes().all(|byte| byte.is_ascii_digit()))
+fn column_starts(header: &str) -> Option<[usize; 3]> {
+    let offset = |word: &str| word.as_ptr() as usize - header.as_ptr() as usize;
+    let starts: Vec<usize> = header.split_whitespace().map(offset).collect();
+    let [a, b, c] = starts[..] else { return None };
+    let chars = |end| header[..end].chars().count();
+    Some([chars(a), chars(b), chars(c)])
 }
 
-fn parse_row(line: &str) -> Result<Distribution, WslParseError> {
+fn parse_row(line: &str, columns: [usize; 3]) -> Result<Distribution, WslParseError> {
+    let [name_at, state_at, version_at] = columns;
     let malformed = || WslParseError::MalformedRow { line: line.into() };
-    let trimmed = line.trim_start();
-    let (is_default, rest) = match trimmed.strip_prefix('*') {
-        Some(rest) => (true, rest),
-        None => (false, trimmed),
-    };
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    let [name, .., state_raw, version] = fields.as_slice() else {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() <= version_at {
         return Err(malformed());
+    }
+    let column =
+        |from: usize, to: usize| chars[from..to].iter().collect::<String>().trim().to_owned();
+    let is_default = match column(0, name_at).as_str() {
+        "*" => true,
+        "" => false,
+        _ => return Err(malformed()),
     };
-    let wsl_version = match *version {
+    let name = column(name_at, state_at);
+    let state_raw = column(state_at, version_at);
+    let version = column(version_at, chars.len());
+    if name.is_empty() || state_raw.is_empty() {
+        return Err(malformed());
+    }
+    let wsl_version = match version.as_str() {
         "1" => 1,
         "2" => 2,
         other if other.bytes().all(|byte| byte.is_ascii_digit()) => {
@@ -126,7 +135,7 @@ fn parse_row(line: &str) -> Result<Distribution, WslParseError> {
         }
         _ => return Err(malformed()),
     };
-    let state = match *state_raw {
+    let state = match state_raw.as_str() {
         "Running" => DistributionState::Running,
         "Stopped" => DistributionState::Stopped,
         "Installing" => DistributionState::Installing,
@@ -135,9 +144,9 @@ fn parse_row(line: &str) -> Result<Distribution, WslParseError> {
         other => DistributionState::Other(other.into()),
     };
     Ok(Distribution {
-        name: (*name).into(),
+        name,
         state,
-        state_raw: (*state_raw).into(),
+        state_raw,
         wsl_version,
         is_default,
     })

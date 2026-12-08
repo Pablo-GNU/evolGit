@@ -29,8 +29,11 @@ struct Hello {
 pub struct AgentHandler;
 
 impl Handler for AgentHandler {
-    fn handle(&mut self, method: &str, _params: Option<Value>) -> Result<Value, RpcError> {
+    fn handle(&mut self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
         match method {
+            "hello" if has_arguments(params.as_ref()) => {
+                Err(RpcError::invalid_params("hello takes no parameters"))
+            }
             "hello" => serde_json::to_value(Hello {
                 agent_version: AGENT_VERSION,
                 protocol_version: PROTOCOL_VERSION,
@@ -38,6 +41,15 @@ impl Handler for AgentHandler {
             .map_err(|error| RpcError::internal_error(error.to_string())),
             other => Err(RpcError::method_not_found(other)),
         }
+    }
+}
+
+/// Non-empty params; the envelope already rejects non-structured ones.
+fn has_arguments(params: Option<&Value>) -> bool {
+    match params {
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(fields)) => !fields.is_empty(),
+        _ => false,
     }
 }
 
@@ -130,6 +142,22 @@ mod tests {
             out,
             vec![json!({"jsonrpc":"2.0","id":"a","result":hello_result()})]
         );
+    }
+
+    #[test]
+    fn hello_takes_no_params_so_only_empty_ones_are_accepted() {
+        for (params, ok) in [
+            ("", true),
+            (",\"params\":[]", true),
+            (",\"params\":{}", true),
+            (",\"params\":[1]", false),
+            (",\"params\":{\"a\":1}", false),
+        ] {
+            let input = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\"{params}}}\n");
+            let out = run(input.as_bytes());
+            assert_eq!(out[0].get("result").is_some(), ok, "{params}");
+            assert_eq!(out[0]["error"]["code"] == -32602, !ok, "{params}");
+        }
     }
 
     #[test]

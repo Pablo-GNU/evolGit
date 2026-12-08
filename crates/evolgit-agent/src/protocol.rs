@@ -1,7 +1,7 @@
 //! JSON-RPC 2.0 envelope types.
 
-// `invalid_params` and `from_core` are first used by the repository methods
-// (slice 2 T2); delete this attribute then.
+// `from_core` is first used by the repository methods (slice 2 T2); delete
+// this attribute then.
 #![cfg_attr(
     not(test),
     expect(dead_code, reason = "used by the T2 repository methods")
