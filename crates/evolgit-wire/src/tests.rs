@@ -94,6 +94,7 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
     round_trip::<RepositoryDto>("repository-linked.json");
     round_trip::<RepositoryDto>("repository-wsl.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments.json");
+    round_trip::<Vec<EnvironmentEntryDto>>("environments-tool-owned.json");
     round_trip::<Vec<EnableEnvironmentDto>>("enable-environment.json");
     round_trip::<Vec<WorktreeDto>>("worktrees.json");
     round_trip::<WorktreeStatusDto>("status.json");

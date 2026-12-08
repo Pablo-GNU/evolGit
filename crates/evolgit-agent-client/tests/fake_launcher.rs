@@ -21,7 +21,7 @@ use std::{
 };
 
 use evolgit_agent_client::{AgentClient, AgentState, Launcher, RepositoryHandle};
-use evolgit_wire::dto::BranchHeadDto;
+use evolgit_wire::dto::{BranchHeadDto, GitDto};
 use serde_json::{json, Value};
 
 struct TempDir(PathBuf);
@@ -170,9 +170,16 @@ fn full_round_trip_against_the_real_agent() {
     let launcher = fake(&dir, r#"exec "$1" --stdio"#, &[&agent]);
     let client = AgentClient::new(launcher);
     assert_eq!(client.state(), AgentState::Stopped);
+    assert_eq!(client.git(), None, "nothing is known before the handshake");
 
     let opened = client.open_repository(repo.to_str().unwrap()).unwrap();
     assert_eq!(client.state(), AgentState::Ready);
+    // The Git of `hello` is the one that opened the repository.
+    let git = client
+        .git()
+        .expect("the real agent reports its Git in hello");
+    assert!(git.version.starts_with("git version "));
+    assert_eq!(git, opened.repository.git);
     assert_eq!(opened.repository.root.display, repo.to_str().unwrap());
     assert_eq!(opened.repository.kind, "normal");
 
@@ -203,6 +210,62 @@ fn full_round_trip_against_the_real_agent() {
         "invalid_path"
     );
     assert_eq!(client.state(), AgentState::Ready);
+}
+
+const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":2,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;
+
+#[test]
+fn the_git_of_hello_is_kept_from_the_latest_handshake() {
+    let dir = TempDir::new();
+    let marker = dir.path("started-once");
+    // The first agent reports Git; the one that replaces it is older and does not.
+    let launcher = fake(
+        &dir,
+        r#"read -r line
+if [ -e "$1" ]; then
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":2}'
+else
+  : > "$1"
+  reply "$(rid "$line")" "$2"
+  read -r _
+  exit 0
+fi
+read -r _"#,
+        &[&marker, Path::new(GIT_HELLO)],
+    );
+    let client = quick(launcher);
+    assert_eq!(client.git(), None);
+    client.ensure_started().unwrap();
+    assert_eq!(
+        client.git(),
+        Some(GitDto {
+            version: "git version 2.47.3".into(),
+            supports_path_format_absolute: true,
+            supports_worktree_list_z: true,
+        })
+    );
+    assert_eq!(client.agent_version().as_deref(), Some("0.0.0"));
+    assert_eq!(code(client.list_worktrees(&h("r1", 1))), "agent_failed");
+    thread::sleep(Duration::from_millis(150));
+    client.ensure_started().unwrap();
+    assert_eq!(client.agent_version().as_deref(), Some("0.0.1"));
+    assert_eq!(client.git(), None, "the older agent's hello has no git");
+}
+
+#[test]
+fn a_git_in_hello_that_is_not_a_git_dto_is_absent_and_does_not_fail_the_handshake() {
+    let dir = TempDir::new();
+    let launcher = fake(
+        &dir,
+        r#"read -r line
+reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":2,"git":"2.47.3"}'
+read -r _"#,
+        &[],
+    );
+    let client = quick(launcher);
+    client.ensure_started().unwrap();
+    assert_eq!(client.state(), AgentState::Ready);
+    assert_eq!(client.git(), None);
 }
 
 #[test]

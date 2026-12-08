@@ -45,8 +45,14 @@ fn stdio_session_answers_each_line_and_exits_zero_at_eof() {
     assert_eq!(output.status.code(), Some(0));
     let got = responses(&output);
     assert_eq!(got.len(), 3);
+    // `hello` also reports the machine's `git` when it can be probed; the
+    // repository tests pin that field, so it is left out of this comparison.
+    let mut hello = got[0].clone();
+    if let Some(result) = hello.get_mut("result").and_then(Value::as_object_mut) {
+        result.remove("git");
+    }
     assert_eq!(
-        got[0],
+        hello,
         json!({"jsonrpc":"2.0","id":1,"result":{"agentVersion":VERSION,"protocolVersion":2}})
     );
     assert_eq!(

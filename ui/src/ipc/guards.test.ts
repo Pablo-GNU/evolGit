@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
+import environmentsToolOwned from "../../../src-tauri/tests/fixtures/ipc/environments-tool-owned.json";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import linked from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import main from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
@@ -29,6 +30,29 @@ describe("Rust IPC fixtures", () => {
 
   it.each(environments)("accepts environment $name", (fixture) => {
     expect(parseEnvironmentEntryDto(fixture)).toEqual(fixture);
+  });
+
+  it.each(environmentsToolOwned)("accepts environment $name of the tool-owned listing", (fixture) => {
+    expect(parseEnvironmentEntryDto(fixture)).toEqual(fixture);
+  });
+
+  it("pins the per-distribution Git, owner, agent version and hidden count in the fixtures", () => {
+    const [windows, debian] = environments;
+    expect(windows).toMatchObject({ toolOwned: false, hiddenToolOwned: 1 });
+    expect(debian).toMatchObject({
+      toolOwned: false,
+      git: { version: "git version 2.47.3", supportsPathFormatAbsolute: true, supportsWorktreeListZ: true },
+      agentVersion: "0.0.0",
+      agentUpdateAvailable: false,
+    });
+    const byName = Object.fromEntries(environmentsToolOwned.map((entry) => [entry.name, entry]));
+    expect(byName["Windows"]).toMatchObject({ hiddenToolOwned: 0 });
+    expect(byName["docker-desktop"]).toMatchObject({ toolOwned: true, owner: "Docker Desktop", enabled: false });
+    expect(byName["Alpine"]).toMatchObject({ agentVersion: "0.0.0-older", agentUpdateAvailable: true });
+    // Disabled: the version this app installed is known, the Git of a stopped agent is not.
+    expect(byName["Ubuntu-24.04"]).toMatchObject({ agentVersion: "0.0.0", agentUpdateAvailable: false });
+    expect(byName["Ubuntu-24.04"]).not.toHaveProperty("git");
+    expect(environments.slice(2).every((entry) => !("git" in entry) && !("agentVersion" in entry))).toBe(true);
   });
 
   it("covers every agent status in the environment fixture", () => {
@@ -87,6 +111,18 @@ describe("malformed IPC payloads", () => {
     expect(() => parseEnvironmentEntryDto({ ...debian, agent: { status: "ready", code: "x" } })).toThrow();
     expect(() => parseEnvironmentEntryDto({ ...failed, agent: { status: "failed", code: "agent_failed" } })).toThrow();
     expect(() => parseEnvironmentEntryDto({ ...windows, extra: true })).toThrow();
+    const withoutToolOwned: Record<string, unknown> = { ...debian };
+    delete withoutToolOwned.toolOwned;
+    expect(() => parseEnvironmentEntryDto(withoutToolOwned)).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, toolOwned: "no" })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, owner: 5 })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, git: { version: "git version 2.47.3" } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, git: { version: 2, supportsPathFormatAbsolute: true, supportsWorktreeListZ: true } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, agentVersion: 1 })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, agentUpdateAvailable: "yes" })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...windows, hiddenToolOwned: -1 })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...windows, hiddenToolOwned: 1.5 })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...windows, hiddenToolOwned: "1" })).toThrow();
     const [plan, enabled] = enableEnvironment;
     expect(() => parseEnableEnvironmentDto({ ...plan, willStart: "yes" })).toThrow();
     expect(() => parseEnableEnvironmentDto({ ...plan, outcome: "enabled" })).toThrow();

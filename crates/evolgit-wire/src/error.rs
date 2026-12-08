@@ -42,6 +42,12 @@ impl IpcError {
     pub fn protocol_mismatch(message: impl Into<String>) -> Self {
         Self::new("protocol_mismatch", message)
     }
+
+    /// The distribution belongs to another tool (Docker Desktop...) and is
+    /// never enabled for EvolGit.
+    pub fn tool_owned_distribution(message: impl Into<String>) -> Self {
+        Self::new("tool_owned_distribution", message)
+    }
 }
 
 impl From<CoreError> for IpcError {

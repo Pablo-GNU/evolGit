@@ -83,6 +83,10 @@ const messages: Record<string, Entry> = {
     title: "The EvolGit agent is out of date",
     hint: "Use Reinstall agent for this distribution in Environments, then open the repository again.",
   }),
+  tool_owned_distribution: () => ({
+    title: "This distribution belongs to another tool",
+    hint: "Docker Desktop and Rancher Desktop keep their distributions for themselves, so EvolGit cannot use them. Enable one of your own distributions instead.",
+  }),
 };
 
 export function errorMessage(error: IpcError, path?: string): ErrorMessage {

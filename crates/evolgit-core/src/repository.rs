@@ -75,6 +75,11 @@ impl RepositoryService {
         }
     }
 
+    /// What the Git this service runs supports, without opening a repository.
+    pub fn git_capabilities(&self) -> Result<GitCapabilities, CoreError> {
+        Ok(self.runner.probe()?)
+    }
+
     /// Opens an existing bare repository or the worktree containing the path.
     pub fn open_repository(&self, raw_path: &str) -> Result<Repository, CoreError> {
         let input = parse_input_path(raw_path)?;

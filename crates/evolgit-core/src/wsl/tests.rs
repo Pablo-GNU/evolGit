@@ -356,3 +356,20 @@ fn tool_owned_distributions_are_recognised_by_name_ignoring_case() {
         assert!(!user.is_tool_owned(), "{name}");
     }
 }
+
+#[test]
+fn tool_owned_distributions_name_the_tool_that_owns_them() {
+    for (name, owner) in [
+        ("docker-desktop", "Docker Desktop"),
+        ("Docker-Desktop-Data", "Docker Desktop"),
+        ("rancher-desktop", "Rancher Desktop"),
+        ("RANCHER-DESKTOP-DATA", "Rancher Desktop"),
+    ] {
+        assert_eq!(tool_owner(name), Some(owner), "{name}");
+        let tool = dist(name, DistributionState::Stopped, "Stopped", 2, false);
+        assert_eq!(tool.owner(), Some(owner), "{name}");
+    }
+    for name in ["Debian", "docker-desktop-2", "my-docker-desktop", ""] {
+        assert_eq!(tool_owner(name), None, "{name}");
+    }
+}

@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::dto::GitDto;
+
 /// Where a repository is served: by native Git on the host, or by the agent of
 /// a WSL distribution. The agent itself always reports `Native` (to it, Linux
 /// is native); the desktop replaces it when the agent served the repository.
@@ -61,6 +63,29 @@ pub struct EnvironmentEntryDto {
     /// Absent for the host: native Git needs no agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentStatusDto>,
+    /// Another tool (Docker Desktop, Rancher Desktop) created and uses this
+    /// distribution: it cannot be enabled (`tool_owned_distribution`).
+    pub tool_owned: bool,
+    /// The tool that owns it; present exactly when `tool_owned`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The Git the distribution's agent reported in its `hello`. Present only
+    /// while that agent is ready: it is never guessed, and nothing is started
+    /// to find out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitDto>,
+    /// The agent version installed in the distribution, when known: what the
+    /// ready agent reported in its `hello`, or else what this app last
+    /// installed there. Absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    /// Present with `agent_version`: it differs from the version this app bundles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_update_available: Option<bool>,
+    /// Only on the host entry: how many tool-owned distributions were left out
+    /// of this answer because they were not asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_tool_owned: Option<u32>,
 }
 
 /// The answer of `enable_environment`: the plan when the call carried no valid

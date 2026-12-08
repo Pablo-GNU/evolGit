@@ -7,6 +7,7 @@ use evolgit_git::{
     path::GitPath,
     status::{BranchHead, ChangeKind, Conflict, ConflictKind, FileChange, StatusGroups},
     worktree::WorktreeKind,
+    GitCapabilities,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,12 +58,22 @@ pub enum WarningDto {
     SlowWindowsMount,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDto {
     pub version: String,
     pub supports_path_format_absolute: bool,
     pub supports_worktree_list_z: bool,
+}
+
+impl From<GitCapabilities> for GitDto {
+    fn from(git: GitCapabilities) -> Self {
+        Self {
+            version: git.version.raw,
+            supports_path_format_absolute: git.supports_path_format_absolute,
+            supports_worktree_list_z: git.supports_worktree_list_z,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -174,11 +185,7 @@ impl RepositoryDto {
             location,
             environment: EnvironmentDto::Native,
             warnings,
-            git: GitDto {
-                version: repository.git.version.raw,
-                supports_path_format_absolute: repository.git.supports_path_format_absolute,
-                supports_worktree_list_z: repository.git.supports_worktree_list_z,
-            },
+            git: repository.git.into(),
         }
     }
 }

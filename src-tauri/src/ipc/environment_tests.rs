@@ -13,7 +13,7 @@ use evolgit_core::Host;
 use super::{
     dto::{
         AgentStatusDto, EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto,
-        EnvironmentKindDto, EnvironmentStateDto,
+        EnvironmentKindDto, EnvironmentStateDto, GitDto,
     },
     environments::{
         disable_environment, enable_environment, list_environments, rescan_environments,
@@ -112,6 +112,47 @@ fn entry<'a>(entries: &'a [EnvironmentEntryDto], name: &str) -> &'a EnvironmentE
     entries.iter().find(|entry| entry.name == name).unwrap()
 }
 
+/// A state in which `name` has a client that did not come from
+/// `enable_environment`, running `script` (`/bin/sh` runs it).
+fn with_client(fake: &Fake, name: &str, script: &str) -> AppState {
+    let agents = WslAgents::default();
+    agents.enable(name, scripted_client(fake, name, script));
+    fake.app().with_wsl_agents(agents)
+}
+
+fn scripted_client(fake: &Fake, name: &str, script: &str) -> AgentClient {
+    let path = fake.temp.0.join(format!("{name}-agent.sh"));
+    fs::write(&path, script).unwrap();
+    AgentClient::new(Launcher::new("/bin/sh", [path]))
+        .with_timeouts(Duration::from_secs(5), Duration::from_secs(5))
+}
+
+/// A script that answers `hello` with `result` and then waits for EOF.
+fn agent_saying(result: &str) -> String {
+    format!(
+        "#!/bin/sh\nread -r line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/')\n\
+         printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{result}}}\\n' \"$id\"\n\
+         while read -r _; do :; done\n"
+    )
+}
+
+const GIT_2_47: &str = r#"{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}"#;
+
+fn git_2_47() -> GitDto {
+    GitDto {
+        version: "git version 2.47.3".into(),
+        supports_path_format_absolute: true,
+        supports_worktree_list_z: true,
+    }
+}
+
+/// Nothing known about the agent of this entry: no Git, no version, no update flag.
+fn assert_unknown_agent(entry: &EnvironmentEntryDto) {
+    assert_eq!(entry.git, None, "{}", entry.name);
+    assert_eq!(entry.agent_version, None, "{}", entry.name);
+    assert_eq!(entry.agent_update_available, None, "{}", entry.name);
+}
+
 fn unc(distro: &str, path: &Path) -> String {
     format!(
         r"\\wsl.localhost\{distro}{}",
@@ -170,6 +211,240 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
     );
     // Listing never runs anything inside a distribution.
     assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn a_ready_agent_reports_its_git_and_version_and_an_older_one_has_an_update_available() {
+    let fake = Fake::new(LISTING);
+    let current =
+        format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":2,"git":{GIT_2_47}}}"#);
+    let older = format!(r#"{{"agentVersion":"0.0.0-older","protocolVersion":2,"git":{GIT_2_47}}}"#);
+    let agents = WslAgents::default();
+    agents.enable(
+        "Debian",
+        scripted_client(&fake, "Debian", &agent_saying(&current)),
+    );
+    agents.enable(
+        "Ubuntu-24.04",
+        scripted_client(&fake, "Ubuntu-24.04", &agent_saying(&older)),
+    );
+    let state = fake.app().with_wsl_agents(agents);
+    for name in ["Debian", "Ubuntu-24.04"] {
+        state.wsl.get(name).unwrap().ensure_started().unwrap();
+    }
+
+    let entries = list_environments(&state, false).unwrap();
+
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(debian.git, Some(git_2_47()));
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(false));
+    let ubuntu = entry(&entries, "Ubuntu-24.04");
+    assert_eq!(ubuntu.git, Some(git_2_47()));
+    assert_eq!(ubuntu.agent_version.as_deref(), Some("0.0.0-older"));
+    assert_eq!(ubuntu.agent_update_available, Some(true));
+    // Not enabled, nothing installed by this app: nothing is known, nothing guessed.
+    assert_unknown_agent(entry(&entries, "kali-linux"));
+    assert_unknown_agent(&entries[0]);
+    // Reading it ran nothing in any distribution.
+    assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn enabling_with_the_real_agent_reports_its_git_and_the_installed_version() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    let before = list_environments(&state, false).unwrap();
+    assert_unknown_agent(entry(&before, "Debian"));
+
+    let enabled = enable(&state, "Debian");
+
+    for debian in [
+        enabled,
+        entry(&list_environments(&state, false).unwrap(), "Debian").clone(),
+    ] {
+        assert!(debian
+            .git
+            .as_ref()
+            .is_some_and(|git| git.version.starts_with("git version ")));
+        assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+        assert_eq!(debian.agent_update_available, Some(false));
+    }
+}
+
+#[test]
+fn an_agent_that_is_not_ready_has_no_git_and_a_hello_without_git_has_none() {
+    let fake = Fake::new(LISTING);
+    let no_git = format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":2}}"#);
+    let agents = WslAgents::default();
+    agents.enable(
+        "Debian",
+        scripted_client(&fake, "Debian", &agent_saying(&no_git)),
+    );
+    agents.enable(
+        "Ubuntu-24.04",
+        scripted_client(&fake, "Ubuntu-24.04", "exit 0\n"),
+    );
+    let state = fake.app().with_wsl_agents(agents);
+    state.wsl.get("Debian").unwrap().ensure_started().unwrap();
+    assert!(state
+        .wsl
+        .get("Ubuntu-24.04")
+        .unwrap()
+        .ensure_started()
+        .is_err());
+
+    let entries = list_environments(&state, false).unwrap();
+
+    // An older agent: its version is known, its Git is not.
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(debian.git, None);
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    // Failed before any handshake and never installed by this app: nothing is known.
+    let ubuntu = entry(&entries, "Ubuntu-24.04");
+    assert!(matches!(ubuntu.agent, Some(AgentStatusDto::Failed { .. })));
+    assert_unknown_agent(ubuntu);
+}
+
+#[test]
+fn a_disabled_distribution_keeps_the_version_this_app_installed_but_no_git() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    enable(&state, "Debian");
+    disable_environment(&state, "Debian".into()).unwrap();
+
+    let entries = list_environments(&state, false).unwrap();
+
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(false));
+    assert_eq!(debian.git, None, "no agent is running to say");
+}
+
+#[test]
+fn an_agent_that_has_to_be_installed_again_has_no_known_version() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    enable(&state, "Debian");
+    // The installed agent is gone: the next use of a client finds out.
+    state.wsl.enable(
+        "Debian",
+        scripted_client(
+            &fake,
+            "Debian",
+            "echo '<3>WSL (1 - Relay) ERROR: CreateProcessCommon:818: execvpe(/x) failed: No such file or directory' >&2\nexit 1\n",
+        ),
+    );
+    let _ = open_repository(&state, r"\\wsl.localhost\Debian\home\u\repo".into());
+
+    let entries = list_environments(&state, false).unwrap();
+
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::InstallNeeded));
+    assert_unknown_agent(debian);
+}
+
+#[test]
+fn a_tool_owned_distribution_names_its_owner_and_is_never_enabled() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+
+    let entries = list_environments(&state, true).unwrap();
+
+    let docker = entry(&entries, "docker-desktop");
+    assert!(docker.tool_owned);
+    assert_eq!(docker.owner.as_deref(), Some("Docker Desktop"));
+    for other in ["Windows", "Debian", "Ubuntu-24.04", "kali-linux"] {
+        let other = entry(&entries, other);
+        assert!(!other.tool_owned && other.owner.is_none(), "{}", other.name);
+    }
+
+    // Planning, confirming (with whatever token) and a different spelling are all refused.
+    let mut refusals = Vec::new();
+    for (name, confirmation) in [
+        ("docker-desktop", None),
+        (
+            "Docker-Desktop",
+            Some("0123456789abcdef0123456789abcdef".to_owned()),
+        ),
+        ("DOCKER-DESKTOP-DATA", None),
+    ] {
+        let error = enable_environment(&state, name.into(), confirmation).unwrap_err();
+        assert_eq!(error.code, "tool_owned_distribution", "{name}");
+        refusals.push(error.message);
+    }
+    assert!(refusals[0].contains("Docker Desktop"), "{}", refusals[0]);
+    // Nothing ran in any distribution (not even a listing was needed), nothing was enabled.
+    assert!(fake.calls().is_empty());
+    assert!(!fake.state().join("home/.local").exists());
+    let entries = list_environments(&state, true).unwrap();
+    assert!(!entry(&entries, "docker-desktop").enabled);
+    assert_eq!(
+        entry(&entries, "docker-desktop").agent,
+        Some(AgentStatusDto::NotEnabled)
+    );
+}
+
+#[test]
+fn a_tool_owned_distribution_is_refused_even_when_it_is_not_listed_and_on_a_linux_host_it_is_wsl_unavailable(
+) {
+    let fake =
+        Fake::new("  NAME      STATE           VERSION\r\n* Debian    Running         2\r\n");
+    let state = fake.app();
+    assert_code(
+        enable_environment(&state, "rancher-desktop".into(), None),
+        "tool_owned_distribution",
+    );
+    let linux = AppState::default().with_host(Host::Linux);
+    assert_code(
+        enable_environment(&linux, "docker-desktop".into(), None),
+        "wsl_unavailable",
+    );
+}
+
+#[test]
+fn the_host_entry_counts_the_tool_owned_distributions_left_out() {
+    let listing = "  NAME                  STATE           VERSION\r\n\
+        * Debian                Running         2\r\n  \
+        docker-desktop        Running         2\r\n  \
+        docker-desktop-data   Stopped         2\r\n  \
+        rancher-desktop       Stopped         2\r\n";
+    let fake = Fake::new(listing);
+    let state = fake.app();
+
+    for entries in [
+        list_environments(&state, false).unwrap(),
+        rescan_environments(&state, false).unwrap(),
+    ] {
+        assert_eq!(names(&entries), ["Windows", "Debian"]);
+        assert_eq!(entries[0].hidden_tool_owned, Some(3));
+        assert!(entries[1..]
+            .iter()
+            .all(|entry| entry.hidden_tool_owned.is_none()));
+    }
+    for entries in [
+        list_environments(&state, true).unwrap(),
+        rescan_environments(&state, true).unwrap(),
+    ] {
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].hidden_tool_owned, Some(0));
+    }
+    // An enabled tool-owned distribution that is no longer detected is left out too.
+    let state = with_client(&fake, "docker-desktop", "exit 0\n");
+    fake.list("  NAME      STATE           VERSION\r\n* Debian    Running         2\r\n");
+    assert_eq!(
+        rescan_environments(&state, false).unwrap()[0].hidden_tool_owned,
+        Some(1)
+    );
+    // A Linux host has no WSL to hide anything from.
+    let linux = AppState::default().with_host(Host::Linux);
+    assert_eq!(
+        list_environments(&linux, false).unwrap()[0].hidden_tool_owned,
+        Some(0)
+    );
 }
 
 #[test]
@@ -485,8 +760,7 @@ fn an_enabled_distribution_that_stopped_being_detected_stays_listed_so_it_can_be
 #[test]
 fn an_enabled_tool_owned_distribution_that_is_no_longer_detected_is_listed_only_on_request() {
     let fake = Fake::new(LISTING);
-    let state = fake.app();
-    enable(&state, "docker-desktop");
+    let state = with_client(&fake, "docker-desktop", "exit 0\n");
     fake.list(
         "  NAME              STATE           VERSION\r\n* Debian            Running         2\r\n",
     );
@@ -501,8 +775,7 @@ fn an_enabled_tool_owned_distribution_that_is_no_longer_detected_is_listed_only_
 #[test]
 fn tool_owned_distributions_are_listed_only_on_request_even_when_enabled() {
     let fake = Fake::new(LISTING);
-    let state = fake.app();
-    enable(&state, "docker-desktop");
+    let state = with_client(&fake, "docker-desktop", "exit 0\n");
     assert!(!names(&list_environments(&state, false).unwrap()).contains(&"docker-desktop"));
     assert!(entry(&list_environments(&state, true).unwrap(), "docker-desktop").enabled);
 }

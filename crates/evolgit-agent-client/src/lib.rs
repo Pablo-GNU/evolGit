@@ -32,7 +32,7 @@ use std::{
 };
 
 use evolgit_wire::{
-    dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    dto::{GitDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
 };
 use serde::{de::DeserializeOwned, Deserialize};
@@ -137,6 +137,9 @@ struct Inner {
     last_error: Option<IpcError>,
     backoff: Backoff,
     agent_version: Option<String>,
+    /// The `git` of the latest successful handshake; an agent that does not
+    /// report one (an older build, or no usable Git) leaves it `None`.
+    git: Option<GitDto>,
 }
 
 impl Inner {
@@ -187,6 +190,7 @@ impl AgentClient {
                 last_error: None,
                 backoff: Backoff::new(DEFAULT_BACKOFF_INITIAL, DEFAULT_BACKOFF_CAP),
                 agent_version: None,
+                git: None,
             }),
         }
     }
@@ -216,6 +220,13 @@ impl AgentClient {
     /// The `agentVersion` of the latest successful handshake.
     pub fn agent_version(&self) -> Option<String> {
         self.lock().agent_version.clone()
+    }
+
+    /// The Git the agent reported in the `hello` of its latest successful
+    /// handshake (the shape of `RepositoryDto::git`). `None` before any
+    /// handshake and when that agent reported none: it is never guessed.
+    pub fn git(&self) -> Option<GitDto> {
+        self.lock().git.clone()
     }
 
     /// Why the latest start or session failed; `None` after a successful start.
@@ -396,6 +407,9 @@ impl AgentClient {
             Ok(Reply::Result(hello)) => match hello.get("protocolVersion").and_then(Value::as_u64) {
                 Some(PROTOCOL_VERSION) => {
                     inner.agent_version = hello["agentVersion"].as_str().map(str::to_owned);
+                    inner.git = hello
+                        .get("git")
+                        .and_then(|git| serde_json::from_value(git.clone()).ok());
                     Ok(session)
                 }
                 Some(other) => Err(IpcError::protocol_mismatch(format!(

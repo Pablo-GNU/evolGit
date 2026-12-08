@@ -1,0 +1,76 @@
+[
+  {
+    "enabled": true,
+    "hiddenToolOwned": 0,
+    "isDefault": false,
+    "kind": "native",
+    "name": "Windows",
+    "state": "running",
+    "toolOwned": false
+  },
+  {
+    "agent": {
+      "status": "ready"
+    },
+    "agentUpdateAvailable": false,
+    "agentVersion": "0.0.0",
+    "enabled": true,
+    "git": {
+      "supportsPathFormatAbsolute": true,
+      "supportsWorktreeListZ": true,
+      "version": "git version 2.47.3"
+    },
+    "isDefault": true,
+    "kind": "wsl",
+    "name": "Debian",
+    "state": "running",
+    "toolOwned": false,
+    "wslVersion": 2
+  },
+  {
+    "agent": {
+      "status": "not_enabled"
+    },
+    "agentUpdateAvailable": false,
+    "agentVersion": "0.0.0",
+    "enabled": false,
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "Ubuntu-24.04",
+    "state": "stopped",
+    "toolOwned": false,
+    "wslVersion": 2
+  },
+  {
+    "agent": {
+      "status": "ready"
+    },
+    "agentUpdateAvailable": true,
+    "agentVersion": "0.0.0-older",
+    "enabled": true,
+    "git": {
+      "supportsPathFormatAbsolute": true,
+      "supportsWorktreeListZ": true,
+      "version": "git version 2.43.0"
+    },
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "Alpine",
+    "state": "running",
+    "toolOwned": false,
+    "wslVersion": 2
+  },
+  {
+    "agent": {
+      "status": "not_enabled"
+    },
+    "enabled": false,
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "docker-desktop",
+    "owner": "Docker Desktop",
+    "state": "running",
+    "toolOwned": true,
+    "wslVersion": 2
+  }
+]

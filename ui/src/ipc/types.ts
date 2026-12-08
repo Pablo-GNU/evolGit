@@ -52,6 +52,18 @@ export interface EnvironmentEntryDto {
   isDefault: boolean;
   enabled: boolean;
   agent?: AgentStatusDto;
+  // Another tool (Docker Desktop, Rancher Desktop) owns this distribution: enable_environment
+  // refuses it with `tool_owned_distribution`. `owner` is present exactly when `toolOwned`.
+  toolOwned: boolean;
+  owner?: string;
+  // What the distribution's ready agent reported in its hello; absent while it is not ready.
+  git?: GitDto;
+  // The agent version installed there when known (the ready agent's hello, or what this app last
+  // installed); absent when unknown. `agentUpdateAvailable` comes with it: it differs from the bundled one.
+  agentVersion?: string;
+  agentUpdateAvailable?: boolean;
+  // Only on the host entry: tool-owned distributions left out because they were not asked for.
+  hiddenToolOwned?: number;
 }
 
 // enable_environment answers with the plan when the call carried no valid confirmation
@@ -156,6 +168,8 @@ export const ipcErrorCodes = [
   "protocol_mismatch",
   // A bare Linux path on a Windows host (D9).
   "linux_path_on_windows",
+  // A tool-owned distribution (Docker Desktop...) is never enabled.
+  "tool_owned_distribution",
 ] as const;
 
 export type IpcErrorCode = (typeof ipcErrorCodes)[number];

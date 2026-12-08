@@ -20,8 +20,8 @@ use serde::Serialize;
 use super::{
     dto::{
         AgentStatusDto, BranchDto, BranchHeadDto, EnableEnvironmentDto, EnvironmentDto,
-        EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, RepositoryDto, WarningDto,
-        WorktreeDto, WorktreeStatusDto,
+        EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto, RepositoryDto,
+        WarningDto, WorktreeDto, WorktreeStatusDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -250,6 +250,9 @@ fn error_fixture() {
         IpcError::from(CoreError::LinuxPathOnWindows {
             path: "/home/u/repo".into(),
         }),
+        IpcError::tool_owned_distribution(
+            "docker-desktop is managed by Docker Desktop and cannot be used with EvolGit",
+        ),
     ]);
     assert_fixture("errors.json", errors);
 }
@@ -270,7 +273,48 @@ fn wsl_entry(
         is_default,
         enabled,
         agent: Some(agent),
+        tool_owned: false,
+        owner: None,
+        git: None,
+        agent_version: None,
+        agent_update_available: None,
+        hidden_tool_owned: None,
     }
+}
+
+/// A ready agent: its Git comes from `hello`, its version is the bundled one.
+fn with_agent(
+    entry: EnvironmentEntryDto,
+    agent_version: &str,
+    update_available: bool,
+    git: Option<&str>,
+) -> EnvironmentEntryDto {
+    EnvironmentEntryDto {
+        git: git.map(|version| GitDto {
+            version: version.into(),
+            supports_path_format_absolute: true,
+            supports_worktree_list_z: true,
+        }),
+        agent_version: Some(agent_version.into()),
+        agent_update_available: Some(update_available),
+        ..entry
+    }
+}
+
+fn debian() -> EnvironmentEntryDto {
+    with_agent(
+        wsl_entry(
+            "Debian",
+            EnvironmentStateDto::Running,
+            2,
+            true,
+            true,
+            AgentStatusDto::Ready,
+        ),
+        "0.0.0",
+        false,
+        Some("git version 2.47.3"),
+    )
 }
 
 #[test]
@@ -285,10 +329,16 @@ fn environment_fixtures() {
         is_default: false,
         enabled: true,
         agent: None,
+        tool_owned: false,
+        owner: None,
+        git: None,
+        agent_version: None,
+        agent_update_available: None,
+        hidden_tool_owned: Some(1),
     };
     let environments = vec![
         host.clone(),
-        wsl_entry("Debian", Running, 2, true, true, Ready),
+        debian(),
         wsl_entry("Ubuntu-24.04", Stopped, 2, false, false, NotEnabled),
         wsl_entry("kali-linux", Stopped, 1, false, true, InstallNeeded),
         wsl_entry("Alpine", Running, 2, false, false, Starting),
@@ -305,6 +355,36 @@ fn environment_fixtures() {
         ),
     ];
     assert_fixture("environments.json", environments);
+    // The answer when tool-owned distributions are asked for.
+    assert_fixture(
+        "environments-tool-owned.json",
+        vec![
+            EnvironmentEntryDto {
+                hidden_tool_owned: Some(0),
+                ..host
+            },
+            debian(),
+            // Disabled, but this app installed its agent there.
+            with_agent(
+                wsl_entry("Ubuntu-24.04", Stopped, 2, false, false, NotEnabled),
+                "0.0.0",
+                false,
+                None,
+            ),
+            // Ready with an agent older than the bundled one.
+            with_agent(
+                wsl_entry("Alpine", Running, 2, false, true, Ready),
+                "0.0.0-older",
+                true,
+                Some("git version 2.43.0"),
+            ),
+            EnvironmentEntryDto {
+                tool_owned: true,
+                owner: Some("Docker Desktop".into()),
+                ..wsl_entry("docker-desktop", Running, 2, false, false, NotEnabled)
+            },
+        ],
+    );
     assert_fixture(
         "enable-environment.json",
         [
@@ -316,7 +396,7 @@ fn environment_fixtures() {
                 confirmation: "3f9c1e7a52b84d06a1e5c7d2b9f40836".into(),
             },
             EnableEnvironmentDto::Enabled {
-                environment: wsl_entry("Debian", Running, 2, true, true, Ready),
+                environment: debian(),
             },
         ],
     );

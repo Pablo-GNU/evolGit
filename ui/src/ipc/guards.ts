@@ -137,6 +137,12 @@ const isEnvironmentEntry = object<EnvironmentEntryDto>({
   isDefault: boolean,
   enabled: boolean,
   agent: { optional: isAgentStatus },
+  toolOwned: boolean,
+  owner: { optional: string },
+  git: { optional: isGit },
+  agentVersion: { optional: string },
+  agentUpdateAvailable: { optional: boolean },
+  hiddenToolOwned: { optional: u32 },
 });
 
 const isPlan = object<Extract<EnableEnvironmentDto, { outcome: "plan" }>>({

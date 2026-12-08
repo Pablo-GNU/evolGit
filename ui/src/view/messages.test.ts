@@ -60,7 +60,7 @@ it("prefixes UNC paths with %(prefix)/ in single quotes, as Git itself instructs
 it("gives distinct titles and actionable hints for the remaining codes", () => {
   const titles = new Set(ipcErrorCodes.map((code) => errorMessage({ code, message: "m" }).title));
   expect(titles.size).toBe(ipcErrorCodes.length);
-  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path", "wsl_unavailable", "distro_not_found", "agent_not_installed", "agent_failed", "protocol_mismatch", "linux_path_on_windows"] as const) {
+  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path", "wsl_unavailable", "distro_not_found", "agent_not_installed", "agent_failed", "protocol_mismatch", "linux_path_on_windows", "tool_owned_distribution"] as const) {
     expect(errorMessage({ code, message: "m" }).hint, code).toBeTruthy();
   }
 });
@@ -72,6 +72,7 @@ it("explains each WSL agent transport failure with its own title and next step",
     agent_not_installed: ["The EvolGit agent is not installed", /install agent.*environments.*open the repository again/i],
     agent_failed: ["The EvolGit agent stopped working", /open the repository again/i],
     protocol_mismatch: ["The EvolGit agent is out of date", /reinstall agent.*environments.*open the repository again/i],
+    tool_owned_distribution: ["This distribution belongs to another tool", /docker desktop.*rancher desktop.*own distribution/i],
   } as const;
   for (const [code, [title, hint]] of Object.entries(expected)) {
     const message = errorMessage(forCode(code as IpcError["code"]));

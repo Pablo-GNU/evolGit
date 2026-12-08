@@ -46,21 +46,34 @@ pub struct Distribution {
     pub is_default: bool,
 }
 
-/// Distributions that a tool creates for itself; listed only on request.
-const TOOL_OWNED: [&str; 4] = [
-    "docker-desktop",
-    "docker-desktop-data",
-    "rancher-desktop",
-    "rancher-desktop-data",
+/// Distributions that a tool creates for itself, with the tool that owns them;
+/// listed only on request.
+const TOOL_OWNED: [(&str, &str); 4] = [
+    ("docker-desktop", "Docker Desktop"),
+    ("docker-desktop-data", "Docker Desktop"),
+    ("rancher-desktop", "Rancher Desktop"),
+    ("rancher-desktop-data", "Rancher Desktop"),
 ];
 
+/// The tool that owns the distribution called `name` (ignoring case), if a tool does.
+pub fn tool_owner(name: &str) -> Option<&'static str> {
+    TOOL_OWNED
+        .iter()
+        .find(|(owned, _)| name.eq_ignore_ascii_case(owned))
+        .map(|&(_, owner)| owner)
+}
+
 impl Distribution {
-    /// Created and used by another tool (Docker Desktop, Rancher Desktop), not
-    /// by the user: hidden from the environment list unless asked for.
+    /// The tool that created and uses this distribution (Docker Desktop,
+    /// Rancher Desktop), if any.
+    pub fn owner(&self) -> Option<&'static str> {
+        tool_owner(&self.name)
+    }
+
+    /// Created and used by another tool, not by the user: hidden from the
+    /// environment list unless asked for.
     pub fn is_tool_owned(&self) -> bool {
-        TOOL_OWNED
-            .iter()
-            .any(|owned| self.name.eq_ignore_ascii_case(owned))
+        self.owner().is_some()
     }
 }
 

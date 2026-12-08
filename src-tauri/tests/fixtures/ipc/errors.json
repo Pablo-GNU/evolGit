@@ -78,5 +78,9 @@
   {
     "code": "linux_path_on_windows",
     "message": "The Linux path /home/u/repo cannot be opened directly on Windows. Write it as \\\\wsl.localhost\\<distro>\\home\\u\\repo, with the name of an enabled distribution."
+  },
+  {
+    "code": "tool_owned_distribution",
+    "message": "docker-desktop is managed by Docker Desktop and cannot be used with EvolGit"
   }
 ]

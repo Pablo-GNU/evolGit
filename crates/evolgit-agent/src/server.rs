@@ -2,6 +2,8 @@
 
 use std::io::{self, BufRead, Write};
 
+use evolgit_core::RepositoryService;
+use evolgit_wire::dto::GitDto;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -23,6 +25,9 @@ pub trait Handler {
 struct Hello {
     agent_version: &'static str,
     protocol_version: u32,
+    /// The Git the agent runs; absent when it cannot be probed (missing, too old).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<GitDto>,
 }
 
 /// The agent's methods: `hello` and the read-only repository methods.
@@ -40,6 +45,10 @@ impl Handler for AgentHandler {
             "hello" => serde_json::to_value(Hello {
                 agent_version: AGENT_VERSION,
                 protocol_version: PROTOCOL_VERSION,
+                git: RepositoryService::new()
+                    .git_capabilities()
+                    .ok()
+                    .map(GitDto::from),
             })
             .map_err(|error| RpcError::internal_error(error.to_string())),
             "open_repository" => self.repositories.open_repository(params),
@@ -125,8 +134,16 @@ mod tests {
             .collect()
     }
 
+    /// The `git` of a `hello` depends on the machine running the test; the
+    /// integration tests pin it against a real repository.
     fn run(input: &[u8]) -> Vec<Value> {
-        run_with(&mut AgentHandler::default(), input)
+        let mut responses = run_with(&mut AgentHandler::default(), input);
+        for response in &mut responses {
+            if let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) {
+                result.remove("git");
+            }
+        }
+        responses
     }
 
     fn hello_result() -> Value {

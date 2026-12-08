@@ -201,7 +201,11 @@ struct Agent {
 
 impl Agent {
     fn spawn() -> Self {
-        let mut child = Command::new(AGENT)
+        Self::spawn_command(Command::new(AGENT))
+    }
+
+    fn spawn_command(mut command: Command) -> Self {
+        let mut child = command
             .arg("--stdio")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -340,6 +344,17 @@ fn path_str(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
+/// Where Git cannot run, `hello` still answers and simply has no `git`: nothing is guessed.
+#[test]
+fn hello_has_no_git_when_git_cannot_run() {
+    let mut command = Command::new(AGENT);
+    command.env("PATH", "");
+    let mut agent = Agent::spawn_command(command);
+    let hello = agent.result("hello", json!({}));
+    assert_eq!(hello["protocolVersion"], 2);
+    assert!(hello.get("git").is_none(), "{hello}");
+}
+
 #[test]
 fn agent_serves_the_read_only_methods_against_real_repositories() {
     let fixture = fixture();
@@ -361,6 +376,8 @@ fn agent_serves_the_read_only_methods_against_real_repositories() {
         .as_str()
         .unwrap()
         .starts_with("git version "));
+    // `hello` reports the same Git capabilities (the GitDto shape) before any repository is open.
+    assert_eq!(hello["git"], main["git"]);
 
     let topic = agent.result("open_repository", json!({"path": path_str(&fixture.topic)}));
     assert_shape(&topic, "repository-main.json");

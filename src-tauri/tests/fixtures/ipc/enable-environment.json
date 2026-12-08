@@ -12,11 +12,19 @@
       "agent": {
         "status": "ready"
       },
+      "agentUpdateAvailable": false,
+      "agentVersion": "0.0.0",
       "enabled": true,
+      "git": {
+        "supportsPathFormatAbsolute": true,
+        "supportsWorktreeListZ": true,
+        "version": "git version 2.47.3"
+      },
       "isDefault": true,
       "kind": "wsl",
       "name": "Debian",
       "state": "running",
+      "toolOwned": false,
       "wslVersion": 2
     },
     "outcome": "enabled"

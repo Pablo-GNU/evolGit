@@ -18,14 +18,14 @@ use evolgit_agent_client::{
     AGENT_VERSION, DEFAULT_REQUEST_TIMEOUT,
 };
 use evolgit_core::{
-    wsl::{decode_wsl_output, parse_list_verbose, Distribution, DistributionState},
+    wsl::{decode_wsl_output, parse_list_verbose, tool_owner, Distribution, DistributionState},
     Host,
 };
 
 use super::{
     dto::{
         AgentStatusDto, EnableEnvironmentDto, EnvironmentEntryDto, EnvironmentKindDto,
-        EnvironmentStateDto,
+        EnvironmentStateDto, GitDto,
     },
     error::IpcError,
     handlers::{AppState, WslAgents},
@@ -49,6 +49,8 @@ struct Inner {
     plans: Vec<(String, String, bool)>,
     /// Distributions whose confirmed enabling is running.
     enabling: Vec<InProgress>,
+    /// The agent version this app last installed in each distribution: (distribution, version).
+    installed: Vec<(String, String)>,
 }
 
 struct InProgress {
@@ -68,6 +70,22 @@ impl Environments {
             .enabling
             .iter()
             .any(|enabling| enabling.distro.eq_ignore_ascii_case(distro))
+    }
+
+    fn record_install(&self, distro: &str, version: &str) {
+        let mut inner = self.lock();
+        inner
+            .installed
+            .retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
+        inner.installed.push((distro.into(), version.into()));
+    }
+
+    fn installed_version(&self, distro: &str) -> Option<String> {
+        self.lock()
+            .installed
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(distro))
+            .map(|(_, version)| version.clone())
     }
 
     /// A new confirmation for `distro`; an earlier one stops working. It is 128
@@ -266,6 +284,13 @@ pub fn enable_environment(
     confirmation: Option<String>,
 ) -> Result<EnableEnvironmentDto, IpcError> {
     require_windows(state)?;
+    // Decided by the name alone: nothing is listed, planned or run for a
+    // distribution that belongs to another tool.
+    if let Some(owner) = tool_owner(&name) {
+        return Err(IpcError::tool_owned_distribution(format!(
+            "{name} is managed by {owner} and cannot be used with EvolGit"
+        )));
+    }
     // A confirmed call marks itself as soon as it consumes its token, in one
     // step, so that a disabling at any later point wins; an error before the
     // install gives the token back.
@@ -300,6 +325,9 @@ pub fn enable_environment(
         AGENT_VERSION,
     );
     let installed = installer.install(&bundle, None)?;
+    state
+        .environments
+        .record_install(&distro.name, &installed.version);
     distro.state = DistributionState::Running;
     let client = AgentClient::new(installer.launcher(&installed));
     // The installer already ran the agent once; a failure now shows up as the
@@ -396,6 +424,37 @@ fn entries(
         Host::Windows => "Windows",
         Host::Linux => "Linux",
     };
+    let listed = |name: &str| include_tool_owned || tool_owner(name).is_none();
+    let mut hidden = 0;
+    let mut rest = Vec::new();
+    for distro in detected {
+        if listed(&distro.name) {
+            rest.push(entry(state, distro));
+        } else {
+            hidden += 1;
+        }
+    }
+    // Enabled, yet no longer listed (unregistered meanwhile): keep it visible,
+    // so that it can be disabled; a tool-owned one only on request, as above.
+    for name in state.wsl.enabled() {
+        if detected
+            .iter()
+            .any(|distro| distro.name.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        if listed(&name) {
+            rest.push(wsl_entry(
+                state,
+                &name,
+                EnvironmentStateDto::Other,
+                None,
+                false,
+            ));
+        } else {
+            hidden += 1;
+        }
+    }
     let mut entries = vec![EnvironmentEntryDto {
         name: host.into(),
         kind: EnvironmentKindDto::Native,
@@ -404,91 +463,112 @@ fn entries(
         is_default: false,
         enabled: true,
         agent: None,
+        tool_owned: false,
+        owner: None,
+        git: None,
+        agent_version: None,
+        agent_update_available: None,
+        hidden_tool_owned: Some(hidden),
     }];
-    let enabled = state.wsl.enabled();
-    entries.extend(
-        detected
-            .iter()
-            .filter(|distro| include_tool_owned || !distro.is_tool_owned())
-            .map(|distro| entry(state, distro)),
-    );
-    // Enabled, yet no longer listed (unregistered meanwhile): keep it visible,
-    // so that it can be disabled; a tool-owned one only on request, as above.
-    entries.extend(
-        enabled
-            .iter()
-            .filter(|name| {
-                !detected
-                    .iter()
-                    .any(|distro| distro.name.eq_ignore_ascii_case(name))
-                    && (include_tool_owned || !is_tool_owned(name))
-            })
-            .map(|name| EnvironmentEntryDto {
-                name: name.clone(),
-                kind: EnvironmentKindDto::Wsl,
-                state: EnvironmentStateDto::Other,
-                wsl_version: None,
-                is_default: false,
-                enabled: true,
-                agent: Some(agent_status(state, name)),
-            }),
-    );
+    entries.extend(rest);
     entries
 }
 
-/// Asks the core's list of tool-owned names about a name that was not detected.
-fn is_tool_owned(name: &str) -> bool {
-    Distribution {
-        name: name.into(),
-        state: DistributionState::Other(String::new()),
-        state_raw: String::new(),
-        wsl_version: 0,
-        is_default: false,
-    }
-    .is_tool_owned()
+fn entry(state: &AppState, distro: &Distribution) -> EnvironmentEntryDto {
+    let environment_state = match distro.state {
+        DistributionState::Running => EnvironmentStateDto::Running,
+        DistributionState::Stopped => EnvironmentStateDto::Stopped,
+        _ => EnvironmentStateDto::Other,
+    };
+    wsl_entry(
+        state,
+        &distro.name,
+        environment_state,
+        Some(distro.wsl_version),
+        distro.is_default,
+    )
 }
 
-fn entry(state: &AppState, distro: &Distribution) -> EnvironmentEntryDto {
+fn wsl_entry(
+    state: &AppState,
+    name: &str,
+    environment_state: EnvironmentStateDto,
+    wsl_version: Option<u8>,
+    is_default: bool,
+) -> EnvironmentEntryDto {
+    let facts = agent_facts(state, name);
+    let owner = tool_owner(name);
     EnvironmentEntryDto {
-        name: distro.name.clone(),
+        name: name.into(),
         kind: EnvironmentKindDto::Wsl,
-        state: match distro.state {
-            DistributionState::Running => EnvironmentStateDto::Running,
-            DistributionState::Stopped => EnvironmentStateDto::Stopped,
-            _ => EnvironmentStateDto::Other,
-        },
-        wsl_version: Some(distro.wsl_version),
-        is_default: distro.is_default,
-        enabled: state.wsl.get(&distro.name).is_some(),
-        agent: Some(agent_status(state, &distro.name)),
+        state: environment_state,
+        wsl_version,
+        is_default,
+        enabled: state.wsl.get(name).is_some(),
+        agent: Some(facts.status),
+        tool_owned: owner.is_some(),
+        owner: owner.map(str::to_owned),
+        git: facts.git,
+        agent_update_available: facts
+            .version
+            .as_deref()
+            .map(|version| version != AGENT_VERSION),
+        agent_version: facts.version,
+        hidden_tool_owned: None,
     }
+}
+
+/// What is known about a distribution's agent: its status, and, only when
+/// known, its Git and installed version. Nothing is run or started to learn it.
+struct AgentFacts {
+    status: AgentStatusDto,
+    /// What the ready agent reported in its `hello`.
+    git: Option<GitDto>,
+    version: Option<String>,
 }
 
 /// Waits for a request of that distribution's agent that is in flight (at most
 /// its timeout), because the client answers one thing at a time.
-fn agent_status(state: &AppState, name: &str) -> AgentStatusDto {
+///
+/// The version is the one the ready agent reported, or else the one this app
+/// last installed there; it is unknown when the agent has to be installed again.
+fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
+    let installed = state.environments.installed_version(name);
+    let without_agent = |status| AgentFacts {
+        status,
+        git: None,
+        version: installed.clone(),
+    };
     if state.environments.is_enabling(name) {
-        return AgentStatusDto::Starting;
+        return without_agent(AgentStatusDto::Starting);
     }
     let Some(client) = state.wsl.get(name) else {
-        return AgentStatusDto::NotEnabled;
+        return without_agent(AgentStatusDto::NotEnabled);
     };
     match client.state() {
-        AgentState::Ready => AgentStatusDto::Ready,
-        AgentState::Stopped => AgentStatusDto::Starting,
+        AgentState::Ready => AgentFacts {
+            status: AgentStatusDto::Ready,
+            git: client.git(),
+            version: client.agent_version().or(installed),
+        },
+        AgentState::Stopped => without_agent(AgentStatusDto::Starting),
         AgentState::Dead => match client.last_error() {
             // The agent has to be installed again.
             Some(error) if matches!(&*error.code, "agent_not_installed" | "protocol_mismatch") => {
-                AgentStatusDto::InstallNeeded
+                AgentFacts {
+                    status: AgentStatusDto::InstallNeeded,
+                    git: None,
+                    version: None,
+                }
             }
-            Some(error) => AgentStatusDto::Failed {
+            Some(error) => without_agent(AgentStatusDto::Failed {
                 code: error.code,
                 message: error.message,
-            },
-            None => AgentStatusDto::Failed {
+            }),
+            None => without_agent(AgentStatusDto::Failed {
                 code: "agent_failed".into(),
                 message: "The EvolGit agent is not running".into(),
-            },
+            }),
         },
     }
 }
