@@ -1,0 +1,26 @@
+{
+  "commonDir": {
+    "display": "/home/u/repo/main/.git",
+    "raw": "L2hvbWUvdS9yZXBvL21haW4vLmdpdA=="
+  },
+  "environment": {
+    "distro": "Debian",
+    "kind": "wsl"
+  },
+  "git": {
+    "supportsPathFormatAbsolute": true,
+    "supportsWorktreeListZ": true,
+    "version": "git version 2.53.0"
+  },
+  "id": "r3",
+  "isLinkedWorktree": false,
+  "kind": "normal",
+  "location": {
+    "kind": "native"
+  },
+  "root": {
+    "display": "/home/u/repo/main",
+    "raw": "L2hvbWUvdS9yZXBvL21haW4="
+  },
+  "warnings": []
+}

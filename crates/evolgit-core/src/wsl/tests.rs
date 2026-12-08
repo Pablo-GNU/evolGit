@@ -333,3 +333,26 @@ fn rejects_malformed_rows() {
         assert!(parse_list_verbose(&text).is_err(), "{text:?}");
     }
 }
+
+#[test]
+fn tool_owned_distributions_are_recognised_by_name_ignoring_case() {
+    for name in [
+        "docker-desktop",
+        "docker-desktop-data",
+        "Docker-Desktop",
+        "rancher-desktop",
+        "rancher-desktop-data",
+    ] {
+        let tool = dist(name, DistributionState::Stopped, "Stopped", 2, false);
+        assert!(tool.is_tool_owned(), "{name}");
+    }
+    for name in [
+        "Debian",
+        "Ubuntu-24.04",
+        "docker-desktop-2",
+        "my-docker-desktop",
+    ] {
+        let user = dist(name, DistributionState::Stopped, "Stopped", 2, false);
+        assert!(!user.is_tool_owned(), "{name}");
+    }
+}

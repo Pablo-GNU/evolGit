@@ -18,6 +18,7 @@
 
 mod install;
 mod line;
+mod list;
 mod policy;
 mod ring;
 mod session;
@@ -37,13 +38,17 @@ use evolgit_wire::{
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
-pub use install::{AgentBundle, Installed, Installer, AGENT_VERSION};
+pub use install::{install_path_hint, AgentBundle, Installed, Installer, AGENT_VERSION};
+pub use list::{list_verbose, ListOutput};
 use policy::{classify_stderr, stderr_text, Backoff, Hint};
 use ring::Ring;
 use session::{Fault, Session};
 
-/// The protocol version this client speaks; `hello` must answer the same.
-pub const PROTOCOL_VERSION: u64 = 1;
+/// The protocol version this client speaks; `hello` must answer the same, so an
+/// agent built before a change of the wire types fails the handshake with
+/// `protocol_mismatch` (which asks for a reinstall) instead of failing every
+/// call. 2: `RepositoryDto` gained `environment`.
+pub const PROTOCOL_VERSION: u64 = 2;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer than a request: starting a stopped distribution boots it.
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -211,6 +216,11 @@ impl AgentClient {
     /// The `agentVersion` of the latest successful handshake.
     pub fn agent_version(&self) -> Option<String> {
         self.lock().agent_version.clone()
+    }
+
+    /// Why the latest start or session failed; `None` after a successful start.
+    pub fn last_error(&self) -> Option<IpcError> {
+        self.lock().last_error.clone()
     }
 
     /// The most recent stderr output of the agent or its launcher, for

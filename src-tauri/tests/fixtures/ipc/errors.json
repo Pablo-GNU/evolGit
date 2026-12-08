@@ -73,7 +73,7 @@
   },
   {
     "code": "protocol_mismatch",
-    "message": "The EvolGit agent speaks protocol version 2; this app needs version 1"
+    "message": "The EvolGit agent speaks protocol version 1; this app needs version 2"
   },
   {
     "code": "linux_path_on_windows",

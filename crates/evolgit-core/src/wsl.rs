@@ -46,6 +46,24 @@ pub struct Distribution {
     pub is_default: bool,
 }
 
+/// Distributions that a tool creates for itself; listed only on request.
+const TOOL_OWNED: [&str; 4] = [
+    "docker-desktop",
+    "docker-desktop-data",
+    "rancher-desktop",
+    "rancher-desktop-data",
+];
+
+impl Distribution {
+    /// Created and used by another tool (Docker Desktop, Rancher Desktop), not
+    /// by the user: hidden from the environment list unless asked for.
+    pub fn is_tool_owned(&self) -> bool {
+        TOOL_OWNED
+            .iter()
+            .any(|owned| self.name.eq_ignore_ascii_case(owned))
+    }
+}
+
 const UTF16_SNIFF_BYTES: usize = 64;
 
 /// Decodes by content: UTF-16LE (default for `wsl.exe`, with or without BOM)

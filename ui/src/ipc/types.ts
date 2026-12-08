@@ -13,6 +13,11 @@ export type WarningDto =
   | { code: "wsl_unc_path"; distro: string }
   | { code: "slow_windows_mount" };
 
+// Where a repository is served: Git on the host, or the agent of a WSL distribution.
+export type EnvironmentDto =
+  | { kind: "native" }
+  | { kind: "wsl"; distro: string };
+
 export interface GitDto {
   version: string;
   supportsPathFormatAbsolute: boolean;
@@ -26,9 +31,43 @@ export interface RepositoryDto {
   kind: "normal" | "bare";
   isLinkedWorktree: boolean;
   location: LocationDto;
+  environment: EnvironmentDto;
   warnings: WarningDto[];
   git: GitDto;
 }
+
+// Environment list (src-tauri/src/ipc/environments.rs, fixtures environments.json and
+// enable-environment.json). The host entry has no `agent`; `wslVersion` is absent for it.
+export type AgentStatusDto =
+  | { status: "not_enabled" | "install_needed" | "starting" | "ready" }
+  | { status: "failed"; code: string; message: string };
+
+export interface EnvironmentEntryDto {
+  // "Windows" or "Linux" for the host, the distribution's name for WSL.
+  name: string;
+  kind: "native" | "wsl";
+  // "other" is any state that is neither running nor stopped (installing, converting...).
+  state: "running" | "stopped" | "other";
+  wslVersion?: number;
+  isDefault: boolean;
+  enabled: boolean;
+  agent?: AgentStatusDto;
+}
+
+// enable_environment answers with the plan when the call carried no valid confirmation
+// (nothing was done), and with the environment once it is enabled.
+export type EnableEnvironmentDto =
+  | {
+    outcome: "plan";
+    distro: string;
+    willStart: boolean;
+    agentVersion: string;
+    // `~` is the distribution's home.
+    agentPath: string;
+    // Single use: send it back to enable_environment to confirm.
+    confirmation: string;
+  }
+  | { outcome: "enabled"; environment: EnvironmentEntryDto };
 
 export interface ReasonDto {
   reason?: string;

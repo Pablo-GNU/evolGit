@@ -58,7 +58,7 @@ impl Drop for TempDir {
 const PRELUDE: &str = r#"
 rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
-HELLO='{"agentVersion":"0.0.0","protocolVersion":1}'
+HELLO='{"agentVersion":"0.0.0","protocolVersion":2}'
 hello() { read -r line; reply "$(rid "$line")" "$HELLO"; }
 "#;
 
@@ -350,19 +350,23 @@ fn an_unexplained_exit_before_hello_is_agent_failed_with_stderr() {
 }
 
 #[test]
-fn protocol_version_2_is_a_mismatch() {
+fn an_older_protocol_version_is_a_mismatch() {
     let dir = TempDir::new();
     let launcher = fake(
         &dir,
         r#"read -r line
-reply "$(rid "$line")" '{"agentVersion":"9.9.9","protocolVersion":2}'
+reply "$(rid "$line")" '{"agentVersion":"9.9.9","protocolVersion":1}'
 read -r _"#,
         &[],
     );
     let client = quick(launcher);
     let error = client.ensure_started().unwrap_err();
     assert_eq!(error.code, "protocol_mismatch");
-    assert!(error.message.contains('2'), "{}", error.message);
+    assert!(
+        error.message.contains("version 1") && error.message.contains("needs version 2"),
+        "{}",
+        error.message
+    );
     assert_eq!(client.state(), AgentState::Dead);
 }
 

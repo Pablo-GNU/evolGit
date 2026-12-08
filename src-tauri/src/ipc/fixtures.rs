@@ -18,7 +18,11 @@ use evolgit_git::{
 use serde::Serialize;
 
 use super::{
-    dto::{BranchDto, BranchHeadDto, RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto},
+    dto::{
+        AgentStatusDto, BranchDto, BranchHeadDto, EnableEnvironmentDto, EnvironmentDto,
+        EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, RepositoryDto, WarningDto,
+        WorktreeDto, WorktreeStatusDto,
+    },
     error::IpcError,
     handlers::{close_repository, AppState},
 };
@@ -83,6 +87,18 @@ fn repository_fixtures() {
         }],
         ..main.clone()
     };
+    // Served by the agent of Debian: what the agent reports as native, the
+    // desktop names `wsl`.
+    let served = Repository {
+        root: path(b"/home/u/repo/main"),
+        common_dir: path(b"/home/u/repo/main/.git"),
+        ..main.clone()
+    };
+    let mut wsl = RepositoryDto::from_repository("r3".into(), served);
+    wsl.environment = EnvironmentDto::Wsl {
+        distro: "Debian".into(),
+    };
+    assert_fixture("repository-wsl.json", wsl);
     assert_fixture(
         "repository-main.json",
         RepositoryDto::from_repository("r1".into(), main),
@@ -229,13 +245,81 @@ fn error_fixture() {
         ),
         IpcError::agent_failed("The EvolGit agent did not answer within 30s"),
         IpcError::protocol_mismatch(
-            "The EvolGit agent speaks protocol version 2; this app needs version 1",
+            "The EvolGit agent speaks protocol version 1; this app needs version 2",
         ),
         IpcError::from(CoreError::LinuxPathOnWindows {
             path: "/home/u/repo".into(),
         }),
     ]);
     assert_fixture("errors.json", errors);
+}
+
+fn wsl_entry(
+    name: &str,
+    state: EnvironmentStateDto,
+    version: u8,
+    is_default: bool,
+    enabled: bool,
+    agent: AgentStatusDto,
+) -> EnvironmentEntryDto {
+    EnvironmentEntryDto {
+        name: name.into(),
+        kind: EnvironmentKindDto::Wsl,
+        state,
+        wsl_version: Some(version),
+        is_default,
+        enabled,
+        agent: Some(agent),
+    }
+}
+
+#[test]
+fn environment_fixtures() {
+    use AgentStatusDto::{Failed, InstallNeeded, NotEnabled, Ready, Starting};
+    use EnvironmentStateDto::{Other, Running, Stopped};
+    let host = EnvironmentEntryDto {
+        name: "Windows".into(),
+        kind: EnvironmentKindDto::Native,
+        state: Running,
+        wsl_version: None,
+        is_default: false,
+        enabled: true,
+        agent: None,
+    };
+    let environments = vec![
+        host.clone(),
+        wsl_entry("Debian", Running, 2, true, true, Ready),
+        wsl_entry("Ubuntu-24.04", Stopped, 2, false, false, NotEnabled),
+        wsl_entry("kali-linux", Stopped, 1, false, true, InstallNeeded),
+        wsl_entry("Alpine", Running, 2, false, false, Starting),
+        wsl_entry(
+            "Arch",
+            Other,
+            2,
+            false,
+            true,
+            Failed {
+                code: "agent_failed".into(),
+                message: "The EvolGit agent did not answer within 30s".into(),
+            },
+        ),
+    ];
+    assert_fixture("environments.json", environments);
+    assert_fixture(
+        "enable-environment.json",
+        [
+            EnableEnvironmentDto::Plan {
+                distro: "Ubuntu-24.04".into(),
+                will_start: true,
+                agent_version: "0.0.0".into(),
+                agent_path: "~/.local/share/evolgit/agent/0.0.0/evolgit-agent".into(),
+                confirmation: "3f9c1e7a52b84d06a1e5c7d2b9f40836".into(),
+            },
+            EnableEnvironmentDto::Enabled {
+                environment: wsl_entry("Debian", Running, 2, true, true, Ready),
+            },
+        ],
+    );
 }
 
 #[test]

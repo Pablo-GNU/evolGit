@@ -8,9 +8,11 @@
 
 use std::{
     collections::HashMap,
+    ffi::OsString,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
 };
 
@@ -21,7 +23,8 @@ use evolgit_core::{
 use evolgit_wire::input::{check_repository_path, decode_worktree_path};
 
 use super::{
-    dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    dto::{EnvironmentDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    environments::Environments,
     error::IpcError,
 };
 
@@ -29,31 +32,55 @@ type RepositoryId = String;
 
 /// One long-lived agent client per enabled WSL distribution. Empty by default:
 /// without an enabled distribution every path is served natively. Distribution
-/// names compare case-insensitively, as `route_location` does.
+/// names compare case-insensitively, as `route_location` does. Distributions
+/// are enabled and disabled while the app runs, hence the lock.
 #[derive(Default)]
 pub struct WslAgents {
-    clients: Vec<(String, Arc<AgentClient>)>,
+    clients: Mutex<Vec<(String, Arc<AgentClient>)>>,
 }
 
 impl WslAgents {
+    fn clients(&self) -> MutexGuard<'_, Vec<(String, Arc<AgentClient>)>> {
+        // A plain list: a panic elsewhere cannot leave it half-updated.
+        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Enabling a distribution again replaces its client, whatever the spelling.
-    pub fn enable(mut self, distro: &str, client: AgentClient) -> Self {
-        self.clients
-            .retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
-        self.clients.push((distro.into(), Arc::new(client)));
-        self
+    pub fn enable(&self, distro: &str, client: AgentClient) {
+        let mut clients = self.clients();
+        clients.retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
+        clients.push((distro.into(), Arc::new(client)));
+    }
+
+    /// Drops the client of `distro`, which ends its agent process once nothing
+    /// else uses it. Returns whether the distribution was enabled.
+    pub(super) fn disable(&self, distro: &str) -> bool {
+        let mut clients = self.clients();
+        let before = clients.len();
+        clients.retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
+        clients.len() != before
     }
 
     pub(super) fn get(&self, distro: &str) -> Option<Arc<AgentClient>> {
-        self.clients
+        self.clients()
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(distro))
             .map(|(_, client)| Arc::clone(client))
     }
 
     pub(super) fn enabled(&self) -> Vec<String> {
-        self.clients.iter().map(|(name, _)| name.clone()).collect()
+        self.clients()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
     }
+}
+
+/// The program that stands for `wsl.exe`, and what goes before its arguments.
+/// Tests point it at a fake.
+pub(super) struct WslProgram {
+    pub(super) program: PathBuf,
+    pub(super) prefix: Vec<OsString>,
 }
 
 /// Who serves an open repository.
@@ -62,6 +89,7 @@ enum Entry {
     Native(Repository),
     /// The handle names the agent's id and the agent process that issued it.
     Wsl {
+        distro: String,
         client: Arc<AgentClient>,
         remote: RepositoryHandle,
     },
@@ -69,8 +97,15 @@ enum Entry {
 
 pub struct AppState {
     service: RepositoryService,
-    wsl: WslAgents,
-    host: Host,
+    pub(super) wsl: WslAgents,
+    pub(super) host: Host,
+    pub(super) wsl_program: WslProgram,
+    /// The agent shipped with the app, installed into a distribution on enabling.
+    pub(super) agent_bundle: Option<PathBuf>,
+    /// Detection cache, pending confirmations, enabling in progress. The set of
+    /// enabled environments lives for the app session only: there is no settings
+    /// store in this repository yet.
+    pub(super) environments: Environments,
     repos: Mutex<HashMap<RepositoryId, Entry>>,
     next_id: AtomicU64,
 }
@@ -87,6 +122,12 @@ impl AppState {
             service,
             wsl: WslAgents::default(),
             host: Host::current(),
+            wsl_program: WslProgram {
+                program: "wsl.exe".into(),
+                prefix: Vec::new(),
+            },
+            agent_bundle: None,
+            environments: Environments::default(),
             repos: Mutex::default(),
             next_id: AtomicU64::new(1),
         }
@@ -101,6 +142,38 @@ impl AppState {
     pub fn with_wsl_agents(mut self, wsl: WslAgents) -> Self {
         self.wsl = wsl;
         self
+    }
+
+    /// Runs `program prefix... --list --verbose` and the installer commands
+    /// instead of `wsl.exe`; a fake in tests.
+    pub fn with_wsl_program<I, A>(mut self, program: impl Into<PathBuf>, prefix: I) -> Self
+    where
+        I: IntoIterator<Item = A>,
+        A: Into<OsString>,
+    {
+        self.wsl_program = WslProgram {
+            program: program.into(),
+            prefix: prefix.into_iter().map(Into::into).collect(),
+        };
+        self
+    }
+
+    /// The agent binary that enabling a distribution installs.
+    pub fn with_agent_bundle(mut self, path: impl Into<PathBuf>) -> Self {
+        self.agent_bundle = Some(path.into());
+        self
+    }
+
+    /// Forgets the open repositories served by `distro`'s agent: their ids
+    /// answer `unknown_repository` from now on. Called when the distribution is
+    /// disabled or enabled again (a new client): a handle never outlives the
+    /// client that issued it.
+    pub(super) fn revoke(&self, distro: &str) -> Result<(), IpcError> {
+        self.repos()?.retain(|_, entry| match entry {
+            Entry::Wsl { distro: served, .. } => !served.eq_ignore_ascii_case(distro),
+            Entry::Native(_) => true,
+        });
+        Ok(())
     }
 
     fn repos(&self) -> Result<MutexGuard<'_, HashMap<RepositoryId, Entry>>, IpcError> {
@@ -138,13 +211,35 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
                 .ok_or_else(|| IpcError::agent_failed("The WSL distribution is not enabled"))?;
             let opened = client.open_repository(&linux_path)?;
             let entry = Entry::Wsl {
-                client,
+                distro: distro.clone(),
+                client: Arc::clone(&client),
                 remote: opened.handle,
             };
-            (entry, opened.repository)
+            let mut dto = opened.repository;
+            dto.environment = EnvironmentDto::Wsl { distro };
+            (entry, dto)
         }
     };
     let mut repos = state.repos()?;
+    // Disabling removes the client and then revokes under this same lock: a
+    // repository opened meanwhile must not survive it.
+    if let Entry::Wsl {
+        distro,
+        client,
+        remote,
+    } = &entry
+    {
+        let enabled = state.wsl.get(distro);
+        if !enabled.is_some_and(|current| Arc::ptr_eq(&current, client)) {
+            drop(repos);
+            // The agent still holds the repository the app will never use. Best
+            // effort, as in `close_repository`.
+            let _ = client.close_repository(remote);
+            return Err(IpcError::agent_failed(
+                "The WSL distribution was disabled or enabled again while the repository was opening; open it again",
+            ));
+        }
+    }
     let number = state
         .next_id
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |number| {
@@ -166,7 +261,7 @@ pub fn list_worktrees(
             let entries = state.service.list_worktrees(&repository)?;
             Ok(entries.into_iter().map(WorktreeDto::from).collect())
         }
-        Entry::Wsl { client, remote } => client.list_worktrees(&remote),
+        Entry::Wsl { client, remote, .. } => client.list_worktrees(&remote),
     }
 }
 
@@ -178,7 +273,7 @@ pub fn worktree_status(
     let path = decode_worktree_path(&worktree_path_raw)?;
     match state.repository(&repository_id)? {
         Entry::Native(repository) => Ok(state.service.worktree_status(&repository, &path)?.into()),
-        Entry::Wsl { client, remote } => client.worktree_status(&remote, &worktree_path_raw),
+        Entry::Wsl { client, remote, .. } => client.worktree_status(&remote, &worktree_path_raw),
     }
 }
 
@@ -187,7 +282,7 @@ pub fn close_repository(state: &AppState, repository_id: String) -> Result<(), I
         .repos()?
         .remove(&repository_id)
         .ok_or_else(IpcError::unknown_repository)?;
-    if let Entry::Wsl { client, remote } = entry {
+    if let Entry::Wsl { client, remote, .. } = entry {
         // Best effort: if the agent is gone, so is its handle on the repository,
         // and a handle of an earlier agent process never reaches the new one.
         let _ = client.close_repository(&remote);

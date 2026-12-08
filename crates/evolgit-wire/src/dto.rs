@@ -10,7 +10,7 @@ use evolgit_git::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::base64;
+use crate::{base64, environments::EnvironmentDto};
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PathDto {
@@ -36,6 +36,7 @@ pub struct RepositoryDto {
     pub kind: String,
     pub is_linked_worktree: bool,
     pub location: LocationDto,
+    pub environment: EnvironmentDto,
     pub warnings: Vec<WarningDto>,
     pub git: GitDto,
 }
@@ -171,6 +172,7 @@ impl RepositoryDto {
             .into(),
             is_linked_worktree: repository.is_linked_worktree,
             location,
+            environment: EnvironmentDto::Native,
             warnings,
             git: GitDto {
                 version: repository.git.version.raw,

@@ -72,7 +72,10 @@ fn ipc_errors_carry_the_core_code_and_message() {
 /// client must read back unchanged.
 #[test]
 fn dtos_round_trip_through_the_ipc_fixtures() {
-    use crate::dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto};
+    use crate::{
+        dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
+        environments::{EnableEnvironmentDto, EnvironmentEntryDto},
+    };
     use serde::{de::DeserializeOwned, Serialize};
 
     fn round_trip<T: DeserializeOwned + Serialize>(name: &str) {
@@ -89,6 +92,9 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
 
     round_trip::<RepositoryDto>("repository-main.json");
     round_trip::<RepositoryDto>("repository-linked.json");
+    round_trip::<RepositoryDto>("repository-wsl.json");
+    round_trip::<Vec<EnvironmentEntryDto>>("environments.json");
+    round_trip::<Vec<EnableEnvironmentDto>>("enable-environment.json");
     round_trip::<Vec<WorktreeDto>>("worktrees.json");
     round_trip::<WorktreeStatusDto>("status.json");
 }

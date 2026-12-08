@@ -3,7 +3,10 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::ipc::{
-    dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    dto::{
+        EnableEnvironmentDto, EnvironmentEntryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+    },
+    environments,
     error::IpcError,
     handlers::{self, AppState},
 };
@@ -50,4 +53,43 @@ pub(crate) async fn close_repository(
     repository_id: String,
 ) -> Result<(), IpcError> {
     handlers::close_repository(state.inner(), repository_id)
+}
+
+#[tauri::command]
+pub(crate) async fn list_environments(
+    state: State<'_, Arc<AppState>>,
+    include_tool_owned: bool,
+) -> Result<Vec<EnvironmentEntryDto>, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || environments::list_environments(&state, include_tool_owned)).await
+}
+
+#[tauri::command]
+pub(crate) async fn rescan_environments(
+    state: State<'_, Arc<AppState>>,
+    include_tool_owned: bool,
+) -> Result<Vec<EnvironmentEntryDto>, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || environments::rescan_environments(&state, include_tool_owned)).await
+}
+
+/// Installing waits for `wsl.exe`, so it runs off the UI thread like every
+/// command here; its commands have deadlines.
+#[tauri::command]
+pub(crate) async fn enable_environment(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    confirmation: Option<String>,
+) -> Result<EnableEnvironmentDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || environments::enable_environment(&state, name, confirmation)).await
+}
+
+#[tauri::command]
+pub(crate) async fn disable_environment(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<(), IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || environments::disable_environment(&state, name)).await
 }

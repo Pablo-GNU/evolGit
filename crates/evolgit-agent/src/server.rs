@@ -10,7 +10,7 @@ use crate::methods::RepositoryMethods;
 use crate::protocol::{Request, Response, RpcError};
 
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A set of pluggable methods. Return [`RpcError::method_not_found`] for a
 /// method the handler does not know.
@@ -130,7 +130,7 @@ mod tests {
     }
 
     fn hello_result() -> Value {
-        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 1})
+        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 2})
     }
 
     #[test]

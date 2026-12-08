@@ -23,6 +23,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "list_worktrees",
         "worktree_status",
         "close_repository",
+        "list_environments",
+        "rescan_environments",
+        "enable_environment",
+        "disable_environment",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

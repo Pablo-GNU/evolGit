@@ -348,7 +348,7 @@ fn agent_serves_the_read_only_methods_against_real_repositories() {
 
     let hello = agent.result("hello", json!({}));
     assert!(hello["agentVersion"].is_string());
-    assert_eq!(hello["protocolVersion"], 1);
+    assert_eq!(hello["protocolVersion"], 2);
 
     let main = agent.result("open_repository", json!({"path": path_str(&fixture.main)}));
     assert_shape(&main, "repository-main.json");

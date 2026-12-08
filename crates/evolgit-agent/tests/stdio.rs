@@ -47,7 +47,7 @@ fn stdio_session_answers_each_line_and_exits_zero_at_eof() {
     assert_eq!(got.len(), 3);
     assert_eq!(
         got[0],
-        json!({"jsonrpc":"2.0","id":1,"result":{"agentVersion":VERSION,"protocolVersion":1}})
+        json!({"jsonrpc":"2.0","id":1,"result":{"agentVersion":VERSION,"protocolVersion":2}})
     );
     assert_eq!(
         got[1],

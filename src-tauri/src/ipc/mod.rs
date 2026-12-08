@@ -1,10 +1,13 @@
 pub mod dto;
+pub mod environments;
 pub mod error;
 pub mod handlers;
 
 #[cfg(test)]
 mod base64;
 
+#[cfg(all(test, unix))]
+mod environment_tests;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]

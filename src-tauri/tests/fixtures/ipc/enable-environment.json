@@ -1,0 +1,24 @@
+[
+  {
+    "agentPath": "~/.local/share/evolgit/agent/0.0.0/evolgit-agent",
+    "agentVersion": "0.0.0",
+    "confirmation": "3f9c1e7a52b84d06a1e5c7d2b9f40836",
+    "distro": "Ubuntu-24.04",
+    "outcome": "plan",
+    "willStart": true
+  },
+  {
+    "environment": {
+      "agent": {
+        "status": "ready"
+      },
+      "enabled": true,
+      "isDefault": true,
+      "kind": "wsl",
+      "name": "Debian",
+      "state": "running",
+      "wslVersion": 2
+    },
+    "outcome": "enabled"
+  }
+]

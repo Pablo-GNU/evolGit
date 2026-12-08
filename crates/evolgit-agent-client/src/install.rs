@@ -82,6 +82,12 @@ const MARKER: &str = ".evolgit-installed";
 /// The only regular files a prunable directory holds, as a `find` expression.
 const OURS: &str = "( -type f ( -name evolgit-agent -o -name .evolgit-installed ) )";
 
+/// Where `version` of the agent goes, in the form shown to the user: `~` is the
+/// distribution's home, which is only known once the distribution runs.
+pub fn install_path_hint(version: &str) -> String {
+    format!("~/{INSTALL_DIR}/{version}/{BINARY_NAME}")
+}
+
 /// The agent file shipped with the Windows app, with its SHA-256.
 #[derive(Clone, Debug)]
 pub struct AgentBundle {
@@ -144,10 +150,10 @@ pub struct Installer {
     start_timeout: Duration,
 }
 
-struct Output {
-    success: bool,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct Output {
+    pub(crate) success: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
 impl Output {
@@ -564,9 +570,7 @@ impl Installer {
     }
 
     /// Runs `wsl.exe --distribution <distro> --exec <args>` for at most
-    /// `timeout`; `input` is streamed to the command's stdin. On the deadline
-    /// the process is killed and reaped. Threads move the pipes, so that a full
-    /// pipe never blocks the wait; they end when the pipes close.
+    /// `timeout`; see [`run_command`].
     fn exec(
         &self,
         step: &str,
@@ -580,85 +584,107 @@ impl Installer {
             .arg("--distribution")
             .arg(&self.distro)
             .arg("--exec")
-            .args(args)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        no_console_window(&mut command);
-        let mut child = command
-            .spawn()
-            .map_err(|error| spawn_error(&self.program, &error))?;
-        let timed_out = || {
-            IpcError::agent_failed(format!(
-                "Installing the EvolGit agent timed out after {timeout:?} (could not {step}); the command was stopped"
-            ))
-        };
+            .args(args);
+        run_command(
+            command,
+            "Installing the EvolGit agent",
+            step,
+            input,
+            timeout,
+        )
+    }
+}
 
-        let (events, received) = mpsc::channel();
-        let mut expected = 0;
-        if let Some(stdout) = child.stdout.take() {
-            expected += 1;
-            pump(stdout, events.clone(), Event::Stdout);
-        }
-        if let Some(stderr) = child.stderr.take() {
-            expected += 1;
-            pump(stderr, events.clone(), Event::Stderr);
-        }
-        if let (Some(mut file), Some(mut stdin)) = (input, child.stdin.take()) {
-            expected += 1;
-            let events = events.clone();
-            thread::spawn(move || {
-                let _ = events.send(Event::Written(io::copy(&mut file, &mut stdin).map(drop)));
-            });
-        }
-        drop(events);
+/// Runs `command` for at most `timeout`; `input` is streamed to its stdin. On
+/// the deadline the process is killed and reaped. Threads move the pipes, so
+/// that a full pipe never blocks the wait; they end when the pipes close.
+/// `what` and `step` word the timeout error.
+pub(crate) fn run_command(
+    mut command: Command,
+    what: &str,
+    step: &str,
+    input: Option<Box<dyn Read + Send>>,
+    timeout: Duration,
+) -> Result<Output, IpcError> {
+    let program = PathBuf::from(command.get_program());
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    no_console_window(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| spawn_error(&program, &error))?;
+    let timed_out = || {
+        IpcError::agent_failed(format!(
+            "{what} timed out after {timeout:?} (could not {step}); the command was stopped"
+        ))
+    };
 
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
-                Ok(None) => {
-                    stop(&mut child, &received);
-                    return Err(timed_out());
-                }
-                Err(error) => {
-                    stop(&mut child, &received);
-                    return Err(IpcError::agent_failed(format!(
-                        "Could not wait for {}: {error}",
-                        self.program.display()
-                    )));
-                }
+    let (events, received) = mpsc::channel();
+    let mut expected = 0;
+    if let Some(stdout) = child.stdout.take() {
+        expected += 1;
+        pump(stdout, events.clone(), Event::Stdout);
+    }
+    if let Some(stderr) = child.stderr.take() {
+        expected += 1;
+        pump(stderr, events.clone(), Event::Stderr);
+    }
+    if let (Some(mut file), Some(mut stdin)) = (input, child.stdin.take()) {
+        expected += 1;
+        let events = events.clone();
+        thread::spawn(move || {
+            let _ = events.send(Event::Written(io::copy(&mut file, &mut stdin).map(drop)));
+        });
+    }
+    drop(events);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
+            Ok(None) => {
+                stop(&mut child, &received);
+                return Err(timed_out());
             }
-        };
-
-        let mut output = Output {
-            success: status.success(),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        };
-        let mut written = Ok(());
-        for _ in 0..expected {
-            // The process is gone, so its pipes close; something that still
-            // holds them (a stray descendant) is treated as a hang.
-            match received.recv_timeout(STREAM_GRACE) {
-                Ok(Event::Stdout(bytes)) => output.stdout = bytes,
-                Ok(Event::Stderr(bytes)) => output.stderr = bytes,
-                Ok(Event::Written(result)) => written = result,
-                Err(_) => return Err(timed_out()),
+            Err(error) => {
+                stop(&mut child, &received);
+                return Err(IpcError::agent_failed(format!(
+                    "Could not wait for {}: {error}",
+                    program.display()
+                )));
             }
         }
-        // A failing command explains itself better than the broken pipe it caused.
-        match (output.success, written) {
-            (true, Err(error)) => Err(IpcError::agent_failed(format!(
-                "Could not stream the agent to the distribution: {error}"
-            ))),
-            _ => Ok(output),
+    };
+
+    let mut output = Output {
+        success: status.success(),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    let mut written = Ok(());
+    for _ in 0..expected {
+        // The process is gone, so its pipes close; something that still
+        // holds them (a stray descendant) is treated as a hang.
+        match received.recv_timeout(STREAM_GRACE) {
+            Ok(Event::Stdout(bytes)) => output.stdout = bytes,
+            Ok(Event::Stderr(bytes)) => output.stderr = bytes,
+            Ok(Event::Written(result)) => written = result,
+            Err(_) => return Err(timed_out()),
         }
+    }
+    // A failing command explains itself better than the broken pipe it caused.
+    match (output.success, written) {
+        (true, Err(error)) => Err(IpcError::agent_failed(format!(
+            "Could not stream the agent to the distribution: {error}"
+        ))),
+        _ => Ok(output),
     }
 }
 

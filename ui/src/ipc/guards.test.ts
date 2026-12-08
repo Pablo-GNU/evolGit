@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
+import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
+import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import linked from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import main from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import wsl from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import {
+  parseEnableEnvironmentDto,
+  parseEnvironmentEntryDto,
   parseIpcError,
   parseRepositoryDto,
   parseWorktreeDto,
@@ -13,8 +18,28 @@ import {
 import { ipcErrorCodes } from "./types";
 
 describe("Rust IPC fixtures", () => {
-  it.each([main, linked])("accepts repository $id", (fixture) => {
+  it.each([main, linked, wsl])("accepts repository $id", (fixture) => {
     expect(parseRepositoryDto(fixture)).toEqual(fixture);
+  });
+
+  it("tells the environment that served a repository", () => {
+    expect(parseRepositoryDto(main).environment).toEqual({ kind: "native" });
+    expect(parseRepositoryDto(wsl).environment).toEqual({ kind: "wsl", distro: "Debian" });
+  });
+
+  it.each(environments)("accepts environment $name", (fixture) => {
+    expect(parseEnvironmentEntryDto(fixture)).toEqual(fixture);
+  });
+
+  it("covers every agent status in the environment fixture", () => {
+    const statuses = environments.map((entry) => entry.agent?.status);
+    expect(new Set(statuses)).toEqual(
+      new Set([undefined, "ready", "not_enabled", "install_needed", "starting", "failed"]),
+    );
+  });
+
+  it.each(enableEnvironment)("accepts the $outcome answer of enable_environment", (fixture) => {
+    expect(parseEnableEnvironmentDto(fixture)).toEqual(fixture);
   });
 
   it.each(worktrees)("accepts worktree $path.display", (fixture) => {
@@ -44,6 +69,29 @@ describe("malformed IPC payloads", () => {
     expect(() => parseRepositoryDto({
       ...main, warnings: [{ code: "slow_windows_mount", distro: "Debian" }],
     })).toThrow();
+  });
+
+  it("rejects malformed environments and enable answers", () => {
+    const { environment: _environment, ...withoutEnvironment } = wsl;
+    expect(() => parseRepositoryDto(withoutEnvironment)).toThrow();
+    expect(() => parseRepositoryDto({ ...wsl, environment: { kind: "wsl" } })).toThrow();
+    expect(() => parseRepositoryDto({ ...main, environment: { kind: "native", distro: "Debian" } })).toThrow();
+    expect(() => parseRepositoryDto({ ...main, environment: { kind: "windows" } })).toThrow();
+
+    const [windows, debian, , , , failed] = environments;
+    expect(() => parseEnvironmentEntryDto({ ...debian, state: "paused" })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, kind: "linux" })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, wslVersion: "2" })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, wslVersion: 256 })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, agent: { status: "unknown" } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...debian, agent: { status: "ready", code: "x" } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...failed, agent: { status: "failed", code: "agent_failed" } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...windows, extra: true })).toThrow();
+    const [plan, enabled] = enableEnvironment;
+    expect(() => parseEnableEnvironmentDto({ ...plan, willStart: "yes" })).toThrow();
+    expect(() => parseEnableEnvironmentDto({ ...plan, outcome: "enabled" })).toThrow();
+    expect(() => parseEnableEnvironmentDto({ ...enabled, environment: {} })).toThrow();
+    expect(() => parseEnableEnvironmentDto({ outcome: "other" })).toThrow();
   });
 
   it("rejects mistyped optional worktree fields and unknown kinds", () => {

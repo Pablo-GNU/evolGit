@@ -20,10 +20,10 @@ use super::{
     },
 };
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -33,7 +33,7 @@ impl TempDir {
         Self(path)
     }
 
-    fn committed_repo(&self) -> PathBuf {
+    pub(super) fn committed_repo(&self) -> PathBuf {
         git(&self.0, &["init", "--template=", "-b", "main", "main repo"]);
         let repo = self.0.join("main repo");
         git(&repo, &["config", "core.autocrlf", "false"]);
@@ -99,11 +99,11 @@ fn git(cwd: &Path, args: &[&str]) {
     );
 }
 
-fn path_string(path: &Path) -> String {
+pub(super) fn path_string(path: &Path) -> String {
     path.to_str().unwrap().into()
 }
 
-fn assert_code<T: std::fmt::Debug>(result: Result<T, IpcError>, expected: &str) {
+pub(super) fn assert_code<T: std::fmt::Debug>(result: Result<T, IpcError>, expected: &str) {
     let value = serde_json::to_value(result.unwrap_err()).unwrap();
     assert_eq!(value["code"], expected);
     assert!(!value["message"].as_str().unwrap().is_empty());
@@ -345,6 +345,10 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-list-worktrees",
             "allow-worktree-status",
             "allow-close-repository",
+            "allow-list-environments",
+            "allow-rescan-environments",
+            "allow-enable-environment",
+            "allow-disable-environment",
             "dialog:allow-open",
         ])
     );
@@ -371,12 +375,12 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
 /// real `evolgit-agent` on this machine, so the repositories are Linux paths
 /// reached through a `\\wsl.localhost\...` location. This is NOT WSL proof.
 #[cfg(unix)]
-mod wsl {
+pub(super) mod wsl {
     use std::time::Duration;
 
     use super::*;
 
-    fn agent_binary() -> PathBuf {
+    pub(in crate::ipc) fn agent_binary() -> PathBuf {
         // Built through this test run's own cargo and target directory, once, so
         // that no earlier build decides the result.
         static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -425,7 +429,9 @@ mod wsl {
     }
 
     fn debian(client: AgentClient) -> AppState {
-        AppState::default().with_wsl_agents(WslAgents::default().enable("Debian", client))
+        let agents = WslAgents::default();
+        agents.enable("Debian", client);
+        AppState::default().with_wsl_agents(agents)
     }
 
     #[test]
@@ -490,8 +496,7 @@ mod wsl {
         let main = temp.committed_repo();
         let launched = temp.0.join("launched");
         let marker = format!("touch '{}'\n", launched.display());
-        let state = AppState::default()
-            .with_wsl_agents(WslAgents::default().enable("Debian", script(&temp, &marker)));
+        let state = debian(script(&temp, &marker));
         let path = unc("wsl.localhost", "Ubuntu", &main);
         let expected = open_repository(&AppState::default(), path.clone()).unwrap_err();
         assert_eq!(open_repository(&state, path).unwrap_err(), expected);
@@ -558,9 +563,9 @@ mod wsl {
     #[test]
     fn one_distribution_cannot_get_two_clients_by_spelling() {
         let temp = TempDir::new();
-        let agents = WslAgents::default()
-            .enable("Debian", script(&temp, ""))
-            .enable("debian", script(&temp, ""));
+        let agents = WslAgents::default();
+        agents.enable("Debian", script(&temp, ""));
+        agents.enable("debian", script(&temp, ""));
         assert_eq!(agents.enabled().len(), 1);
         assert!(agents.get("DEBIAN").is_some());
     }
@@ -623,7 +628,7 @@ mod wsl {
         let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
         let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
         let body = format!(
-            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":1}}'\n\
+            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":2}}'\n\
              read -r line\nprintf '%s\\n' \"$line\" > '{log}'\n{reply} \"{id}\" \"$(cat '{result}')\"\n\
              read -r line\n",
             log = log.display(),
