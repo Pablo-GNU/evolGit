@@ -80,6 +80,13 @@ impl Environments {
         inner.installed.push((distro.into(), version.into()));
     }
 
+    /// The agent is confirmed missing: what this app installed there is gone.
+    fn forget_install(&self, distro: &str) {
+        self.lock()
+            .installed
+            .retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
+    }
+
     fn installed_version(&self, distro: &str) -> Option<String> {
         self.lock()
             .installed
@@ -545,16 +552,23 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
     let Some(client) = state.wsl.get(name) else {
         return without_agent(AgentStatusDto::NotEnabled);
     };
-    match client.state() {
+    // One snapshot: the Git, the version and the error of the same agent.
+    let snapshot = client.snapshot();
+    match snapshot.state {
         AgentState::Ready => AgentFacts {
             status: AgentStatusDto::Ready,
-            git: client.git(),
-            version: client.agent_version().or(installed),
+            git: snapshot.git,
+            version: snapshot.agent_version.or(installed),
         },
         AgentState::Stopped => without_agent(AgentStatusDto::Starting),
-        AgentState::Dead => match client.last_error() {
+        AgentState::Dead => match snapshot.last_error {
             // The agent has to be installed again.
             Some(error) if matches!(&*error.code, "agent_not_installed" | "protocol_mismatch") => {
+                if &*error.code == "agent_not_installed" {
+                    // Confirmed missing: what this app installed there is gone,
+                    // also once the distribution is disabled.
+                    state.environments.forget_install(name);
+                }
                 AgentFacts {
                     status: AgentStatusDto::InstallNeeded,
                     git: None,

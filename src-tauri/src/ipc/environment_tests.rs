@@ -345,6 +345,13 @@ fn an_agent_that_has_to_be_installed_again_has_no_known_version() {
     let debian = entry(&entries, "Debian");
     assert_eq!(debian.agent, Some(AgentStatusDto::InstallNeeded));
     assert_unknown_agent(debian);
+
+    // Nothing was installed again: disabling must not bring the old version back.
+    disable_environment(&state, "Debian".into()).unwrap();
+    let entries = list_environments(&state, false).unwrap();
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+    assert_unknown_agent(debian);
 }
 
 #[test]

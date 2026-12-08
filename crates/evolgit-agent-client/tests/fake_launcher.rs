@@ -253,6 +253,48 @@ read -r _"#,
 }
 
 #[test]
+fn a_snapshot_reads_state_git_version_and_error_of_one_agent() {
+    let dir = TempDir::new();
+    let marker = dir.path("started-once");
+    // The first agent reports Git and dies on its first request; the one that
+    // replaces it is older and does not report Git.
+    let launcher = fake(
+        &dir,
+        r#"read -r line
+if [ -e "$1" ]; then
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":2}'
+else
+  : > "$1"
+  reply "$(rid "$line")" "$2"
+  read -r _
+  exit 0
+fi
+read -r _"#,
+        &[&marker, Path::new(GIT_HELLO)],
+    );
+    let client = quick(launcher);
+    let before = client.snapshot();
+    assert_eq!(before.state, AgentState::Stopped);
+    assert_eq!((before.git, before.agent_version), (None, None));
+    assert!(before.last_error.is_none());
+
+    client.ensure_started().unwrap();
+    let first = client.snapshot();
+    assert_eq!(first.state, AgentState::Ready);
+    assert_eq!(first.agent_version.as_deref(), Some("0.0.0"));
+    assert_eq!(first.git.unwrap().version, "git version 2.47.3");
+
+    assert_eq!(code(client.list_worktrees(&h("r1", 1))), "agent_failed");
+    assert_eq!(client.snapshot().state, AgentState::Dead);
+    thread::sleep(Duration::from_millis(150));
+    client.ensure_started().unwrap();
+    let second = client.snapshot();
+    assert_eq!(second.state, AgentState::Ready);
+    assert_eq!(second.agent_version.as_deref(), Some("0.0.1"));
+    assert_eq!(second.git, None, "the older agent's hello has no git");
+}
+
+#[test]
 fn a_git_in_hello_that_is_not_a_git_dto_is_absent_and_does_not_fail_the_handshake() {
     let dir = TempDir::new();
     let launcher = fake(

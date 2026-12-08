@@ -122,6 +122,15 @@ pub enum AgentState {
     Dead,
 }
 
+/// What [`AgentClient::snapshot`] read under one lock.
+#[derive(Clone, Debug)]
+pub struct AgentSnapshot {
+    pub state: AgentState,
+    pub git: Option<GitDto>,
+    pub agent_version: Option<String>,
+    pub last_error: Option<IpcError>,
+}
+
 enum State {
     Stopped,
     Ready(Session),
@@ -208,12 +217,26 @@ impl AgentClient {
 
     /// Waits for a request in flight (at most its timeout).
     pub fn state(&self) -> AgentState {
+        self.snapshot().state
+    }
+
+    /// The state, the Git, the version and the last error read under one lock,
+    /// so that they all describe the same agent even if a request fails and
+    /// another one reconnects meanwhile. Waits for a request in flight (at most
+    /// its timeout).
+    pub fn snapshot(&self) -> AgentSnapshot {
         let mut inner = self.lock();
         let running = inner.running();
-        match inner.state {
+        let state = match inner.state {
             State::Stopped => AgentState::Stopped,
             State::Ready(_) if running => AgentState::Ready,
             State::Ready(_) | State::Dead { .. } => AgentState::Dead,
+        };
+        AgentSnapshot {
+            state,
+            git: inner.git.clone(),
+            agent_version: inner.agent_version.clone(),
+            last_error: inner.last_error.clone(),
         }
     }
 
