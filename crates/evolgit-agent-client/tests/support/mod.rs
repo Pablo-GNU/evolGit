@@ -69,6 +69,10 @@ if [ "$1" = find ] && [ -e "$state/race" ]; then
   # Something that is not ours appears just before the artifacts are deleted.
   case " $* " in *" -delete "*) touch "$2/late.txt";; esac
 fi
+if [ "$1" = find ] && [ -e "$state/find-fails" ]; then
+  echo "find: cannot read the directory" >&2
+  exit 1
+fi
 if [ -e "$state/hang" ]; then
   # "<program> <nth call of it> <seconds>": that call never returns.
   read -r hprog hnth hsecs < "$state/hang"

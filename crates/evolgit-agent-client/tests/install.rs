@@ -988,7 +988,7 @@ fn the_installed_version_is_the_newest_one_the_installer_owns_and_nothing_is_wri
     // Only reading programs ran.
     for call in fixture.calls() {
         assert!(
-            ["printenv", "find", "sha256sum", "cat"].contains(&call.as_str()),
+            ["printenv", "test", "find", "sha256sum", "cat"].contains(&call.as_str()),
             "{call}"
         );
     }
@@ -1045,4 +1045,28 @@ fn the_probe_reports_a_missing_distribution_and_stops_at_its_deadline() {
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(error.code, "agent_failed");
     assert!(error.message.contains("timed out"), "{}", error.message);
+}
+
+#[test]
+fn a_scan_that_fails_after_the_directory_exists_is_an_error_not_an_absence() {
+    let fixture = Fixture::new();
+    old_version(&fixture, "0.1.0");
+    fixture.switch("find-fails");
+
+    let error = fixture
+        .installer("Debian", "0.1.0")
+        .installed_version()
+        .unwrap_err();
+
+    assert_eq!(error.code, "agent_failed");
+    assert!(error.message.contains("cannot read"), "{}", error.message);
+    // Only a directory that is not there means "not installed".
+    fs::remove_dir_all(fixture.home().join(".local")).unwrap();
+    assert_eq!(
+        fixture
+            .installer("Debian", "0.1.0")
+            .installed_version()
+            .unwrap(),
+        None
+    );
 }

@@ -194,7 +194,8 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
     assert_eq!(debian.state, EnvironmentStateDto::Running);
     assert_eq!(debian.wsl_version, Some(2));
     assert!(debian.is_default && !debian.enabled);
-    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+    // Running, but listing never looks inside a distribution: not checked.
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
     let ubuntu = entry(&entries, "Ubuntu-24.04");
     assert_eq!(ubuntu.state, EnvironmentStateDto::Stopped);
     assert!(!ubuntu.is_default);
@@ -211,10 +212,8 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
             "kali-linux"
         ]
     );
-    // Listing only reads, and only inside the one running distribution (the
-    // stopped ones are not touched, the tool-owned one is not ours to look at).
-    assert!(!fake.calls().is_empty());
-    assert!(fake.calls().iter().all(|call| call.starts_with("Debian ")));
+    // Listing runs nothing inside any distribution.
+    assert!(fake.calls().is_empty());
 }
 
 #[test]
@@ -354,7 +353,7 @@ fn an_agent_that_has_to_be_installed_again_has_no_known_version() {
     // back. (The agent really is gone, which is what the probe then finds.)
     fs::remove_dir_all(fake.state().join("home/.local")).unwrap();
     disable_environment(&state, "Debian".into()).unwrap();
-    let entries = list_environments(&state, false).unwrap();
+    let entries = rescan_environments(&state, false).unwrap();
     let debian = entry(&entries, "Debian");
     assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
     assert_unknown_agent(debian);
@@ -666,7 +665,7 @@ fn a_failed_install_enables_nothing() {
     );
 
     assert!(!fake.installed_agent().exists());
-    let entries = list_environments(&state, false).unwrap();
+    let entries = rescan_environments(&state, false).unwrap();
     assert!(!entry(&entries, "Debian").enabled);
     assert_eq!(
         entry(&entries, "Debian").agent,
@@ -876,11 +875,7 @@ fn a_distribution_being_enabled_is_starting_and_cannot_be_enabled_twice_at_once(
         };
         let error = enable_environment(&state, "Debian".into(), Some(second)).unwrap_err();
         assert_eq!(error.code, "agent_failed");
-        assert!(
-            error.message.contains("already being enabled"),
-            "{}",
-            error.message
-        );
+        assert_eq!(error.message, "Debian is already being enabled");
 
         fs::write(fake.state().join("release"), "").unwrap();
         assert!(matches!(
@@ -1256,7 +1251,7 @@ fn install(state: &AppState, name: &str) -> EnvironmentEntryDto {
 }
 
 /// What the probe is allowed to run in a distribution: nothing that writes.
-const READ_ONLY: [&str; 4] = ["printenv", "find", "sha256sum", "cat"];
+const READ_ONLY: [&str; 5] = ["printenv", "test", "find", "sha256sum", "cat"];
 
 /// An agent of `version` as the installer leaves it: the file and its marker.
 fn leave_installed(fake: &Fake, version: &str) {
@@ -1575,7 +1570,7 @@ fn a_running_distribution_that_is_not_enabled_is_checked_read_only() {
     let home = fake.state().join("home");
     let state = fake.app();
 
-    let entries = list_environments(&state, true).unwrap();
+    let entries = rescan_environments(&state, true).unwrap();
 
     let debian = entry(&entries, "Debian");
     assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
@@ -1612,7 +1607,7 @@ fn nothing_installed_in_a_running_distribution_is_not_installed_not_unchecked() 
     let fake = Fake::new(LISTING);
     let state = fake.app();
 
-    let entries = list_environments(&state, false).unwrap();
+    let entries = rescan_environments(&state, false).unwrap();
 
     let debian = entry(&entries, "Debian");
     assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
@@ -1625,7 +1620,10 @@ fn nothing_installed_in_a_running_distribution_is_not_installed_not_unchecked() 
 fn the_check_happens_on_list_and_rescan_and_the_list_reuses_it_until_a_rescan() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
+    // The list never looks: only a rescan, which has just listed, does.
     list_environments(&state, false).unwrap();
+    assert!(fake.calls().is_empty());
+    rescan_environments(&state, false).unwrap();
     let after_first = fake.calls().len();
     assert!(after_first > 0);
 
@@ -1676,7 +1674,7 @@ fn a_check_that_fails_is_not_checked_and_does_not_fail_the_listing() {
     fs::write(fake.state().join("probe-fails"), "").unwrap();
     let state = fake.app();
 
-    let entries = list_environments(&state, false).unwrap();
+    let entries = rescan_environments(&state, false).unwrap();
 
     let debian = entry(&entries, "Debian");
     assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
@@ -1709,4 +1707,37 @@ fn a_linux_host_checks_nothing() {
     assert_eq!(list_environments(&state, true).unwrap().len(), 1);
     assert_eq!(rescan_environments(&state, true).unwrap().len(), 1);
     assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn a_cached_running_state_is_never_probed_after_the_distribution_stopped() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    // An unconfirmed plan caches Debian as Running without probing it.
+    plan(&state, None);
+    // Then the user stops it: the cache does not know.
+    fake.list(&LISTING.replacen("Running", "Stopped", 1));
+
+    let entries = list_environments(&state, false).unwrap();
+
+    assert!(fake.calls().is_empty(), "listing ran {:?}", fake.calls());
+    assert_eq!(
+        entry(&entries, "Debian").agent,
+        Some(AgentStatusDto::NotChecked)
+    );
+}
+
+#[test]
+fn a_list_with_no_cached_check_runs_nothing_in_any_distribution() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    list_environments(&state, false).unwrap();
+    let entries = list_environments(&state, true).unwrap();
+    assert!(fake.calls().is_empty(), "listing ran {:?}", fake.calls());
+    for name in ["Debian", "Ubuntu-24.04", "kali-linux"] {
+        assert_eq!(
+            entry(&entries, name).agent,
+            Some(AgentStatusDto::NotChecked)
+        );
+    }
 }

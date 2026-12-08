@@ -268,7 +268,11 @@ impl Installer {
     /// for a distribution to start, so call it only for a running one.
     pub fn installed_version(&self) -> Result<Option<String>, IpcError> {
         let agents = format!("{}/{INSTALL_DIR}", self.home(self.request_timeout)?);
-        // A missing directory is a failing `find`: nothing is installed.
+        // Only a directory that is not there means nothing is installed.
+        let exists = self.run_checked("look for the agent directory", &["test", "-d", &agents])?;
+        if !exists.success {
+            return Ok(None);
+        }
         let listing = self.run_checked(
             "list the installed versions",
             &[
@@ -283,9 +287,8 @@ impl Installer {
                 "-print0",
             ],
         )?;
-        if !listing.success {
-            return Ok(None);
-        }
+        // A scan that fails on a directory that exists says nothing about it.
+        let listing = require("list the installed versions", listing)?;
         let prefix = format!("{agents}/");
         let mut owned = Vec::new();
         for entry in listing.stdout.split(|byte| *byte == 0) {

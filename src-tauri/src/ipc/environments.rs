@@ -78,6 +78,7 @@ enum Probe {
 
 struct InProgress {
     distro: String,
+    operation: Operation,
     /// `disable_environment` was called meanwhile: the enabling must not finish.
     disabled: bool,
 }
@@ -191,18 +192,23 @@ impl Environments {
             return Ok(None);
         };
         let planned = &inner.plans[at].0;
-        if inner
+        if let Some(running) = inner
             .enabling
             .iter()
-            .any(|enabling| enabling.distro.eq_ignore_ascii_case(planned))
+            .find(|enabling| enabling.distro.eq_ignore_ascii_case(planned))
         {
-            return Err(IpcError::agent_failed(format!(
-                "{planned} is already being enabled or having its agent installed"
-            )));
+            // An enabling against an enabling keeps its own wording.
+            let enables = running.operation == Operation::Enable && operation == Operation::Enable;
+            return Err(IpcError::agent_failed(if enables {
+                format!("{planned} is already being enabled")
+            } else {
+                format!("{planned} is already being enabled or having its agent installed")
+            }));
         }
         let (name, token, will_start, _) = inner.plans.remove(at);
         inner.enabling.push(InProgress {
             distro: name.clone(),
+            operation,
             disabled: false,
         });
         let enabling = Enabling {
@@ -321,19 +327,13 @@ pub fn list_environments(
     let detected = match state.host {
         Host::Linux => Vec::new(),
         Host::Windows => {
-            let cached = {
-                let inner = state.environments.lock();
-                inner
-                    .detected
-                    .clone()
-                    .map(|known| (known, inner.generation))
-            };
-            let (detected, generation) = match cached {
-                Some(cached) => cached,
-                None => detect(state)?,
-            };
-            check_agents(state, &detected, generation);
-            detected
+            // The cached state may be old (the distribution may have stopped
+            // since), so nothing is run in a distribution because of it.
+            let cached = state.environments.lock().detected.clone();
+            match cached {
+                Some(detected) => detected,
+                None => detect(state)?.0,
+            }
         }
     };
     Ok(entries(state, &detected, include_tool_owned))
@@ -612,8 +612,9 @@ fn detect(state: &AppState) -> Result<(Vec<Distribution>, u64), IpcError> {
 /// Looks, read-only, for the installed agent in every distribution that is
 /// running, not enabled, not tool-owned and of which nothing is known: those
 /// are the ones whose agent state would otherwise be a guess. A stopped one is
-/// never touched (that would start it). The result lives with the detection, so
-/// `list_environments` reuses it and `rescan_environments` looks again.
+/// never touched (that would start it), so only `rescan_environments` calls
+/// this, right after its own listing: a cached state could be stale. The result
+/// lives with the detection, so `list_environments` reuses it.
 fn check_agents(state: &AppState, detected: &[Distribution], generation: u64) {
     for distro in detected {
         let name = &distro.name;
