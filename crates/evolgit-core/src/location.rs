@@ -81,6 +81,37 @@ pub fn classify_location(path: &str) -> LocationKind {
     LocationKind::Native
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Route {
+    Native { path: String },
+    Wsl { distro: String, linux_path: String },
+}
+
+/// Picks the executor for an already parsed path. A WSL UNC path goes to its
+/// distro only when that distro is enabled (compared case-insensitively); the
+/// result carries the enabled spelling. Everything else stays native.
+pub fn route_location(path: &str, enabled_distros: &[String]) -> Route {
+    if let LocationKind::WslUnc { distro } = classify_location(path) {
+        if let Some(enabled) = enabled_distros
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&distro))
+        {
+            // classify_location guarantees `\\host\distro` or `//host/distro` here.
+            let rest = path.get(2..).unwrap_or_default();
+            let segments: Vec<&str> = rest
+                .split(['\\', '/'])
+                .skip(2)
+                .filter(|segment| !segment.is_empty())
+                .collect();
+            return Route::Wsl {
+                distro: enabled.clone(),
+                linux_path: format!("/{}", segments.join("/")),
+            };
+        }
+    }
+    Route::Native { path: path.into() }
+}
+
 /// These warnings do not change which Git executable is used.
 pub fn warnings(kind: LocationKind) -> Vec<LocationWarning> {
     match kind {

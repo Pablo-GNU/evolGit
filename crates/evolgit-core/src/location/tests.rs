@@ -124,3 +124,95 @@ fn derives_location_warnings() {
         assert_eq!(warnings(kind), expected);
     }
 }
+
+fn enabled(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).into()).collect()
+}
+
+fn wsl(distro: &str, linux_path: &str) -> Route {
+    Route::Wsl {
+        distro: distro.into(),
+        linux_path: linux_path.into(),
+    }
+}
+
+fn native(path: &str) -> Route {
+    Route::Native { path: path.into() }
+}
+
+#[test]
+fn routes_enabled_wsl_unc_paths_to_the_distro() {
+    let enabled = enabled(&["Debian", "Ubuntu-24.04"]);
+    for (path, expected) in [
+        (r"\\wsl$\Debian\home\u\repo", wsl("Debian", "/home/u/repo")),
+        (
+            r"\\wsl.localhost\Debian\home\u\repo",
+            wsl("Debian", "/home/u/repo"),
+        ),
+        (r"\\WSL.LocalHost\Debian\a\b", wsl("Debian", "/a/b")),
+        (r"\\WSL$\Debian\a", wsl("Debian", "/a")),
+        (r"\\wsl$\Debian\home\u\", wsl("Debian", "/home/u")),
+        (r"\\wsl$\Debian\", wsl("Debian", "/")),
+        (r"\\wsl$\Debian", wsl("Debian", "/")),
+        (
+            r"\\wsl.localhost\Ubuntu-24.04\srv",
+            wsl("Ubuntu-24.04", "/srv"),
+        ),
+        // The enabled spelling wins over the spelling typed in the path.
+        (r"\\wsl$\DEBIAN\home", wsl("Debian", "/home")),
+        (r"\\wsl$\ubuntu-24.04\x", wsl("Ubuntu-24.04", "/x")),
+    ] {
+        assert_eq!(route_location(path, &enabled), expected, "{path:?}");
+    }
+}
+
+#[test]
+fn routes_forward_slash_unc_only_on_windows() {
+    let enabled = enabled(&["Debian"]);
+    for path in [
+        "//wsl$/Debian/home/u/repo",
+        "//WSL.localhost/Debian/home/u/repo",
+    ] {
+        let expected = if cfg!(windows) {
+            wsl("Debian", "/home/u/repo")
+        } else {
+            native(path)
+        };
+        assert_eq!(route_location(path, &enabled), expected, "{path:?}");
+    }
+}
+
+#[test]
+fn keeps_not_enabled_distros_native() {
+    for path in [r"\\wsl$\Debian\home", r"\\wsl.localhost\Ubuntu\home"] {
+        assert_eq!(route_location(path, &[]), native(path), "{path:?}");
+        assert_eq!(
+            route_location(path, &enabled(&["Fedora"])),
+            native(path),
+            "{path:?}"
+        );
+    }
+    // A prefix of an enabled name is not that distro.
+    assert_eq!(
+        route_location(r"\\wsl$\Deb\home", &enabled(&["Debian"])),
+        native(r"\\wsl$\Deb\home")
+    );
+}
+
+#[test]
+fn keeps_drive_posix_and_other_unc_paths_native() {
+    let enabled = enabled(&["Debian"]);
+    for path in [
+        r"C:\repo",
+        "D:/repo",
+        "/home/u/repo",
+        "/mnt/c/repo",
+        "/Debian/home",
+        r"\\server\share\repo",
+        r"\\server\Debian\repo",
+        r"\\wsl$",
+        "//server/share/repo",
+    ] {
+        assert_eq!(route_location(path, &enabled), native(path), "{path:?}");
+    }
+}

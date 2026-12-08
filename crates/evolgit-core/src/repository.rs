@@ -95,6 +95,11 @@ impl RepositoryService {
 
         let git = match self.environment {
             Environment::Native => self.runner.probe()?,
+            Environment::Wsl { .. } => {
+                return Err(CoreError::InvalidPath {
+                    reason: "WSL environments are not served by the native service".into(),
+                })
+            }
         };
         let bare = self.rev_parse_bool(dir, RevParseQuery::IsBareRepository)?;
         let inside_worktree = self.rev_parse_bool(dir, RevParseQuery::IsInsideWorkTree)?;
