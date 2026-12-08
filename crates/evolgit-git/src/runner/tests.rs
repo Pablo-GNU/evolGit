@@ -1,5 +1,5 @@
 use super::*;
-use std::ffi::OsString;
+use std::env;
 
 #[test]
 fn parses_release_and_vendor_versions() {
@@ -87,25 +87,16 @@ fn command_sanitises_environment_without_clearing_it() {
 }
 
 #[test]
-fn command_removes_inherited_config_variables() {
-    use std::collections::BTreeMap;
-
-    let inherited = [
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_KEY_0",
-        "GIT_CONFIG_VALUE_0",
-        "GIT_CONFIG_KEY_9",
-        "git_config_value_10",
-        "GIT_CONFIG_GLOBAL",
-    ]
-    .map(OsString::from);
-    let command = GitRunner::new().command_with_inherited(Path::new("."), &[], inherited.clone());
-    let env: BTreeMap<_, _> = command.get_envs().collect();
-    for name in &inherited[..5] {
-        assert_eq!(env.get(name.as_os_str()), Some(&None), "{name:?}");
+fn command_keeps_inherited_config_variables_like_plain_git() {
+    let names = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"];
+    for name in names {
+        env::set_var(name, "1");
     }
-    // Other variables, such as the user's config location, are kept.
-    assert!(!env.contains_key(inherited[5].as_os_str()));
+    let command = GitRunner::new().command(Path::new("."), &[]);
+    for name in names {
+        env::remove_var(name);
+        assert!(command.get_envs().all(|(key, _)| key != name), "{name}");
+    }
 }
 
 #[test]
@@ -119,4 +110,18 @@ fn sweep_reaps_every_exited_child_but_never_waits_for_a_stuck_one() {
     pending.extend((0..100).map(|n| n % 3 + 1));
     (0..3).for_each(|_| process::sweep(&mut pending, poll));
     assert_eq!(pending, [u32::MAX - 3]);
+}
+
+#[test]
+fn reaper_start_is_retried_after_a_failed_spawn_and_never_doubled() {
+    let running = std::sync::Mutex::new(false);
+    let mut spawns = 0;
+    process::ensure_reaper(&running, || Err(io::Error::other("no threads")));
+    for _ in 0..2 {
+        process::ensure_reaper(&running, || {
+            spawns += 1;
+            Ok(())
+        });
+    }
+    assert_eq!(spawns, 1);
 }

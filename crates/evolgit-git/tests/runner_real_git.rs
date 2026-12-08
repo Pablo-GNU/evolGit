@@ -459,18 +459,16 @@ mod unix {
 
     #[test]
     fn status_passes_the_submodule_and_untracked_options() {
-        // One Git call, with no config overrides in its environment.
         let (_temp, runner) = fake(
             r#"for arg do
     case "$arg" in
-        status) printf '%s|%s|' "$GIT_CONFIG_COUNT" "$*"; exit ;;
+        status) printf '%s|' "$*"; exit ;;
     esac
     shift
 done"#,
         );
         let output = run_fake(&runner, |r| r.status(".")).unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
-        assert!(text.starts_with('|'), "{text}");
         assert!(text.ends_with("status --porcelain=v2 -z --branch --untracked-files=all|"));
     }
 
@@ -691,6 +689,7 @@ done"#,
         fake(&format!(
             r#"for arg do
     case "$arg" in
+        --version) echo 'git version 2.44.0' ;;
         status|worktree) echo '{message}' >&2; exit 128 ;;
         rev-parse) {rev_parse} ;;
         cat-file) {cat_file} ;;
@@ -721,6 +720,7 @@ done"#
             ("tree present", "exit 0", "exit 0"),
             ("unborn HEAD", "exit 1", "exit 1"),
             ("probe error", "exit 128", "exit 128"),
+            ("probe killed by a signal", "exit 0", "kill -KILL $$"),
         ] {
             let (_temp, runner) = failing_with_probe(message, rev_parse, cat_file);
             for result in [
@@ -737,6 +737,28 @@ done"#
                 );
             }
         }
+    }
+
+    #[test]
+    fn does_not_probe_on_git_without_no_lazy_fetch() {
+        let (temp, runner) = fake(
+            r#"echo "$*" >> "$0.log"
+for arg do
+    case "$arg" in
+        --version) echo 'git version 2.43.0'; exit 0 ;;
+        status) echo 'error: x' >&2; exit 128 ;;
+    esac
+done"#,
+        );
+        assert!(matches!(
+            run_fake(&runner, |r| r.status(".")),
+            Err(GitError::CommandFailed {
+                code: Some(128),
+                ..
+            })
+        ));
+        let log = fs::read_to_string(temp.0.join("fake git.log")).unwrap();
+        assert_eq!(log.lines().count(), 2, "only status and --version: {log}");
     }
 
     #[test]

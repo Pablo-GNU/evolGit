@@ -12,9 +12,8 @@
 //! [`GitError::DubiousOwnership`]. Status runs no hooks, `core.fsmonitor` is
 //! disabled, optional locks are off so status won't rewrite the index, and lazy
 //! fetching is disabled with `GIT_NO_LAZY_FETCH` (Git 2.44 or newer; older Git
-//! ignores it). Inherited `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_<n>`/
-//! `GIT_CONFIG_VALUE_<n>` are removed so the app's environment injects no
-//! config; user config (including `safe.directory`) is retained.
+//! ignores it). Inherited `GIT_CONFIG_*` variables and user config (including
+//! `safe.directory`) pass through unchanged, exactly as for plain Git.
 //! Output remains byte-oriented.
 
 mod process;
@@ -22,9 +21,10 @@ mod process;
 mod tests;
 
 use std::{
-    env, fmt, io,
+    fmt, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -159,6 +159,8 @@ pub struct GitRunner {
     program: PathBuf,
     timeout: Duration,
     max_output: usize,
+    /// Parsed `git --version`, cached on first success and shared by clones.
+    version: Arc<OnceLock<GitVersion>>,
 }
 
 impl Default for GitRunner {
@@ -167,6 +169,7 @@ impl Default for GitRunner {
             program: PathBuf::from("git"),
             timeout: Duration::from_secs(30),
             max_output: 64 * 1024 * 1024,
+            version: Arc::default(),
         }
     }
 }
@@ -180,6 +183,7 @@ impl GitRunner {
     /// Overrides the trusted Git executable for embedding or testing. Not exposed through IPC.
     pub fn with_program(mut self, program: PathBuf) -> Self {
         self.program = program;
+        self.version = Arc::default();
         self
     }
 
@@ -284,12 +288,15 @@ impl GitRunner {
             Err(error @ GitError::CommandFailed { .. }) => error,
             result => return result,
         };
-        // Some(exited zero); None when skipped, timed out, or Git could not run.
+        if !self.supports_no_lazy_fetch(start) {
+            return Err(error);
+        }
+        // Some(exited zero); None when skipped, timed out, killed by a signal, or Git could not run.
         let probe = |args: &[&str]| {
             let remaining = self.timeout.checked_sub(start.elapsed())?;
             match self.execute_within(dir, args, remaining) {
                 Ok(_) => Some(true),
-                Err(GitError::CommandFailed { .. }) => Some(false),
+                Err(GitError::CommandFailed { code: Some(_), .. }) => Some(false),
                 Err(_) => None,
             }
         };
@@ -301,6 +308,20 @@ impl GitRunner {
             }
             error => Err(error),
         }
+    }
+
+    /// Whether Git is known to be 2.44+ (`GIT_NO_LAZY_FETCH`); unknown counts as no.
+    fn supports_no_lazy_fetch(&self, start: Instant) -> bool {
+        if self.version.get().is_none() {
+            let left = self.timeout.saturating_sub(start.elapsed());
+            let output = self.execute_within(Path::new("."), &["--version"], left);
+            if let Ok(version) = output.and_then(|output| parse_version(&output.stdout)) {
+                let _ = self.version.set(version);
+            }
+        }
+        self.version
+            .get()
+            .is_some_and(|v| v.numbers() >= (2, 44, 0))
     }
 
     fn execute(&self, dir: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
@@ -350,19 +371,6 @@ impl GitRunner {
     }
 
     pub(crate) fn command(&self, dir: &Path, args: &[&str]) -> Command {
-        let inherited = env::vars_os().map(|(name, _)| name);
-        self.command_with_inherited(dir, args, inherited)
-    }
-
-    /// `inherited` lists the environment variable names to scan for
-    /// `GIT_CONFIG_COUNT`/`KEY_*`/`VALUE_*` entries, which are removed
-    /// (case-insensitively, for Windows) so the app's environment injects no config.
-    pub(crate) fn command_with_inherited(
-        &self,
-        dir: &Path,
-        args: &[&str],
-        inherited: impl IntoIterator<Item = std::ffi::OsString>,
-    ) -> Command {
         let mut command = Command::new(&self.program);
         command
             .args([
@@ -396,15 +404,6 @@ impl GitRunner {
             "GIT_PAGER",
         ] {
             command.env_remove(key);
-        }
-        for name in inherited {
-            let upper = name.to_string_lossy().to_ascii_uppercase();
-            if upper == "GIT_CONFIG_COUNT"
-                || upper.starts_with("GIT_CONFIG_KEY_")
-                || upper.starts_with("GIT_CONFIG_VALUE_")
-            {
-                command.env_remove(name);
-            }
         }
         #[cfg(windows)]
         {

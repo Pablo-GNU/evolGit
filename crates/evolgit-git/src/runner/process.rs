@@ -4,7 +4,7 @@ use std::{
     process::{Child, Command, ExitStatus},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        mpsc, Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
     time::{Duration, Instant},
@@ -35,7 +35,7 @@ pub(super) fn run(
 }
 
 static PENDING: Mutex<Vec<Child>> = Mutex::new(Vec::new());
-static REAPER: OnceLock<bool> = OnceLock::new();
+static REAPER: Mutex<bool> = Mutex::new(false);
 
 fn exited(child: &mut Child) -> bool {
     !matches!(child.try_wait(), Ok(None))
@@ -54,13 +54,21 @@ fn pending() -> MutexGuard<'static, Vec<Child>> {
 /// every 50 ms; without the thread, the next `run` sweeps the queue.
 fn reap(child: Child) {
     pending().push(child);
-    REAPER.get_or_init(|| {
-        let spawn = thread::Builder::new().spawn(|| loop {
-            sweep(&mut pending(), exited);
-            thread::sleep(Duration::from_millis(50));
-        });
-        spawn.is_ok()
+    ensure_reaper(&REAPER, || {
+        thread::Builder::new()
+            .spawn(|| loop {
+                sweep(&mut pending(), exited);
+                thread::sleep(Duration::from_millis(50));
+            })
+            .map(drop)
     });
+}
+
+pub(super) fn ensure_reaper(running: &Mutex<bool>, spawn: impl FnOnce() -> io::Result<()>) {
+    let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+    if !*running {
+        *running = spawn().is_ok();
+    }
 }
 
 enum Stream {
