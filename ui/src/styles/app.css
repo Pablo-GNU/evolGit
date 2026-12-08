@@ -115,6 +115,7 @@ ul { padding: 0; list-style: none; }
 .inline-check { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; cursor: pointer; }
 .wsl-toolbar { justify-content: flex-end; margin-block: 8px; }
 .wsl-row .row-controls { gap: 5px 9px; }
+.wsl-error { display: block; margin-top: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .wsl-version { padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px; font-size: 12px; }
 .wsl-state { display: inline-flex; align-items: baseline; gap: 5px; }
 .wsl-state [aria-hidden] { font-size: 10px; }

@@ -1,5 +1,5 @@
 import type { IpcResult } from "../ipc/client";
-import type { EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto, IpcError } from "../ipc/types";
+import type { EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError } from "../ipc/types";
 
 export type EnablePlan = Extract<EnableEnvironmentDto, { outcome: "plan" }>;
 
@@ -11,7 +11,8 @@ export function gitText(entry: EnvironmentEntryDto): string | undefined {
 }
 
 // "Agent: …" of a distribution, as the board words it, from what the IPC reports. The host has no agent.
-// A disabled distribution with no version known is "Not installed"; a ready agent always has its version.
+// "Not installed" only where the IPC says the agent is absent: a distribution that is not enabled and was looked at
+// without finding a version, or one whose agent has to be installed again. `not_checked` is "Not checked".
 export function agentText(entry: EnvironmentEntryDto, pending: boolean): string | undefined {
   const agent = entry.agent;
   if (!agent) return undefined;
@@ -20,6 +21,7 @@ export function agentText(entry: EnvironmentEntryDto, pending: boolean): string 
     case "starting": return "Starting…";
     case "failed": return `Failed · ${agent.message}`;
     case "install_needed": return "Not installed";
+    case "not_checked": return "Not checked";
     case "ready":
     case "not_enabled": {
       if (entry.agentVersion === undefined) return agent.status === "ready" ? "Installed" : "Not installed";
@@ -38,6 +40,8 @@ export interface EnvironmentRow {
   // "Managed by <owner>" for a tool-owned distribution.
   owner?: string;
   agent: string;
+  // The board's hint after "Not checked": looking happens only when the distribution runs or is enabled.
+  agentHint?: string;
   git?: string;
   enabled: boolean;
   busy: boolean;
@@ -46,6 +50,8 @@ export interface EnvironmentRow {
   repair?: "Install agent" | "Reinstall agent";
   repairLabel?: string;
 }
+
+const notCheckedHint = " · Checked when the distribution is running or enabled.";
 
 const states = {
   running: { icon: "▶", text: "Running" },
@@ -65,7 +71,8 @@ export function environmentRows(entries: readonly EnvironmentEntryDto[], pending
   return entries.filter((entry) => entry.kind === "wsl").map((entry) => {
     const state = states[entry.state];
     const busy = pending.has(entry.name) || entry.agent?.status === "starting";
-    const agent = agentText(entry, pending.has(entry.name)) ?? "Not installed";
+    // A distribution row without an agent status is unknown, never "Not installed".
+    const agent = agentText(entry, pending.has(entry.name)) ?? "Not checked";
     const git = gitText(entry);
     const repair = repairFor(entry, agent);
     return {
@@ -77,6 +84,7 @@ export function environmentRows(entries: readonly EnvironmentEntryDto[], pending
       suggested: entry.isDefault && !entry.enabled,
       ...(entry.toolOwned && entry.owner !== undefined && { owner: `Managed by ${entry.owner}` }),
       agent,
+      ...(agent === "Not checked" && { agentHint: notCheckedHint }),
       ...(git !== undefined && { git }),
       enabled: entry.enabled,
       busy,
@@ -103,22 +111,21 @@ export function scanStatus(found: number, hidden: number, scanning: boolean): st
 
 export type ConfirmPurpose =
   | { kind: "enable" }
-  | { kind: "repair"; action: "Install agent" | "Reinstall agent"; enabled: boolean };
+  | { kind: "repair"; action: "Install agent" | "Reinstall agent" };
 
 export interface PlanView { title: string; description: string; actionLabel: "Confirm" }
 
-// Exactly what the plan says will happen, nothing the plan does not say. The IPC has no install-only call, so
-// Install/Reinstall agent on a distribution that is off also turns it on, and the text says so.
+// Exactly what the plan says will happen, nothing the plan does not say. Install/Reinstall agent installs without
+// enabling the distribution, so only the enabling mentions nothing more than the agent and the start.
 export function planView(plan: EnablePlan, purpose: ConfirmPurpose): PlanView {
   const { distro } = plan;
   const install = `install its agent, version ${plan.agentVersion}, at ${plan.agentPath} (~ is your home folder in ${distro}).`;
   const start = plan.willStart
     ? `EvolGit will start ${distro}, which is stopped, and ${install}`
     : `${distro} is running, so EvolGit will not start it. EvolGit will ${install}`;
-  const turnsOn = purpose.kind === "repair" && !purpose.enabled ? ` ${distro} will also be turned on for EvolGit.` : "";
   return {
     title: purpose.kind === "repair" ? `${purpose.action} in ${distro}?` : `Use ${distro} with EvolGit?`,
-    description: start + turnsOn,
+    description: start,
     actionLabel: "Confirm",
   };
 }
@@ -127,29 +134,73 @@ export interface EnableApi {
   enableEnvironment(name: string, confirmation?: string): Promise<IpcResult<EnableEnvironmentDto>>;
 }
 
+export interface InstallApi {
+  installAgent(name: string, confirmation?: string): Promise<IpcResult<InstallAgentDto>>;
+}
+
+type Conversation<Done> = { kind: "done"; value: Done } | { kind: "cancelled" } | { kind: "failed"; error: IpcError };
+
+// The two-step conversation both commands share (D5). The first call carries no token and only returns the plan;
+// `ask` shows it and answers whether the user pressed Confirm. Only then is the plan's token sent. A plan that comes
+// back from the confirmation is a new plan: it is shown again and never confirmed on the user's behalf.
+async function converse<Done extends { outcome: string }>(
+  call: (confirmation?: string) => Promise<IpcResult<EnablePlan | Done>>,
+  ask: (plan: EnablePlan) => Promise<boolean>,
+  onConfirmed: () => void,
+): Promise<Conversation<Done>> {
+  let answer = await call(undefined);
+  for (;;) {
+    if (!answer.ok) return { kind: "failed", error: answer.error };
+    const { value } = answer;
+    if (value.outcome !== "plan") return { kind: "done", value: value as Done };
+    const plan = value as EnablePlan;
+    if (!(await ask(plan))) return { kind: "cancelled" };
+    onConfirmed();
+    answer = await call(plan.confirmation);
+  }
+}
+
 export type EnableOutcome =
   | { kind: "enabled"; environment: EnvironmentEntryDto }
   | { kind: "cancelled" }
   | { kind: "failed"; error: IpcError };
 
-// Two-step enabling (D5). The first call carries no token and only returns the plan; `ask` shows it and
-// answers whether the user pressed Enable. Only then is the plan's token sent. A plan that comes back from
-// the confirmation is a new plan: it is shown again and never confirmed on the user's behalf.
 export async function runEnable(
   api: EnableApi,
   name: string,
   ask: (plan: EnablePlan) => Promise<boolean>,
   onConfirmed: () => void = () => {},
 ): Promise<EnableOutcome> {
-  let answer = await api.enableEnvironment(name, undefined);
-  for (;;) {
-    if (!answer.ok) return { kind: "failed", error: answer.error };
-    if (answer.value.outcome === "enabled") return { kind: "enabled", environment: answer.value.environment };
-    const plan = answer.value;
-    if (!(await ask(plan))) return { kind: "cancelled" };
-    onConfirmed();
-    answer = await api.enableEnvironment(name, plan.confirmation);
-  }
+  const done = await converse<Extract<EnableEnvironmentDto, { outcome: "enabled" }>>(
+    (confirmation) => api.enableEnvironment(name, confirmation), ask, onConfirmed);
+  return done.kind === "done" ? { kind: "enabled", environment: done.value.environment } : done;
+}
+
+export type InstallOutcome =
+  | { kind: "installed"; environment: EnvironmentEntryDto }
+  | { kind: "cancelled" }
+  | { kind: "failed"; error: IpcError };
+
+// Install/Reinstall agent: the same conversation over `install_agent`, which never enables the distribution.
+export async function runInstall(
+  api: InstallApi,
+  name: string,
+  ask: (plan: EnablePlan) => Promise<boolean>,
+  onConfirmed: () => void = () => {},
+): Promise<InstallOutcome> {
+  const done = await converse<Extract<InstallAgentDto, { outcome: "installed" }>>(
+    (confirmation) => api.installAgent(name, confirmation), ask, onConfirmed);
+  return done.kind === "done" ? { kind: "installed", environment: done.value.environment } : done;
+}
+
+// What a failed listing means for the Settings section: `wsl_unavailable` is the board's "WSL isn't installed on
+// this PC"; `wsl_list_failed` is "WSL couldn't be listed" with the real message. Anything else is a generic error.
+export type ListProblem = { kind: "missing" } | { kind: "failed"; detail: string };
+
+export function listProblem(error: IpcError): ListProblem | undefined {
+  if (error.code === "wsl_unavailable") return { kind: "missing" };
+  if (error.code === "wsl_list_failed") return { kind: "failed", detail: error.message };
+  return undefined;
 }
 
 // Where a repository is served: the host (Windows, or Linux for a Linux path) or a WSL distribution.

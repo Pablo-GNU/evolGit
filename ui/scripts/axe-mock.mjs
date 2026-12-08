@@ -31,7 +31,7 @@ const open = async (ev, path) => {
 // Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
 const environments = async (ev) => {
   await click(ev, "#settings-link");
-  await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li, #wsl-missing:not([hidden]), #wsl-none:not([hidden]), #wsl-linux-note:not([hidden])"));
+  await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li, #wsl-missing:not([hidden]), #wsl-list-failed:not([hidden]), #wsl-none:not([hidden]), #wsl-linux-note:not([hidden])"));
 };
 const toggle = (ev, name) => ev((n) => document.querySelector(`input[data-name="${n}"]`).click(), name);
 const repair = (ev, name) => click(ev, `[data-repair='${name}']`);
@@ -68,6 +68,16 @@ const scenarios = [
   ["confirmation, distribution running (no start)", "", async (ev) => {
     await environments(ev); await toggle(ev, "Fedora"); await dialog(ev);
   }],
+  ["Not checked with its hint (opening Settings only lists)", "", async (ev) => {
+    await environments(ev);
+    await rowHas(ev, "Gentoo", "Agent: Not checked · Checked when the distribution is running or enabled.");
+    await rowHas(ev, "Fedora", "Agent: Not checked");
+    assert.equal(await ev(() => !!document.querySelector("[data-repair='Gentoo'], [data-repair='Fedora']")), false, "no agent button while not checked");
+  }],
+  ["after Rescan the running distribution is looked at, the stopped one is not", "", async (ev) => {
+    await environments(ev); await click(ev, "#wsl-rescan"); await rowHas(ev, "Fedora", "Agent: Not installed");
+    await rowHas(ev, "Gentoo", "Agent: Not checked");
+  }],
   ["confirmation of Install agent", "", async (ev) => {
     await environments(ev); await repair(ev, "kali-linux"); await dialog(ev);
   }],
@@ -87,9 +97,15 @@ const scenarios = [
     await environments(ev); await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev);
     await rowHas(ev, "Ubuntu-24.04", "Git: Found");
   }],
-  ["Install agent needed, then installed", "", async (ev) => {
+  ["Install agent on a running distribution after Rescan, installed and still off", "", async (ev) => {
+    await environments(ev); await click(ev, "#wsl-rescan"); await rowHas(ev, "Fedora", "Not installed");
+    await repair(ev, "Fedora"); await dialog(ev); await accept(ev);
+    await rowHas(ev, "Fedora", "Installed · 0.1.0");
+    assert.equal(await ev(() => document.querySelector('input[data-name="Fedora"]').checked), false, "Install agent must not enable");
+  }],
+  ["Install agent on an enabled distribution whose agent is missing", "", async (ev) => {
     await environments(ev); await repair(ev, "kali-linux"); await dialog(ev); await accept(ev);
-    await rowHas(ev, "kali-linux", "Installed · 0.1.0");
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("Agent installed in kali-linux"));
   }],
   ["failed with reason", "", async (ev) => {
     await environments(ev);
@@ -112,7 +128,15 @@ const scenarios = [
     await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
   }],
   ["Linux host", "&host=linux", async (ev) => { await environments(ev); }],
-  ["Windows without WSL (Install WSL disabled)", "&host=nowsl", async (ev) => { await environments(ev); }],
+  ["Windows without WSL (Install WSL disabled)", "&host=nowsl", async (ev) => {
+    await environments(ev);
+    await until(ev, () => document.querySelector("#wsl-missing:not([hidden])")?.textContent.includes("WSL isn't installed on this PC"));
+  }],
+  ["WSL couldn't be listed (real message, Rescan available)", "&host=listfailed", async (ev) => {
+    await environments(ev);
+    await until(ev, () => document.querySelector("#wsl-list-failed:not([hidden]) .wsl-error")?.textContent.includes("E_UNEXPECTED"));
+    assert.equal(await ev(() => document.querySelector("#wsl-rescan").hasAttribute("aria-disabled")), false);
+  }],
   ["Windows with no distributions (Install a distribution disabled)", "&host=nodistros", async (ev) => { await environments(ev); }],
 ];
 

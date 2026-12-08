@@ -1,7 +1,10 @@
 // Headless mock of the environment commands (build:mock / dev:mock only). `?host=linux` selects the Linux host,
-// `?host=nowsl` a Windows without WSL (the listing answers wsl_unavailable), `?host=nodistros` a Windows with WSL
+// `?host=nowsl` a Windows without WSL (the listing answers wsl_unavailable), `?host=listfailed` a Windows whose
+// WSL exists but cannot be listed (wsl_list_failed with its real message), `?host=nodistros` a Windows with WSL
 // and no distribution.
 // The distributions cover every agent status and both plans; Fedora's confirmation answers a fresh plan once.
+// Like the backend, listing never checks an agent: a running distribution that is not enabled reads `not_checked`
+// until a rescan looks at it, and a stopped one is never looked at.
 import { parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError } from "./guards";
 import type { IpcClient, IpcResult } from "./client";
 import type { AgentStatusDto, EnvironmentEntryDto, GitDto, IpcError } from "./types";
@@ -30,8 +33,10 @@ const initial = (): Distro[] => [
   // Disabled, with the agent this app installed earlier (older than the bundled one); its Git is only known once ready.
   distro("Ubuntu-24.04", "stopped", 2, { status: "not_enabled" }, false,
     { agentVersion: "0.0.9", agentUpdateAvailable: true, knownGit: git("2.43.0") }),
-  distro("Fedora", "running", 2, { status: "not_enabled" }, false),
-  distro("kali-linux", "stopped", 1, { status: "install_needed" }, true),
+  // Running and never looked at: a rescan finds no agent (not installed).
+  distro("Fedora", "running", 2, { status: "not_checked" }, false),
+  // Enabled, so the backend reports it running; its agent has to be installed again.
+  distro("kali-linux", "running", 1, { status: "install_needed" }, true),
   // Stopped, nothing known about its agent: looking would start it.
   distro("Gentoo", "stopped", 2, { status: "not_checked" }, false),
   distro("Alpine", "running", 2, { status: "starting" }, false),
@@ -43,10 +48,15 @@ const ok = <T>(value: T): IpcResult<T> => ({ ok: true, value });
 const fail = <T>(error: IpcError): IpcResult<T> => ({ ok: false, error });
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export function createMockEnvironments(host: "windows" | "linux" | "nowsl" | "nodistros", timing = { delayMs: 50, enableMs: 1500 }): MockEnvironments {
+export type MockHost = "windows" | "linux" | "nowsl" | "listfailed" | "nodistros";
+
+const listFailed = "wsl.exe --list --verbose: failed: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED";
+
+export function createMockEnvironments(host: MockHost, timing = { delayMs: 50, enableMs: 1500 }): MockEnvironments {
   const distros = host === "nodistros" ? [] : initial();
-  // One pending token per distribution and per operation: an enabling's does not confirm an install.
-  const tokens = { enable: new Map<string, string>(), install: new Map<string, string>() };
+  // One pending token per distribution, bound to its operation, like the backend: a plan of the other operation
+  // replaces it, so an earlier token of either kind answers a plan again.
+  const tokens = new Map<string, { operation: "enable" | "install"; confirmation: string }>();
   const enabling = new Set<string>();
   let counter = 0;
   let fedoraStopped = false;
@@ -70,34 +80,51 @@ export function createMockEnvironments(host: "windows" | "linux" | "nowsl" | "no
   };
   const planFor = (item: Distro, operation: "enable" | "install"): { outcome: "plan" } & Record<string, unknown> => {
     const confirmation = `mock-token-${++counter}`;
-    tokens[operation].set(item.name, confirmation);
+    tokens.set(item.name, { operation, confirmation });
     return {
       outcome: "plan", distro: item.name, willStart: item.state === "stopped", agentVersion: "0.1.0",
       agentPath: "~/.local/share/evolgit/agent/0.1.0/evolgit-agent", confirmation,
     };
   };
   // What both commands check before anything else, in the backend's order; the item when they pass.
+  const confirms = (name: string, operation: "enable" | "install", confirmation: string | undefined) => {
+    const pending = tokens.get(name);
+    return confirmation !== undefined && pending?.operation === operation && pending.confirmation === confirmation;
+  };
   const resolve = (name: string): IpcResult<Distro> => {
     if (host === "linux") return fail(error("wsl_unavailable", "WSL is not used on Linux"));
     // Decided by the name alone, like the backend: before any listing or lookup, with or without a token.
     const owner = toolOwner(name);
     if (owner) return fail(error("tool_owned_distribution", `${name} is managed by ${owner} and cannot be used with EvolGit`));
     if (host === "nowsl") return fail(error("wsl_unavailable", "WSL launcher was not found: wsl.exe"));
+    if (host === "listfailed") return fail(error("wsl_list_failed", listFailed));
     const item = distros.find((candidate) => candidate.name === name);
     return item ? ok(item) : fail(error("distro_not_found", "There is no distribution with the supplied name."));
   };
   const error = (code: IpcError["code"], message: string) => parseIpcError({ code, message });
+  const listing = (): IpcResult<never> | undefined => {
+    if (host === "nowsl") return fail(error("wsl_unavailable", "WSL launcher was not found: wsl.exe"));
+    if (host === "listfailed") return fail(error("wsl_list_failed", listFailed));
+    return undefined;
+  };
 
   return {
     isEnabled: (name) => distros.some((item) => item.name === name && item.enabled),
     async listEnvironments(includeToolOwned) {
       await wait(timing.delayMs);
-      if (host === "nowsl") return fail(error("wsl_unavailable", "WSL launcher was not found: wsl.exe"));
-      return ok(entries(includeToolOwned));
+      return listing() ?? ok(entries(includeToolOwned));
     },
     async rescanEnvironments(includeToolOwned) {
       await wait(timing.delayMs * 4);
-      if (host === "nowsl") return fail(error("wsl_unavailable", "WSL launcher was not found: wsl.exe"));
+      const failed = listing();
+      if (failed) return failed;
+      // The only action that checks agents: a running distribution that is not enabled gets looked at (nothing found
+      // here means not installed); a stopped one is never touched, because looking would start it.
+      for (const item of distros) {
+        if (item.state === "running" && !item.enabled && !item.toolOwned && item.agent.status === "not_checked") {
+          item.agent = { status: "not_enabled" };
+        }
+      }
       return ok(entries(includeToolOwned));
     },
     async enableEnvironment(name, confirmation) {
@@ -105,8 +132,8 @@ export function createMockEnvironments(host: "windows" | "linux" | "nowsl" | "no
       const found = resolve(name);
       if (!found.ok) return found;
       const item = found.value;
-      if (confirmation === undefined || tokens.enable.get(name) !== confirmation) return ok(parseEnableEnvironmentDto(planFor(item, "enable")));
-      tokens.enable.delete(name);
+      if (!confirms(name, "enable", confirmation)) return ok(parseEnableEnvironmentDto(planFor(item, "enable")));
+      tokens.delete(name);
       if (name === "Fedora" && !fedoraStopped) {
         // It stopped between the plan and the confirmation, so the start was not disclosed: plan again.
         fedoraStopped = true;
@@ -125,8 +152,8 @@ export function createMockEnvironments(host: "windows" | "linux" | "nowsl" | "no
       const found = resolve(name);
       if (!found.ok) return found;
       const item = found.value;
-      if (confirmation === undefined || tokens.install.get(name) !== confirmation) return ok(parseInstallAgentDto(planFor(item, "install")));
-      tokens.install.delete(name);
+      if (!confirms(name, "install", confirmation)) return ok(parseInstallAgentDto(planFor(item, "install")));
+      tokens.delete(name);
       enabling.add(name);
       await wait(timing.enableMs);
       enabling.delete(name);

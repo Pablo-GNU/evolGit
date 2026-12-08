@@ -150,6 +150,66 @@ it("answers a confirmation for Fedora with a fresh plan because it stopped meanw
   expect(value(await mock.enableEnvironment("Fedora", fresh.confirmation)).outcome).toBe("enabled");
 });
 
+it("keeps one pending token per distribution: a plan of the other operation replaces it (R1-004/R3-004)", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  const install = installPlan(value(await mock.installAgent("Gentoo")));
+  const enable = plan(value(await mock.enableEnvironment("Gentoo")));
+  // The earlier install token is dead: it answers a plan again and installs nothing.
+  const again = await mock.installAgent("Gentoo", install.confirmation);
+  expect(installPlan(value(again)).confirmation).not.toBe(install.confirmation);
+  // That plan replaced the enabling's token in turn.
+  expect(plan(value(await mock.enableEnvironment("Gentoo", enable.confirmation))).confirmation).not.toBe(enable.confirmation);
+  expect(mock.isEnabled("Gentoo")).toBe(false);
+  // Another distribution's plan leaves it alone.
+  const other = installPlan(value(await mock.installAgent("Fedora")));
+  const mine = installPlan(value(await mock.installAgent("Gentoo")));
+  installPlan(value(await mock.installAgent("Fedora")));
+  expect(value(await mock.installAgent("Gentoo", mine.confirmation)).outcome).toBe("installed");
+  expect(other.confirmation).not.toBe(mine.confirmation);
+});
+
+it("never reports an enabled distribution as stopped, like the backend (the kali-linux row)", async () => {
+  const shown = value(await createMockEnvironments("windows", fast).listEnvironments(true));
+  for (const entry of shown) if (entry.kind === "wsl" && entry.enabled) expect(entry.state, entry.name).not.toBe("stopped");
+  expect(named(shown, "kali-linux")).toMatchObject({ enabled: true, state: "running", agent: { status: "install_needed" } });
+});
+
+it("lists without checking any agent and checks the running, not enabled ones only on rescan", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  const listed = value(await mock.listEnvironments(false));
+  expect(named(listed, "Fedora")).toMatchObject({ state: "running", agent: { status: "not_checked" } });
+  expect(named(listed, "Gentoo")).toMatchObject({ state: "stopped", agent: { status: "not_checked" } });
+  // Listing again still checks nothing.
+  expect(named(value(await mock.listEnvironments(false)), "Fedora")?.agent).toEqual({ status: "not_checked" });
+  const scanned = value(await mock.rescanEnvironments(false));
+  // Fedora runs, so it was looked at and has no agent; Gentoo is stopped, so it was never touched.
+  expect(named(scanned, "Fedora")).toMatchObject({ agent: { status: "not_enabled" } });
+  expect(named(scanned, "Fedora")).not.toHaveProperty("agentVersion");
+  expect(named(scanned, "Gentoo")?.agent).toEqual({ status: "not_checked" });
+  // The result stays for later listings.
+  expect(named(value(await mock.listEnvironments(false)), "Fedora")?.agent).toEqual({ status: "not_enabled" });
+});
+
+it("installing on an enabled distribution whose agent is missing leaves it install_needed, as the backend does", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  const { confirmation } = installPlan(value(await mock.installAgent("kali-linux")));
+  const done = value(await mock.installAgent("kali-linux", confirmation));
+  expect(done).toMatchObject({ outcome: "installed", environment: { enabled: true, agent: { status: "install_needed" } } });
+  expect(done.outcome === "installed" && done.environment).not.toHaveProperty("agentVersion");
+  expect(mock.isEnabled("kali-linux")).toBe(true);
+});
+
+it("answers wsl_list_failed with the real message for a Windows whose WSL cannot be listed", async () => {
+  const mock = createMockEnvironments("listfailed", fast);
+  const failed = { ok: false, error: { code: "wsl_list_failed", message: expect.stringContaining("wsl.exe --list --verbose: failed:") } };
+  expect(await mock.listEnvironments(false)).toMatchObject(failed);
+  expect(await mock.rescanEnvironments(true)).toMatchObject(failed);
+  expect(await mock.enableEnvironment("Debian")).toMatchObject(failed);
+  expect(await mock.installAgent("Debian")).toMatchObject(failed);
+  // The name alone still decides for tool-owned distributions, before any listing.
+  expect(await mock.installAgent("docker-desktop")).toMatchObject({ ok: false, error: { code: "tool_owned_distribution" } });
+});
+
 it("repairs an install-needed agent and fails the repair of a failed one with a stable error", async () => {
   const mock = createMockEnvironments("windows", fast);
   const kali = plan(value(await mock.enableEnvironment("kali-linux")));

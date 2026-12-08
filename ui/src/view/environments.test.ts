@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import enableFixtures from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
 import environmentFixtures from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import toolOwnedFixtures from "../../../src-tauri/tests/fixtures/ipc/environments-tool-owned.json";
-import { parseEnableEnvironmentDto, parseEnvironmentEntryDto } from "../ipc/guards";
-import type { EnableEnvironmentDto, EnvironmentEntryDto, IpcError } from "../ipc/types";
+import checkedFixtures from "../../../src-tauri/tests/fixtures/ipc/environments-checked.json";
+import installFixtures from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
+import { parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto } from "../ipc/guards";
+import type { EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError } from "../ipc/types";
 import {
-  agentText, environmentLabel, environmentRows, gitText, hostOf, planView, runEnable, scanStatus,
-  type EnableApi, type EnablePlan,
+  agentText, environmentLabel, environmentRows, gitText, hostOf, listProblem, planView, runEnable, runInstall, scanStatus,
+  type EnableApi, type EnablePlan, type InstallApi,
 } from "./environments";
 
 const entries = Array.from(environmentFixtures, parseEnvironmentEntryDto);
@@ -58,6 +60,17 @@ describe("agent text, as the board words it", () => {
 
   it("has no agent line for the host", () => {
     expect(agentText(entry("Windows"), false)).toBeUndefined();
+  });
+
+  it("says Not checked, never Not installed, for an agent nobody looked at (D-3)", () => {
+    const checked = Array.from(checkedFixtures, parseEnvironmentEntryDto);
+    const gentoo = checked.find((item) => item.name === "Gentoo");
+    const debian = checked.find((item) => item.name === "Debian");
+    expect(gentoo?.agent).toEqual({ status: "not_checked" });
+    expect(agentText(gentoo as EnvironmentEntryDto, false)).toBe("Not checked");
+    // A checked distribution with no agent is the only "not enabled" one that reads Not installed.
+    expect(debian?.agent).toEqual({ status: "not_enabled" });
+    expect(agentText(debian as EnvironmentEntryDto, false)).toBe("Not installed");
   });
 });
 
@@ -126,6 +139,23 @@ describe("environment rows", () => {
     expect(row("Alpine").repair).toBeUndefined();
   });
 
+  it("shows Not checked with the board's hint and no agent button for a distribution nobody checked", () => {
+    const checked = environmentRows(Array.from(checkedFixtures, parseEnvironmentEntryDto), new Set());
+    const gentoo = row("Gentoo", checked);
+    expect(gentoo).toMatchObject({ agent: "Not checked", agentHint: " · Checked when the distribution is running or enabled." });
+    expect(gentoo.repair).toBeUndefined();
+    expect(row("Debian", checked).agentHint).toBeUndefined();
+    expect(row("Debian", checked)).toMatchObject({ agent: "Not installed", repair: "Install agent" });
+    expect(row("Debian").agentHint).toBeUndefined();
+  });
+
+  it("never falls back to Not installed when a distribution row carries no agent status (D-3)", () => {
+    const { agent: _agent, ...bare } = entry("Ubuntu-24.04");
+    const only = environmentRows([bare], new Set())[0];
+    expect(only).toMatchObject({ agent: "Not checked" });
+    expect(only?.repair).toBeUndefined();
+  });
+
   it("locks the switch and the agent action while the distribution is starting or being enabled here", () => {
     expect(row("Alpine")).toMatchObject({ busy: true, switchDisabled: true });
     expect(row("Debian")).toMatchObject({ busy: false, switchDisabled: false });
@@ -168,8 +198,8 @@ describe("confirmation text", () => {
   });
 
   it("names the agent action and the distribution when it comes from Install or Reinstall agent", () => {
-    expect(planView(plan(), { kind: "repair", action: "Install agent", enabled: true }).title).toBe("Install agent in Ubuntu-24.04?");
-    expect(planView(plan(), { kind: "repair", action: "Reinstall agent", enabled: true }).title).toBe("Reinstall agent in Ubuntu-24.04?");
+    expect(planView(plan(), { kind: "repair", action: "Install agent" }).title).toBe("Install agent in Ubuntu-24.04?");
+    expect(planView(plan(), { kind: "repair", action: "Reinstall agent" }).title).toBe("Reinstall agent in Ubuntu-24.04?");
   });
 
   it("says the distribution will be started when the plan says so", () => {
@@ -188,11 +218,10 @@ describe("confirmation text", () => {
     expect(text).toContain("its agent, version 1.2.3, at ~/.local/share/evolgit/agent/1.2.3/evolgit-agent (~ is your home folder in Ubuntu-24.04).");
   });
 
-  it("says that Install agent on a distribution that is off also turns it on: the IPC has no install-only call", () => {
-    const off = planView(plan(), { kind: "repair", action: "Install agent", enabled: false }).description;
-    expect(off).toContain("Ubuntu-24.04 will also be turned on for EvolGit.");
-    const on = planView(plan(), { kind: "repair", action: "Reinstall agent", enabled: true }).description;
-    expect(on).not.toContain("turned on");
+  it("never says Install agent turns the distribution on: it installs without enabling", () => {
+    for (const action of ["Install agent", "Reinstall agent"] as const) {
+      expect(planView(plan(), { kind: "repair", action }).description).not.toMatch(/turned on|enabled|also/);
+    }
     expect(planView(plan(), { kind: "enable" }).description).not.toContain("turned on");
   });
 });
@@ -257,6 +286,88 @@ describe("enabling flow", () => {
     const error: IpcError = { code: "agent_failed", message: "The EvolGit agent did not answer within 30s" };
     const { api } = apiOf(planned("t1"), { ok: false, error });
     expect(await runEnable(api, "Ubuntu-24.04", async () => true)).toEqual({ kind: "failed", error });
+  });
+});
+
+describe("install agent flow", () => {
+  const [installPlanFixture, installedFixture] = Array.from(installFixtures, parseInstallAgentDto);
+  if (installPlanFixture?.outcome !== "plan" || installedFixture?.outcome !== "installed") throw new Error("fixture order changed");
+  const planned = (token: string, willStart = true): { ok: true; value: InstallAgentDto } =>
+    ({ ok: true, value: { ...installPlanFixture, willStart, confirmation: token } });
+  const installed: { ok: true; value: InstallAgentDto } = { ok: true, value: installedFixture };
+  const apiOf = (...answers: ({ ok: true; value: InstallAgentDto } | { ok: false; error: IpcError })[]) => {
+    const installAgent = vi.fn<InstallApi["installAgent"]>();
+    for (const answer of answers) installAgent.mockResolvedValueOnce(answer);
+    return { api: { installAgent } satisfies InstallApi, installAgent };
+  };
+
+  it("asks without a token first and sends nothing more when the user cancels", async () => {
+    const { api, installAgent } = apiOf(planned("t1"));
+    const ask = vi.fn(async (_plan: EnablePlan) => false);
+    expect(await runInstall(api, "Ubuntu-24.04", ask)).toEqual({ kind: "cancelled" });
+    expect(installAgent.mock.calls).toEqual([["Ubuntu-24.04", undefined]]);
+    expect(ask.mock.calls[0]?.[0].confirmation).toBe("t1");
+  });
+
+  it("sends the token of the approved plan only after Confirm and ends installed, never enabled", async () => {
+    const { api, installAgent } = apiOf(planned("t1"), installed);
+    const confirmed = vi.fn();
+    const outcome = await runInstall(api, "Ubuntu-24.04", async () => true, confirmed);
+    expect(outcome).toEqual({ kind: "installed", environment: installedFixture.environment });
+    expect(outcome.kind === "installed" && outcome.environment.enabled).toBe(false);
+    expect(installAgent.mock.calls).toEqual([["Ubuntu-24.04", undefined], ["Ubuntu-24.04", "t1"]]);
+    expect(confirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a fresh plan returned by the confirmation and never confirms it by itself", async () => {
+    const { api, installAgent } = apiOf(planned("t1", false), planned("t2", true), installed);
+    const seen: [string, boolean][] = [];
+    const answers = [true, false];
+    const outcome = await runInstall(api, "Ubuntu-24.04", async (shown) => {
+      seen.push([shown.confirmation, shown.willStart]);
+      return answers.shift() ?? false;
+    });
+    expect(outcome).toEqual({ kind: "cancelled" });
+    expect(seen).toEqual([["t1", false], ["t2", true]]);
+    expect(installAgent.mock.calls).toEqual([["Ubuntu-24.04", undefined], ["Ubuntu-24.04", "t1"]]);
+  });
+
+  it("installs after the user approves the fresh plan too", async () => {
+    const { api, installAgent } = apiOf(planned("t1", false), planned("t2", true), installed);
+    expect((await runInstall(api, "Ubuntu-24.04", async () => true)).kind).toBe("installed");
+    expect(installAgent.mock.calls.map(([, token]) => token)).toEqual([undefined, "t1", "t2"]);
+  });
+
+  it("reports a failure without asking, and a failure of the confirmation", async () => {
+    const gone: IpcError = { code: "distro_not_found", message: "There is no distribution with the supplied name." };
+    const first = apiOf({ ok: false, error: gone });
+    const ask = vi.fn(async () => true);
+    expect(await runInstall(first.api, "Gone", ask)).toEqual({ kind: "failed", error: gone });
+    expect(ask).not.toHaveBeenCalled();
+    const failed: IpcError = { code: "agent_failed", message: "timed out" };
+    const second = apiOf(planned("t1"), { ok: false, error: failed });
+    expect(await runInstall(second.api, "Ubuntu-24.04", async () => true)).toEqual({ kind: "failed", error: failed });
+  });
+
+  it("does not need the enabling command at all: its API has no enableEnvironment", () => {
+    const { api } = apiOf();
+    expect(Object.keys(api)).toEqual(["installAgent"]);
+  });
+});
+
+describe("list problems", () => {
+  it("reads wsl_unavailable as WSL not installed on this PC", () => {
+    expect(listProblem({ code: "wsl_unavailable", message: "WSL launcher was not found: wsl.exe" })).toEqual({ kind: "missing" });
+  });
+
+  it("reads wsl_list_failed as WSL not listable, carrying the real message unchanged", () => {
+    const message = "wsl.exe --list --verbose: failed: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED";
+    expect(listProblem({ code: "wsl_list_failed", message })).toEqual({ kind: "failed", detail: message });
+  });
+
+  it("leaves every other error to the generic banner", () => {
+    expect(listProblem({ code: "internal_error", message: "boom" })).toBeUndefined();
+    expect(listProblem({ code: "agent_failed", message: "x" })).toBeUndefined();
   });
 });
 
