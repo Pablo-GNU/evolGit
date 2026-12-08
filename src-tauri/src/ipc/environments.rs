@@ -329,20 +329,22 @@ pub fn list_environments(
     let detected = match state.host {
         Host::Linux => Vec::new(),
         Host::Windows => {
-            // A cached state may be old (the distribution may have stopped
-            // since), so nothing is run in a distribution because of it; a
-            // detection made now by this very call may be looked at.
+            // Listing never runs anything inside a distribution (`wsl.exe
+            // --exec` starts a stopped one): what an earlier rescan found is
+            // reused, and what it did not find is "not checked".
             let cached = state.environments.lock().detected.clone();
             match cached {
                 Some(detected) => detected,
-                None => scan(state, detect(state)?.0),
+                None => detect(state)?.0,
             }
         }
     };
     Ok(entries(state, &detected, include_tool_owned))
 }
 
-/// Runs the detection again, then answers like `list_environments`.
+/// Runs the detection again, looks for the agent in the running distributions
+/// (the only place that does, because the user asked for it), then answers
+/// like `list_environments`.
 pub fn rescan_environments(
     state: &AppState,
     include_tool_owned: bool,
@@ -626,8 +628,8 @@ fn scan(state: &AppState, detected: Vec<Distribution>) -> Vec<Distribution> {
 /// are the ones whose agent state would otherwise be a guess. A stopped one is
 /// never touched (that would start it), and `snapshot` may be old by the time a
 /// probe is due, so each probe is preceded by a listing of its own: only a
-/// distribution that listing reports as Running is looked at. Only a scan that
-/// has just listed calls this; a cached detection never leads to a probe.
+/// distribution that listing reports as Running is looked at. Only
+/// `rescan_environments` calls this; a cached detection never leads to a probe.
 fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64) {
     for distro in snapshot {
         let name = &distro.name;
@@ -639,11 +641,7 @@ fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64) {
         {
             continue;
         }
-        let running = detect(state).is_ok_and(|(fresh, _)| {
-            fresh
-                .iter()
-                .any(|known| known.name == *name && known.state == DistributionState::Running)
-        });
+        let running = detect(state).is_ok_and(|(fresh, _)| is_running(&fresh, name));
         if !running {
             continue;
         }
@@ -655,11 +653,22 @@ fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64) {
             Err(_) => Probe::Failed,
         };
         let mut inner = state.environments.lock();
-        // A scan that began meanwhile knows better.
-        if inner.scan == scan {
+        // A scan that began meanwhile knows better, and so does a detection
+        // (a plan's too) newer than this probe's listing that says it stopped.
+        let still_running = inner
+            .detected
+            .as_deref()
+            .is_some_and(|newest| is_running(newest, name));
+        if inner.scan == scan && still_running {
             inner.probes.push((name.clone(), probe));
         }
     }
+}
+
+fn is_running(detected: &[Distribution], name: &str) -> bool {
+    detected
+        .iter()
+        .any(|known| known.name == name && known.state == DistributionState::Running)
 }
 
 fn entries(
