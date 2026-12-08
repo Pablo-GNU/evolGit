@@ -45,8 +45,16 @@ it("quotes the safe.directory path for the shell it will be pasted into", () => 
   expect(safeDirectoryCommand("/tmp/it's")).toBe("git config --global --add safe.directory '/tmp/it'\\''s'");
   expect(safeDirectoryCommand("C:\\Users\\Me\\repo one"))
     .toBe('git config --global --add safe.directory "C:/Users/Me/repo one"');
-  expect(safeDirectoryCommand("//wsl.localhost/Debian/repo"))
-    .toBe('git config --global --add safe.directory "//wsl.localhost/Debian/repo"');
+});
+
+it("prefixes UNC paths with %(prefix)/ in single quotes, as Git itself instructs", () => {
+  const prefix = "git config --global --add safe.directory ";
+  expect(safeDirectoryCommand("\\\\wsl.localhost\\Debian\\home\\user\\dev\\sample-repo"))
+    .toBe(`${prefix}'%(prefix)///wsl.localhost/Debian/home/user/dev/sample-repo'`);
+  expect(safeDirectoryCommand("\\\\wsl$\\Debian\\home\\u\\repo")).toBe(`${prefix}'%(prefix)///wsl$/Debian/home/u/repo'`);
+  expect(safeDirectoryCommand("\\\\server\\share\\repo")).toBe(`${prefix}'%(prefix)///server/share/repo'`);
+  expect(safeDirectoryCommand("//wsl.localhost/Debian/x")).toBe(`${prefix}'%(prefix)///wsl.localhost/Debian/x'`);
+  expect(safeDirectoryCommand("\\\\wsl.localhost\\Debian\\it's")).toBe(`${prefix}'%(prefix)///wsl.localhost/Debian/it''s'`);
 });
 
 it("gives distinct titles and actionable hints for the remaining codes", () => {

@@ -6,7 +6,12 @@ export interface LocationBanner { id: WarningDto["code"]; message: string }
 type Entry = (error: IpcError, path: string | undefined) => Omit<ErrorMessage, "title" | "detail"> & { title: string; detail?: string };
 
 // Quote for the shell the user will paste into: double quotes and forward slashes for Windows-style paths.
+// Git only accepts a UNC path in safe.directory behind a `%(prefix)/` marker; single quotes keep it literal in PowerShell.
 export function safeDirectoryCommand(path: string): string {
+  if (/^\\\\|^\/\//.test(path)) {
+    const unc = path.replaceAll("\\", "/").replaceAll("'", "''");
+    return `git config --global --add safe.directory '%(prefix)/${unc}'`;
+  }
   const windows = /^[A-Za-z]:|^\\\\|^\/\//.test(path) || path.includes("\\");
   const quoted = windows ? `"${path.replaceAll("\\", "/")}"` : `'${path.replaceAll("'", "'\\''")}'`;
   return `git config --global --add safe.directory ${quoted}`;
