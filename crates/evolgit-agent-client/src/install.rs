@@ -19,13 +19,19 @@
 //!    (atomic: same directory; a link or directory there is never followed). A
 //!    failed or interrupted step removes the temporary file and leaves an
 //!    existing agent in place;
-//! 4. `.evolgit-installed` records the agent's SHA-256 (temp file, then rename);
-//! 5. older version directories are cleaned up last, and only those whose
-//!    marker matches their agent and that hold nothing but installer files
-//!    (`evolgit-agent`, `.evolgit-agent.*`, the marker): those files are
-//!    deleted and `rmdir` removes the directory, which fails if anything else
-//!    appeared. Never the new version, the one the caller says is running, or a
-//!    newer one.
+//! 4. `.evolgit-installed` records the agent's SHA-256 (temp file, then
+//!    rename). It is bookkeeping for [`Installer::prune`]: the agent is already
+//!    in place, so a failure here is reported in [`Installed::marker_written`],
+//!    not as a failed install.
+//!
+//! Installing never removes another version: another app instance may have
+//! just installed one and handed its launcher to a client. Old versions stay
+//! until [`Installer::prune`] is called, which nothing here does. It deletes
+//! only a directory that holds exactly `evolgit-agent` and the marker, both
+//! regular files, with the marker matching the agent (then `rmdir`, which
+//! fails if anything appeared); any other content leaves it untouched. Never
+//! the installer's own version, the one the caller says is running, or a newer
+//! one.
 //!
 //! Every command has a deadline. The commands are those of GNU coreutils and
 //! findutils; BusyBox is unverified (see the tracker's Risks).
@@ -73,9 +79,8 @@ const BINARY_NAME: &str = "evolgit-agent";
 /// Written after a promotion: the SHA-256 of the agent next to it. A version
 /// directory is the installer's only if this matches that agent.
 const MARKER: &str = ".evolgit-installed";
-/// The regular files this installer writes, as a `find` expression.
-const OURS: &str =
-    "( -type f ( -name evolgit-agent -o -name .evolgit-agent.* -o -name .evolgit-installed ) )";
+/// The only regular files a prunable directory holds, as a `find` expression.
+const OURS: &str = "( -type f ( -name evolgit-agent -o -name .evolgit-installed ) )";
 
 /// The agent file shipped with the Windows app, with its SHA-256.
 #[derive(Clone, Debug)]
@@ -125,9 +130,9 @@ pub struct Installed {
     pub path: String,
     /// False when the agent was already there with the right checksum.
     pub copied: bool,
-    /// Older version directories removed after the handshake. A directory that
-    /// could not be removed is not an error; the next run tries again.
-    pub removed: Vec<String>,
+    /// False when the ownership marker could not be written. The agent is
+    /// installed and usable; [`Installer::prune`] leaves such a directory alone.
+    pub marker_written: bool,
 }
 
 pub struct Installer {
@@ -197,15 +202,14 @@ impl Installer {
         Launcher::wsl_via(&self.program, &self.prefix, &self.distro, &installed.path)
     }
 
-    /// Installs `bundle` unless it is already installed, checks that the new
-    /// agent answers the handshake, then removes older versions other than
-    /// `running` (the version of an agent process that is still in use).
-    /// Every command has a deadline: a hung launcher is killed and the install
+    /// Installs `bundle` unless it is already installed, and checks that the new
+    /// agent answers the handshake. Other versions are never touched (see
+    /// [`Installer::prune`]); `running` is unused. Every command has a deadline: a hung launcher is killed and the install
     /// fails with `agent_failed` naming the step.
     pub fn install(
         &self,
         bundle: &AgentBundle,
-        running: Option<&str>,
+        _running: Option<&str>,
     ) -> Result<Installed, IpcError> {
         if !is_plain_version(&self.version) {
             return Err(IpcError::agent_failed(format!(
@@ -214,8 +218,7 @@ impl Installer {
             )));
         }
         let home = self.home()?;
-        let agents = format!("{home}/{INSTALL_DIR}");
-        let dir = format!("{agents}/{}", self.version);
+        let dir = format!("{home}/{INSTALL_DIR}/{}", self.version);
         let path = format!("{dir}/{BINARY_NAME}");
 
         // Before creating anything, and again after: a link above the version
@@ -230,21 +233,25 @@ impl Installer {
         } else {
             self.probe(&path)?;
         }
-        self.mark(&dir, bundle.sha256())?;
-        let installed = Installed {
+        // The agent is in place: the marker only serves `prune`.
+        let marker_written = self.mark(&dir, bundle.sha256()).is_ok();
+        Ok(Installed {
             distro: self.distro.clone(),
             version: self.version.clone(),
             path,
             copied,
-            removed: Vec::new(),
-        };
-
-        // The agent was probed before it became the agent: now the old ones can go.
-        let removed = self.remove_older(&agents, running);
-        Ok(Installed {
-            removed,
-            ..installed
+            marker_written,
         })
+    }
+
+    /// Removes older version directories that this installer owns, other than
+    /// `running` (the version of an agent process that is still in use), and
+    /// returns their names. A directory that cannot be removed is skipped, not
+    /// an error. Never called by [`Installer::install`]: the caller must know
+    /// that no other app instance still has an older version to hand off.
+    pub fn prune(&self, running: Option<&str>) -> Result<Vec<String>, IpcError> {
+        let agents = format!("{}/{INSTALL_DIR}", self.home()?);
+        Ok(self.remove_older(&agents, running))
     }
 
     /// `--exec` does not expand `~`, and the distribution's own home is the
@@ -480,7 +487,7 @@ impl Installer {
                 continue;
             }
             let target = format!("{agents}/{name}");
-            // Only a directory that holds nothing but installer files is ours;
+            // Only a directory that holds nothing but the agent and marker is ours;
             // anything else (a checkout with a file of that name) is left alone.
             if !self.is_ours(&target) {
                 continue;

@@ -51,7 +51,7 @@ fn installs_under_the_resolved_home_and_returns_the_absolute_path() {
     assert_eq!(installed.path, expected);
     assert_eq!(installed.version, "0.1.0");
     assert!(installed.copied);
-    assert!(installed.removed.is_empty());
+    assert!(installed.marker_written);
     let target = Path::new(&installed.path);
     assert_eq!(fs::read(target).unwrap(), fs::read(bundle.path()).unwrap());
     assert_eq!(fs::metadata(target).unwrap().mode() & 0o777, 0o755);
@@ -105,8 +105,7 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
             "cat", // the marker that says this directory is ours
             "mktemp",
             "dd",
-            "mv",
-            "find",
+            "mv", // and no `find`: install never looks at other versions
         ]
     );
 }
@@ -235,8 +234,8 @@ fn a_corrupted_installed_agent_is_replaced_by_the_next_run() {
 #[test]
 fn cleanup_keeps_the_new_and_the_running_version_and_removes_the_older_ones() {
     let fixture = Fixture::new();
-    let bundle = fixture.bundle("agent", 1, "a", 0);
     for name in [
+        "0.1.0",
         "0.0.1",
         "0.0.2",
         "0.0.10",
@@ -247,12 +246,12 @@ fn cleanup_keeps_the_new_and_the_running_version_and_removes_the_older_ones() {
         old_version(&fixture, name);
     }
 
-    let installed = fixture
+    let removed = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, Some("0.0.2"))
+        .prune(Some("0.0.2"))
         .unwrap();
 
-    assert_eq!(installed.removed, ["0.0.1", "0.0.10"]);
+    assert_eq!(removed, ["0.0.1", "0.0.10"]);
     // The running 0.0.2, the new 0.3.0, a newer 0.5.0 and the names that are not
     // plain versions stay.
     assert_eq!(
@@ -264,7 +263,6 @@ fn cleanup_keeps_the_new_and_the_running_version_and_removes_the_older_ones() {
 #[test]
 fn cleanup_ignores_names_with_newlines_and_things_that_are_not_directories() {
     let fixture = Fixture::new();
-    let bundle = fixture.bundle("agent", 1, "a", 0);
     let agents = fixture.agents();
     // Split on newlines, this name would look like the two versions 0.0.1 and
     // 0.0.2, neither of which exists.
@@ -279,15 +277,12 @@ fn cleanup_ignores_names_with_newlines_and_things_that_are_not_directories() {
     std::os::unix::fs::symlink(&outside, agents.join("0.0.9")).unwrap();
     fs::write(agents.join("0.0.8"), "a file").unwrap();
 
-    let installed = fixture
-        .installer("Debian", "0.1.0")
-        .install(&bundle, None)
-        .unwrap();
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
 
-    assert_eq!(installed.removed, ["0.0.5"]);
+    assert_eq!(removed, ["0.0.5"]);
     assert_eq!(
         Fixture::entries(&agents),
-        ["0.0.1\n0.0.2", "0.0.8", "0.0.9", "0.1.0"]
+        ["0.0.1\n0.0.2", "0.0.8", "0.0.9"]
     );
     assert_eq!(Fixture::entries(&outside), ["keep"]);
 }
@@ -503,16 +498,15 @@ fn a_version_directory_that_links_elsewhere_is_refused_before_anything_is_writte
 fn cleanup_leaves_directories_with_unexpected_contents_intact() {
     let fixture = Fixture::new();
     let ours = old_version(&fixture, "0.0.1");
-    fs::write(ours.join(".evolgit-agent.AbC123"), "partial").unwrap();
+    fs::write(ours.join(".evolgit-agent.backup"), "a user's backup").unwrap();
+    old_version(&fixture, "0.0.2");
     let theirs = old_version(&fixture, "0.0.3");
     fs::create_dir(theirs.join(".git")).unwrap();
 
-    let installed = fixture
-        .installer("Debian", "0.1.0")
-        .install(&fixture.bundle("agent", 1, "a", 0), None)
-        .unwrap();
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
 
-    assert_eq!(installed.removed, ["0.0.1"]);
+    assert_eq!(removed, ["0.0.2"]);
+    assert!(ours.join(".evolgit-agent.backup").exists());
     // A checkout is left alone, whatever it has called `evolgit-agent`.
     assert_eq!(
         Fixture::entries(&theirs),
@@ -613,12 +607,9 @@ fn something_added_just_before_the_delete_survives_and_the_directory_stays() {
     let old = old_version(&fixture, "0.0.1");
     fixture.switch("race");
 
-    let installed = fixture
-        .installer("Debian", "0.1.0")
-        .install(&fixture.bundle("agent", 1, "a", 0), None)
-        .unwrap();
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
 
-    assert!(installed.removed.is_empty());
+    assert!(removed.is_empty());
     assert_eq!(Fixture::entries(&old), ["late.txt"]);
 }
 
@@ -727,12 +718,9 @@ fn only_a_directory_whose_marker_matches_its_agent_is_cleaned_up() {
         .unwrap();
     assert_eq!(Fixture::entries(&fixture.agents().join("0.0.3")), MARKED);
 
-    let installed = fixture
-        .installer("Debian", "0.1.0")
-        .install(&fixture.bundle("agent", 1, "a", 0), None)
-        .unwrap();
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
 
-    assert_eq!(installed.removed, ["0.0.3"]);
+    assert_eq!(removed, ["0.0.3"]);
     assert_eq!(
         fs::read(foreign.join("evolgit-agent")).unwrap(),
         b"not ours"
@@ -742,6 +730,61 @@ fn only_a_directory_whose_marker_matches_its_agent_is_cleaned_up() {
         fs::read(changed.join("evolgit-agent")).unwrap(),
         b"changed since"
     );
+}
+
+fn bundle_of(fixture: &Fixture, version: &str) -> AgentBundle {
+    let script = fs::read_to_string(fixture.bundle("base", 1, "a", 0).path()).unwrap();
+    let path = fixture.dir.path(&format!("agent-{version}"));
+    fs::write(
+        &path,
+        script.replace("\"0.1.0\"", &format!("\"{version}\"")),
+    )
+    .unwrap();
+    AgentBundle::open(path).unwrap()
+}
+
+#[test]
+fn installs_of_different_versions_keep_each_other_whatever_the_order() {
+    for order in [["0.1.0", "0.2.0"], ["0.2.0", "0.1.0"]] {
+        let fixture = Fixture::new();
+        let launchers: Vec<_> = order
+            .iter()
+            .map(|version| {
+                let installer = fixture.installer("Debian", version);
+                let installed = installer
+                    .install(&bundle_of(&fixture, version), None)
+                    .unwrap();
+                installer.launcher(&installed)
+            })
+            .collect();
+
+        // Both agents start: the later install did not remove the earlier one.
+        for launcher in launchers {
+            AgentClient::new(launcher).ensure_started().unwrap();
+        }
+        assert_eq!(Fixture::entries(&fixture.agents()), ["0.1.0", "0.2.0"]);
+    }
+}
+
+#[test]
+fn a_marker_that_cannot_be_written_does_not_fail_the_install() {
+    let fixture = Fixture::new();
+    let bundle = fixture.bundle("agent", 1, "a", 0);
+    let dir = fixture.agents().join("0.1.0");
+    // A directory where the marker goes: the rename onto it fails.
+    fs::create_dir_all(dir.join(".evolgit-installed")).unwrap();
+    let installer = fixture.installer("Debian", "0.1.0");
+
+    let first = installer.install(&bundle, None).unwrap();
+    let again = installer.install(&bundle, None).unwrap();
+
+    assert!(first.copied && !first.marker_written);
+    assert!(!again.copied && !again.marker_written);
+    AgentClient::new(installer.launcher(&first))
+        .ensure_started()
+        .unwrap();
+    // No temporary file is left behind either.
+    assert_eq!(Fixture::entries(&dir), MARKED);
 }
 
 #[test]
@@ -756,7 +799,7 @@ fn only_posix_tools_and_options_are_needed_to_install_reuse_and_clean_up() {
     let second = installer.install(&bundle, None).unwrap();
 
     assert!(first.copied && !second.copied);
-    assert_eq!(first.removed, ["0.0.1"]);
+    assert_eq!(installer.prune(None).unwrap(), ["0.0.1"]);
     assert!(!old.exists());
 }
 
@@ -816,7 +859,7 @@ fn the_production_installer_launches_the_installed_path_through_wsl_exe() {
         version: "0.1.0".into(),
         path: "/home/u/.local/share/evolgit/agent/0.1.0/evolgit-agent".into(),
         copied: true,
-        removed: Vec::new(),
+        marker_written: true,
     };
     let launcher = Installer::new("Debian", "0.1.0").launcher(&installed);
     let direct = Launcher::wsl("Debian", &installed.path);
