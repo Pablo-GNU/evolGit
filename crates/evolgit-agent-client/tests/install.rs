@@ -27,6 +27,9 @@ use serde_json::Value;
 
 use support::{Fixture, TempDir};
 
+/// What a finished install leaves in the version directory.
+const MARKED: [&str; 2] = [".evolgit-installed", "evolgit-agent"];
+
 fn code<T: std::fmt::Debug>(result: Result<T, evolgit_wire::error::IpcError>) -> String {
     result.unwrap_err().code
 }
@@ -53,10 +56,7 @@ fn installs_under_the_resolved_home_and_returns_the_absolute_path() {
     assert_eq!(fs::read(target).unwrap(), fs::read(bundle.path()).unwrap());
     assert_eq!(fs::metadata(target).unwrap().mode() & 0o777, 0o755);
     // Only the final file: no temporary file is left next to it.
-    assert_eq!(
-        Fixture::entries(target.parent().unwrap()),
-        ["evolgit-agent"]
-    );
+    assert_eq!(Fixture::entries(target.parent().unwrap()), MARKED);
 }
 
 #[test]
@@ -85,9 +85,14 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
         [
             "printenv",
             "realpath", // the home...
-            "realpath", // ...and the version directory: where should it be, before creating it
+            "test",     // ...then the deepest part of the version directory that exists:
+            "test",     // none of the five does yet
+            "test",
+            "test",
+            "test",
             "mkdir",
             "realpath", // the same, as a guard against a race
+            "test",
             "realpath",
             "sha256sum", // is it installed already?
             "mktemp",
@@ -96,6 +101,10 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
             "chmod",
             "sync",    // the data is on disk before the rename can make it the agent
             "<agent>", // the handshake with the staged file, before it is promoted
+            "mv",
+            "cat", // the marker that says this directory is ours
+            "mktemp",
+            "dd",
             "mv",
             "find",
         ]
@@ -178,7 +187,7 @@ fn an_interrupted_copy_leaves_no_partial_binary_at_the_final_path() {
         fs::read(&installed.path).unwrap(),
         fs::read(first.path()).unwrap()
     );
-    assert_eq!(Fixture::entries(&version_dir), ["evolgit-agent"]);
+    assert_eq!(Fixture::entries(&version_dir), MARKED);
 }
 
 #[test]
@@ -235,9 +244,7 @@ fn cleanup_keeps_the_new_and_the_running_version_and_removes_the_older_ones() {
         "not a version",
         "1.0.0-rc1",
     ] {
-        let dir = fixture.agents().join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("evolgit-agent"), "old").unwrap();
+        old_version(&fixture, name);
     }
 
     let installed = fixture
@@ -264,7 +271,7 @@ fn cleanup_ignores_names_with_newlines_and_things_that_are_not_directories() {
     let tricky = "0.0.1\n0.0.2";
     fs::create_dir_all(agents.join(tricky)).unwrap();
     fs::write(agents.join(tricky).join("evolgit-agent"), "old").unwrap();
-    fs::create_dir_all(agents.join("0.0.5")).unwrap();
+    old_version(&fixture, "0.0.5");
     // A symlink and a file with version names are not version directories.
     let outside = fixture.dir.path("outside");
     fs::create_dir(&outside).unwrap();
@@ -419,7 +426,7 @@ fn a_symlink_to_a_directory_at_the_final_path_is_replaced_not_followed() {
         .unwrap();
 
     assert_eq!(Fixture::entries(&outside), [] as [&str; 0]);
-    assert_eq!(Fixture::entries(&version_dir), ["evolgit-agent"]);
+    assert_eq!(Fixture::entries(&version_dir), MARKED);
     let meta = fs::symlink_metadata(&installed.path).unwrap();
     assert!(
         meta.is_file(),
@@ -462,6 +469,12 @@ fn old_version(fixture: &Fixture, name: &str) -> PathBuf {
     let dir = fixture.agents().join(name);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("evolgit-agent"), "old").unwrap();
+    let sha = AgentBundle::open(dir.join("evolgit-agent")).unwrap();
+    fs::write(
+        dir.join(".evolgit-installed"),
+        format!("{}\n", sha.sha256()),
+    )
+    .unwrap();
     dir
 }
 
@@ -501,7 +514,10 @@ fn cleanup_leaves_directories_with_unexpected_contents_intact() {
 
     assert_eq!(installed.removed, ["0.0.1"]);
     // A checkout is left alone, whatever it has called `evolgit-agent`.
-    assert_eq!(Fixture::entries(&theirs), [".git", "evolgit-agent"]);
+    assert_eq!(
+        Fixture::entries(&theirs),
+        [".evolgit-installed", ".git", "evolgit-agent"]
+    );
     assert_eq!(fs::read(theirs.join("evolgit-agent")).unwrap(), b"old");
 }
 
@@ -558,7 +574,7 @@ fn a_replacement_that_fails_its_handshake_leaves_the_working_agent_in_place() {
     assert_eq!(fs::read(&working.path).unwrap(), fs::read(agent).unwrap());
     assert_eq!(
         Fixture::entries(Path::new(&working.path).parent().unwrap()),
-        ["evolgit-agent"]
+        MARKED
     );
     AgentClient::new(installer.launcher(&working))
         .ensure_started()
@@ -687,6 +703,61 @@ fn a_symlink_at_the_final_path_is_replaced_by_the_verified_file() {
     AgentClient::new(installer.launcher(&installed))
         .ensure_started()
         .unwrap();
+}
+
+#[test]
+fn only_a_directory_whose_marker_matches_its_agent_is_cleaned_up() {
+    let fixture = Fixture::new();
+    // Nothing but an unrelated file of that name: not ours, no marker.
+    let foreign = fixture.agents().join("0.0.1");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("evolgit-agent"), "not ours").unwrap();
+    // A marker that does not match the file next to it.
+    let changed = old_version(&fixture, "0.0.2");
+    fs::write(changed.join("evolgit-agent"), "changed since").unwrap();
+    // One made by a previous install (an agent of that version).
+    let first = fixture.bundle("first", 1, "a", 0);
+    let first = fs::read_to_string(first.path()).unwrap();
+    let first = first.replace("\"agentVersion\":\"0.1.0\"", "\"agentVersion\":\"0.0.3\"");
+    fs::write(fixture.dir.path("first"), first).unwrap();
+    let old = AgentBundle::open(fixture.dir.path("first")).unwrap();
+    fixture
+        .installer("Debian", "0.0.3")
+        .install(&old, None)
+        .unwrap();
+    assert_eq!(Fixture::entries(&fixture.agents().join("0.0.3")), MARKED);
+
+    let installed = fixture
+        .installer("Debian", "0.1.0")
+        .install(&fixture.bundle("agent", 1, "a", 0), None)
+        .unwrap();
+
+    assert_eq!(installed.removed, ["0.0.3"]);
+    assert_eq!(
+        fs::read(foreign.join("evolgit-agent")).unwrap(),
+        b"not ours"
+    );
+    assert_eq!(Fixture::entries(&changed), MARKED);
+    assert_eq!(
+        fs::read(changed.join("evolgit-agent")).unwrap(),
+        b"changed since"
+    );
+}
+
+#[test]
+fn only_posix_tools_and_options_are_needed_to_install_reuse_and_clean_up() {
+    let fixture = Fixture::new();
+    fixture.switch("path-only-tools");
+    let old = old_version(&fixture, "0.0.1");
+    let bundle = fixture.bundle("agent", 1, "a", 0);
+    let installer = fixture.installer("Debian", "0.1.0");
+
+    let first = installer.install(&bundle, None).unwrap();
+    let second = installer.install(&bundle, None).unwrap();
+
+    assert!(first.copied && !second.copied);
+    assert_eq!(first.removed, ["0.0.1"]);
+    assert!(!old.exists());
 }
 
 fn real_agent_binary() -> PathBuf {

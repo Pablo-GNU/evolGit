@@ -6,16 +6,29 @@
 //! asked for first (`printenv HOME`). The agent goes to
 //! `<home>/.local/share/evolgit/agent/<version>/evolgit-agent`:
 //!
-//! 1. an agent already there with the bundled checksum is left alone (no-op);
-//! 2. otherwise `mkdir -p`, `mktemp` in that same directory, the bundled file
-//!    is streamed through stdin into it (`dd`), `sha256sum` must equal the
-//!    checksum computed here on the Windows side, `chmod 0755`, then `mv`
-//!    renames it onto the final path (atomic: same directory). A failed or
-//!    interrupted copy removes its temporary file and never touches the final
-//!    path;
-//! 3. the new agent must complete the handshake (`hello` and protocol version);
-//!    only then are older version directories removed, never the new one, the
-//!    version the caller says is running, or a newer one.
+//! 1. the version directory must resolve, through `realpath`, to where it
+//!    belongs under the resolved home: checked on its deepest existing part
+//!    before `mkdir -p` creates anything, and on the whole path after it;
+//! 2. an agent already there as a regular, executable file (not a link) with
+//!    the bundled checksum is kept (no-op) after the same probe as in 3;
+//! 3. otherwise `mktemp` in that same directory, the bundled file is streamed
+//!    through stdin into it (`dd`), `sha256sum` must equal the checksum computed
+//!    here on the Windows side, `chmod 0755`, `sync`, the staged file must
+//!    complete the handshake (`hello`, protocol and agent version, within the
+//!    request deadline), and only then `mv -fT` renames it onto the final path
+//!    (atomic: same directory; a link or directory there is never followed). A
+//!    failed or interrupted step removes the temporary file and leaves an
+//!    existing agent in place;
+//! 4. `.evolgit-installed` records the agent's SHA-256 (temp file, then rename);
+//! 5. older version directories are cleaned up last, and only those whose
+//!    marker matches their agent and that hold nothing but installer files
+//!    (`evolgit-agent`, `.evolgit-agent.*`, the marker): those files are
+//!    deleted and `rmdir` removes the directory, which fails if anything else
+//!    appeared. Never the new version, the one the caller says is running, or a
+//!    newer one.
+//!
+//! Every command has a deadline. The commands are those of GNU coreutils and
+//! findutils; BusyBox is unverified (see the tracker's Risks).
 //!
 //! Failures use the transport codes of the client (`distro_not_found`,
 //! `wsl_unavailable`, `protocol_mismatch`, `agent_failed`), so the desktop side
@@ -24,7 +37,7 @@
 use std::{
     ffi::OsString,
     fs::File,
-    io::{self, Read},
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -57,8 +70,12 @@ const STREAM_GRACE: Duration = Duration::from_secs(1);
 const STDERR_IN_MESSAGE: usize = 512;
 const INSTALL_DIR: &str = ".local/share/evolgit/agent";
 const BINARY_NAME: &str = "evolgit-agent";
+/// Written after a promotion: the SHA-256 of the agent next to it. A version
+/// directory is the installer's only if this matches that agent.
+const MARKER: &str = ".evolgit-installed";
 /// The regular files this installer writes, as a `find` expression.
-const OURS: &str = "( -type f ( -name evolgit-agent -o -name .evolgit-agent.* ) )";
+const OURS: &str =
+    "( -type f ( -name evolgit-agent -o -name .evolgit-agent.* -o -name .evolgit-installed ) )";
 
 /// The agent file shipped with the Windows app, with its SHA-256.
 #[derive(Clone, Debug)]
@@ -213,6 +230,7 @@ impl Installer {
         } else {
             self.probe(&path)?;
         }
+        self.mark(&dir, bundle.sha256())?;
         let installed = Installed {
             distro: self.distro.clone(),
             version: self.version.clone(),
@@ -253,25 +271,33 @@ impl Installer {
         let Some(found) = self.checksum("check the installed agent", path)? else {
             return Ok(false);
         };
-        let regular = [
-            "find",
-            path,
-            "-maxdepth",
-            "0",
-            "-type",
-            "f",
-            "-executable",
-            "-print",
-        ];
-        let output = self.run_unchecked("test the installed agent", &regular)?;
-        Ok(found == sha256 && output.success && !output.stdout.is_empty())
+        let is = |flags: &[&str]| -> Result<bool, IpcError> {
+            let mut args = vec!["test"];
+            args.extend(flags);
+            args.push(path);
+            Ok(self
+                .run_unchecked("test the installed agent", &args)?
+                .success)
+        };
+        Ok(found == sha256 && is(&["-f"])? && !is(&["-L"])? && is(&["-x"])?)
     }
 
     /// A symlink above the version directory could aim the temporary file, the
     /// rename, the probe and the cleanup at someone else's files: do nothing then.
+    /// The deepest part of `dir` that exists must resolve to where it should be;
+    /// the rest does not exist yet, so nothing is created before this passes.
     fn check_contained(&self, home: &str, dir: &str) -> Result<(), IpcError> {
         let real_home = self.real(if home.is_empty() { "/" } else { home })?;
-        if is_agent_tree(&real_home, &self.real(dir)?, &self.version) {
+        let mut deepest = dir;
+        while deepest.len() > home.len() && !self.exists(deepest)? {
+            deepest = deepest.rsplit_once('/').map_or(home, |(parent, _)| parent);
+        }
+        let real_deepest = if deepest == home {
+            real_home.clone()
+        } else {
+            self.real(deepest)?
+        };
+        if is_agent_tree(&real_home, &real_deepest, &deepest[home.len()..]) {
             return Ok(());
         }
         Err(IpcError::agent_failed(format!(
@@ -279,10 +305,14 @@ impl Installer {
         )))
     }
 
-    /// One operand per call: not every `realpath` takes two. `-m` accepts what
-    /// does not exist yet and still resolves the links of what does.
+    fn exists(&self, path: &str) -> Result<bool, IpcError> {
+        let output = self.run_unchecked("look for the install directory", &["test", "-e", path])?;
+        Ok(output.success)
+    }
+
+    /// One operand and no options: not every `realpath` takes them.
     fn real(&self, path: &str) -> Result<String, IpcError> {
-        let output = self.run_checked("resolve a directory", &["realpath", "-m", path])?;
+        let output = self.run_checked("resolve a directory", &["realpath", path])?;
         match output.text() {
             real if output.success && !real.is_empty() => Ok(real),
             _ => Err(IpcError::agent_failed(format!(
@@ -291,7 +321,33 @@ impl Installer {
         }
     }
 
-    fn copy(&self, bundle: &AgentBundle, dir: &str, path: &str) -> Result<(), IpcError> {
+    /// Writes the marker (temp file, then rename) unless it already says `sha256`.
+    fn mark(&self, dir: &str, sha256: &str) -> Result<(), IpcError> {
+        let marker = format!("{dir}/{MARKER}");
+        let current = self.run_unchecked("read the install marker", &["cat", &marker])?;
+        if current.success && current.text() == sha256 {
+            return Ok(());
+        }
+        let temp = self.temp_file(dir)?;
+        let of = format!("of={temp}");
+        let content = Box::new(Cursor::new(format!("{sha256}\n").into_bytes()));
+        let result = self
+            .run("write the install marker", &["dd", &of], Some(content))
+            .and_then(|_| {
+                self.run(
+                    "move the marker into place",
+                    &["mv", "-fT", &temp, &marker],
+                    None,
+                )
+            });
+        if result.is_err() {
+            let _ = self.run_unchecked("remove the temporary file", &["rm", "-f", &temp]);
+        }
+        result.map(drop)
+    }
+
+    /// A new file in `dir`, which is where the rename that follows stays atomic.
+    fn temp_file(&self, dir: &str) -> Result<String, IpcError> {
         let template = format!("{dir}/.{BINARY_NAME}.XXXXXX");
         let temp = self
             .run("create a temporary file", &["mktemp", &template], None)?
@@ -301,6 +357,11 @@ impl Installer {
                 "mktemp returned an unexpected path: {temp:?}"
             )));
         }
+        Ok(temp)
+    }
+
+    fn copy(&self, bundle: &AgentBundle, dir: &str, path: &str) -> Result<(), IpcError> {
+        let temp = self.temp_file(dir)?;
         let result = self.fill(bundle, &temp, path);
         if result.is_err() {
             // Best effort: the temporary file is ours and never the final path.
@@ -317,7 +378,11 @@ impl Installer {
             ))
         })?;
         let of = format!("of={temp}");
-        self.run("copy the agent", &["dd", &of, "bs=64k"], Some(source))?;
+        self.run(
+            "copy the agent",
+            &["dd", &of, "bs=64k"],
+            Some(Box::new(source)),
+        )?;
         let Some(copied) = self.checksum("verify the copy", temp)? else {
             return Err(IpcError::agent_failed(
                 "Could not verify the copied agent: sha256sum unavailable or produced no checksum",
@@ -417,7 +482,10 @@ impl Installer {
             let target = format!("{agents}/{name}");
             // Only a directory that holds nothing but installer files is ours;
             // anything else (a checkout with a file of that name) is left alone.
-            let guard = format!("! {OURS} -print -quit");
+            if !self.is_ours(&target) {
+                continue;
+            }
+            let guard = format!("! {OURS} -print");
             let owned = self.find_in("check an older version", &target, &guard);
             if !owned.is_ok_and(|output| output.success && output.stdout.is_empty()) {
                 continue;
@@ -437,6 +505,19 @@ impl Installer {
         removed
     }
 
+    /// True when the marker of `dir` records the SHA-256 of the agent in it.
+    fn is_ours(&self, dir: &str) -> bool {
+        let agent = self.checksum("check an older version", &format!("{dir}/{BINARY_NAME}"));
+        let marker = self.run_unchecked(
+            "read the install marker",
+            &["cat", &format!("{dir}/{MARKER}")],
+        );
+        match (agent, marker) {
+            (Ok(Some(agent)), Ok(marker)) => marker.success && marker.text() == agent,
+            _ => false,
+        }
+    }
+
     /// `find <dir> -mindepth 1 -maxdepth 1 <expression>`, no shell.
     fn find_in(&self, step: &str, dir: &str, expression: &str) -> Result<Output, IpcError> {
         let mut args = vec!["find", dir, "-mindepth", "1", "-maxdepth", "1"];
@@ -445,7 +526,12 @@ impl Installer {
     }
 
     /// Runs a command and fails on a non-zero exit.
-    fn run(&self, step: &str, args: &[&str], input: Option<File>) -> Result<Output, IpcError> {
+    fn run(
+        &self,
+        step: &str,
+        args: &[&str],
+        input: Option<Box<dyn Read + Send>>,
+    ) -> Result<Output, IpcError> {
         let output = self.exec(step, args, input, self.request_timeout)?;
         require(step, output)
     }
@@ -478,7 +564,7 @@ impl Installer {
         &self,
         step: &str,
         args: &[&str],
-        input: Option<File>,
+        input: Option<Box<dyn Read + Send>>,
         timeout: Duration,
     ) -> Result<Output, IpcError> {
         let mut command = Command::new(&self.program);
@@ -617,11 +703,10 @@ fn failure(step: &str, output: &Output) -> IpcError {
     }
 }
 
-/// Whether the resolved version directory is the one under the resolved home.
-fn is_agent_tree(real_home: &str, real_dir: &str, version: &str) -> bool {
+/// Whether `real_path` is the resolved home plus `rest` (`/.local/share/…`).
+fn is_agent_tree(real_home: &str, real_path: &str, rest: &str) -> bool {
     // The resolved home `/` must not turn into `//`.
-    let home = real_home.trim_end_matches('/');
-    real_dir == format!("{home}/{INSTALL_DIR}/{version}")
+    real_path == format!("{}{rest}", real_home.trim_end_matches('/'))
 }
 
 /// A name that is safe to be one path component under the install directory.
@@ -646,11 +731,15 @@ mod tests {
 
     #[test]
     fn the_agent_tree_is_under_the_resolved_home_even_when_the_home_is_root() {
-        let tree = "/.local/share/evolgit/agent/0.1.0";
-        assert!(is_agent_tree("/", tree, "0.1.0"));
-        let tree = "/home/u/.local/share/evolgit/agent/0.1.0";
-        assert!(is_agent_tree("/home/u", tree, "0.1.0"));
-        assert!(!is_agent_tree("/home/u", "/src/evolGit/target", "0.1.0"));
-        assert!(!is_agent_tree("/home/u", tree, "0.2.0"));
+        let rest = "/.local/share/evolgit/agent/0.1.0";
+        assert!(is_agent_tree("/", rest, rest));
+        assert!(is_agent_tree("/home/u", &format!("/home/u{rest}"), rest));
+        assert!(is_agent_tree("/home/u", "/home/u", ""));
+        assert!(!is_agent_tree("/home/u", "/src/evolGit/target", rest));
+        assert!(!is_agent_tree(
+            "/home/u",
+            &format!("/home/u{rest}"),
+            "/.local"
+        ));
     }
 }

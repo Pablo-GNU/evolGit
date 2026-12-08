@@ -56,6 +56,11 @@ fi
 export HOME="$state/home dir"
 [ -e "$state/relative-home" ] && export HOME=relative/home
 [ -e "$state/home-name" ] && export HOME="$state/$(cat "$state/home-name")"
+if [ -e "$state/path-only-tools" ]; then
+  # Like BusyBox without the GNU extras: no options for realpath, no -executable or -quit.
+  case "$1:$2" in realpath:-*) echo "realpath: invalid option" >&2; exit 1;; esac
+  case "$1 $* " in "find "*" -executable "*|"find "*" -quit "*) echo "find: unknown option" >&2; exit 1;; esac
+fi
 if [ "$1" = realpath ] && [ -e "$state/realpath-missing" ]; then
   echo "<3>WSL (1 - Relay) ERROR: CreateProcessCommon:818: execvpe(realpath) failed: No such file or directory" >&2
   exit 1
@@ -74,6 +79,10 @@ fi
 if [ "$1" = sync ] && [ -e "$state/fail-sync" ]; then
   echo "sync: cannot sync" >&2
   exit 1
+fi
+if [ "$1" = sync ]; then
+  # A real flush depends on the disk, and the deadlines here are short.
+  exit 0
 fi
 if [ "$1" = sha256sum ] && [ -e "$state/sha256sum-missing" ]; then
   echo "<3>WSL (1 - Relay) ERROR: CreateProcessCommon:818: execvpe(sha256sum) failed: No such file or directory" >&2
