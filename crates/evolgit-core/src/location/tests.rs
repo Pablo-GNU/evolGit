@@ -75,6 +75,22 @@ fn classifies_native_unc_wsl_and_windows_mounts() {
             distro: "Debian".into()
         }
     );
+    for path in [
+        "//wsl$/Debian/home/u/repo",
+        "//WSL.localhost/Debian/home/u/repo",
+    ] {
+        assert_eq!(
+            classify_location(path),
+            LocationKind::WslUnc {
+                distro: "Debian".into()
+            },
+            "{path:?}"
+        );
+    }
+    assert_eq!(
+        classify_location("//server/share/repo"),
+        LocationKind::Native
+    );
     assert_eq!(classify_location(r"\\wsl$"), LocationKind::OtherUnc);
     for path in ["/mnt/c", "/mnt/c/repo", "/mnt/Z/repo"] {
         assert_eq!(

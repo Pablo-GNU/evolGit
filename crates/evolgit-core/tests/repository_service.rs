@@ -182,6 +182,36 @@ fn reports_prunable_and_missing_after_revalidation() {
 }
 
 #[test]
+fn rejects_an_unrelated_checkout_created_at_a_deleted_worktree_path() {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let topic = linked(&main, "topic");
+    let service = RepositoryService::new();
+    let repo = service.open_repository(text(&main)).unwrap();
+    let listed = service.list_worktrees(&repo).unwrap();
+    let previous = listed.iter().find(|entry| !entry.is_selected_root).unwrap();
+    fs::remove_dir_all(&topic).unwrap();
+    git(
+        temp.path(),
+        &["init", "--template=", "-b", "other", text(&topic)],
+    );
+    fs::write(topic.join("other.txt"), "base\n").unwrap();
+    git(&topic, &["add", "other.txt"]);
+    git(&topic, &["commit", "-m", "other"]);
+    fs::write(topic.join("other.txt"), "changed\n").unwrap();
+    let before = file_snapshot(&topic);
+    assert_eq!(
+        service
+            .worktree_status(&repo, &previous.worktree.path)
+            .unwrap_err(),
+        CoreError::WorktreeMissing {
+            path: previous.worktree.path.clone()
+        }
+    );
+    assert_eq!(file_snapshot(&topic), before);
+}
+
+#[test]
 fn rejects_a_former_worktree_after_it_moves() {
     let temp = TempDir::new();
     let main = temp.committed_repo();

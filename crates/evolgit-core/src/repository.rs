@@ -156,8 +156,11 @@ impl RepositoryService {
             .into_iter()
             .map(|mut worktree| {
                 worktree.path = normalize_git_path(worktree.path.as_bytes());
-                let exists_on_disk = native_git_path(&worktree.path)
-                    .is_ok_and(|path| fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()));
+                // A directory only counts if it still belongs to this repository.
+                let exists_on_disk = native_git_path(&worktree.path).is_ok_and(|path| {
+                    fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+                        && self.shares_common_dir(repo, &path)
+                });
                 WorktreeEntry {
                     is_selected_root: worktree.path == repo.root,
                     exists_on_disk,
@@ -165,6 +168,22 @@ impl RepositoryService {
                 }
             })
             .collect())
+    }
+
+    fn shares_common_dir(&self, repo: &Repository, dir: &Path) -> bool {
+        let Ok(output) = self.runner.rev_parse(dir, RevParseQuery::GitCommonDir) else {
+            return false;
+        };
+        let found = normalize_git_path(without_line_ending(&output.stdout));
+        let canonical = |path: &GitPath| {
+            path.to_path_buf()
+                .ok()
+                .and_then(|p| fs::canonicalize(p).ok())
+        };
+        match (canonical(&found), canonical(&repo.common_dir)) {
+            (Some(found), Some(expected)) => found == expected,
+            _ => found == repo.common_dir,
+        }
     }
 
     /// Reads status only for an available, non-bare worktree in the current listing.

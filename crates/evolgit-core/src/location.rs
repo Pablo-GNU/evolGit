@@ -56,14 +56,14 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
 
 /// Classifies paths without consulting the filesystem or the host OS.
 pub fn classify_location(path: &str) -> LocationKind {
-    if path.starts_with(r"\\") {
-        if let Some((host, distro)) = unc_share(path) {
-            if host.eq_ignore_ascii_case("wsl$") || host.eq_ignore_ascii_case("wsl.localhost") {
-                return LocationKind::WslUnc {
-                    distro: distro.into(),
-                };
-            }
+    if let Some((host, distro)) = unc_share(path) {
+        if host.eq_ignore_ascii_case("wsl$") || host.eq_ignore_ascii_case("wsl.localhost") {
+            return LocationKind::WslUnc {
+                distro: distro.into(),
+            };
         }
+    }
+    if path.starts_with(r"\\") {
         return LocationKind::OtherUnc;
     }
 
@@ -94,7 +94,10 @@ fn is_drive_absolute(path: &str) -> bool {
 }
 
 fn unc_share(path: &str) -> Option<(&str, &str)> {
-    let mut fields = path.strip_prefix(r"\\")?.split(['\\', '/']);
+    let prefix = path
+        .strip_prefix(r"\\")
+        .or_else(|| path.strip_prefix("//"))?;
+    let mut fields = prefix.split(['\\', '/']);
     let (host, share) = (fields.next()?, fields.next()?);
     (!host.is_empty() && !share.is_empty()).then_some((host, share))
 }
