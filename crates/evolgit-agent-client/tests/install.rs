@@ -1023,6 +1023,76 @@ fn nothing_installed_is_none_and_does_not_create_the_directories() {
 }
 
 #[test]
+fn a_check_that_fails_is_an_error_not_an_absence() {
+    // The agent is installed, so a command that cannot say so is not "nothing installed".
+    for program in ["sha256sum", "cat", "find"] {
+        let fixture = Fixture::new();
+        old_version(&fixture, "0.1.0");
+        fixture.switch(&format!("fail-{program}"));
+
+        let error = fixture
+            .installer("Debian", "0.1.0")
+            .installed_version()
+            .unwrap_err();
+
+        assert_eq!(error.code, "agent_failed", "{program}");
+        assert!(
+            error.message.contains("it failed"),
+            "{program}: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn a_test_that_cannot_answer_does_not_make_the_agent_absent() {
+    let fixture = Fixture::new();
+    fixture.switch("fail-test");
+
+    // Nothing is installed, but `test` failing is not how absence is told.
+    let error = fixture
+        .installer("Debian", "0.1.0")
+        .installed_version()
+        .unwrap_err();
+    assert_eq!(error.code, "agent_failed");
+}
+
+#[test]
+fn a_check_that_hangs_is_an_error_not_an_absence() {
+    for program in ["sha256sum", "cat"] {
+        let fixture = Fixture::new();
+        old_version(&fixture, "0.1.0");
+        fs::write(fixture.state().join("hang"), format!("{program} 1 30")).unwrap();
+        let installer = fixture
+            .installer("Debian", "0.1.0")
+            .with_timeouts(Duration::from_millis(300), Duration::from_secs(30));
+        let started = Instant::now();
+
+        let error = installer.installed_version().unwrap_err();
+
+        assert!(started.elapsed() < Duration::from_secs(10), "{program}");
+        assert!(
+            error.message.contains("timed out"),
+            "{program}: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn a_directory_without_agent_or_marker_is_not_ours_but_not_an_error() {
+    let fixture = Fixture::new();
+    let empty = fixture.agents().join("0.1.0");
+    fs::create_dir_all(&empty).unwrap();
+    let installer = fixture.installer("Debian", "0.1.0");
+    assert_eq!(installer.installed_version().unwrap(), None);
+
+    // The agent without its marker.
+    fs::write(empty.join("evolgit-agent"), "x").unwrap();
+    assert_eq!(installer.installed_version().unwrap(), None);
+}
+
+#[test]
 fn the_probe_reports_a_missing_distribution_and_stops_at_its_deadline() {
     let fixture = Fixture::new();
     assert_eq!(

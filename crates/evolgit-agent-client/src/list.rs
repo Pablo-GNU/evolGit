@@ -10,7 +10,7 @@ use std::{ffi::OsString, path::Path, process::Command, time::Duration};
 
 use evolgit_wire::error::IpcError;
 
-use crate::install::run_command;
+use crate::{install::run_command_with, spawn_error};
 
 /// What the listing printed, undecoded. `success` is the exit status: a Windows
 /// without distributions may say so with a failing status, so the caller
@@ -23,8 +23,8 @@ pub struct ListOutput {
 }
 
 /// Runs `<program> <prefix...> --list --verbose` for at most `timeout`. A
-/// launcher that is missing is `wsl_unavailable`; a hung one is killed and is
-/// `agent_failed`. `prefix` is for a fake `wsl` in tests.
+/// launcher that is missing or cannot be started is `wsl_unavailable`; a hung
+/// one is killed and is `wsl_list_failed`. `prefix` is for a fake `wsl` in tests.
 pub fn list_verbose(
     program: &Path,
     prefix: &[OsString],
@@ -32,13 +32,19 @@ pub fn list_verbose(
 ) -> Result<ListOutput, IpcError> {
     let mut command = Command::new(program);
     command.args(prefix).args(["--list", "--verbose"]);
-    let output = run_command(
+    let output = run_command_with(
         command,
         "Listing the WSL distributions",
         "list the distributions",
         None,
         timeout,
-    )?;
+        |program, error| IpcError::wsl_unavailable(spawn_error(program, error).message),
+    )
+    // The launcher ran, so what is left (the deadline, a stream) is the listing's.
+    .map_err(|error| match error.code.as_str() {
+        "agent_failed" => IpcError::wsl_list_failed(error.message),
+        _ => error,
+    })?;
     Ok(ListOutput {
         success: output.success,
         stdout: output.stdout,

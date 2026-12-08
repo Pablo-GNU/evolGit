@@ -98,6 +98,11 @@ if [ "$1" = sync ]; then
   # A real flush depends on the disk, and the deadlines here are short.
   exit 0
 fi
+if [ -e "$state/fail-$1" ]; then
+  # `fail-<program>`: every call of that program fails and says so.
+  echo "$1: it failed" >&2
+  exit 1
+fi
 if [ "$1" = sha256sum ] && [ -e "$state/sha256sum-missing" ]; then
   echo "<3>WSL (1 - Relay) ERROR: CreateProcessCommon:818: execvpe(sha256sum) failed: No such file or directory" >&2
   exit 1

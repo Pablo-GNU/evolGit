@@ -67,6 +67,22 @@ fn a_missing_launcher_is_wsl_unavailable() {
 }
 
 #[test]
+fn a_launcher_that_exists_but_cannot_be_started_is_wsl_unavailable() {
+    let dir = TempDir::new();
+    // Present, but not executable: spawning it fails with "Permission denied".
+    fs::write(dir.path("wsl"), "#!/bin/sh\n").unwrap();
+
+    let error = list_verbose(&dir.path("wsl"), &[], Duration::from_secs(10)).unwrap_err();
+
+    assert_eq!(error.code, "wsl_unavailable");
+    assert!(
+        error.message.contains("Could not start"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn a_hung_listing_is_killed_at_its_deadline() {
     let dir = TempDir::new();
     let prefix = fake(&dir, "exec sleep 30\n");
@@ -74,7 +90,7 @@ fn a_hung_listing_is_killed_at_its_deadline() {
 
     let error = list_verbose("/bin/sh".as_ref(), &prefix, Duration::from_millis(300)).unwrap_err();
 
-    assert_eq!(error.code, "agent_failed");
+    assert_eq!(error.code, "wsl_list_failed");
     assert!(error.message.contains("timed out"), "{}", error.message);
     assert!(
         error.message.contains("list the distributions"),

@@ -39,7 +39,9 @@ printf '%s %s\n' "$distro" "$1" >> "$state/calls.log"
 export HOME="$state/home"
 [ "$1" = sync ] && exit 0
 [ -e "$state/probe-fails" ] && [ "$1" = printenv ] && { echo "wsl: could not run printenv" >&2; exit 1; }
-if [ -e "$state/gate" ] && [ "$1" = printenv ]; then
+[ -e "$state/fail-$1" ] && { echo "$1: it failed" >&2; exit 1; }
+# The gate holds the printenv of the distribution it names, or of any if it is empty.
+if [ -e "$state/gate" ] && [ "$1" = printenv ] && { [ ! -s "$state/gate" ] || [ "$distro" = "$(cat "$state/gate")" ]; }; then
   touch "$state/reached"
   while [ ! -e "$state/release" ]; do sleep 0.01; done
 fi
@@ -1207,7 +1209,7 @@ fn a_rescan_during_the_install_is_not_overwritten_by_the_inferred_running_state(
     let fake = Fake::new(LISTING);
     let state = fake.app();
     list_environments(&state, false).unwrap();
-    fs::write(fake.state().join("gate"), "").unwrap();
+    fs::write(fake.state().join("gate"), "Ubuntu-24.04").unwrap();
     let EnableEnvironmentDto::Plan { confirmation, .. } =
         enable_environment(&state, "Ubuntu-24.04".into(), None).unwrap()
     else {
@@ -1680,6 +1682,26 @@ fn a_check_that_fails_is_not_checked_and_does_not_fail_the_listing() {
     assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
     assert_unknown_agent(debian);
     assert_eq!(entries.len(), 4);
+}
+
+#[test]
+fn a_command_of_the_check_that_fails_is_not_checked_not_not_installed() {
+    // `test` cannot say that nothing is there, nor can `sha256sum` or `cat` say
+    // that what is there is not ours.
+    for (program, installed) in [("test", false), ("sha256sum", true), ("cat", true)] {
+        let fake = Fake::new(LISTING);
+        if installed {
+            leave_installed(&fake, "0.0.9");
+        }
+        fs::write(fake.state().join(format!("fail-{program}")), "").unwrap();
+        let state = fake.app();
+
+        let entries = rescan_environments(&state, false).unwrap();
+
+        let debian = entry(&entries, "Debian");
+        assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked), "{program}");
+        assert_unknown_agent(debian);
+    }
 }
 
 #[test]

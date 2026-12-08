@@ -267,10 +267,10 @@ impl Installer {
     /// command has the request deadline, the home lookup too: it never waits
     /// for a distribution to start, so call it only for a running one.
     pub fn installed_version(&self) -> Result<Option<String>, IpcError> {
-        let agents = format!("{}/{INSTALL_DIR}", self.home(self.request_timeout)?);
-        // Only a directory that is not there means nothing is installed.
-        let exists = self.run_checked("look for the agent directory", &["test", "-d", &agents])?;
-        if !exists.success {
+        let home = self.home(self.request_timeout)?;
+        let agents = format!("{home}/{INSTALL_DIR}");
+        // Only a directory that is confirmed missing means nothing is installed.
+        if self.confirmed_absent("-d", &agents, &home)? {
             return Ok(None);
         }
         let listing = self.run_checked(
@@ -296,7 +296,7 @@ impl Installer {
             let Some(name) = entry.strip_prefix(&prefix) else {
                 continue;
             };
-            if is_plain_version(name) && self.is_ours(&format!("{agents}/{name}")) {
+            if is_plain_version(name) && self.is_ours(&format!("{agents}/{name}"))? {
                 owned.push(name.to_owned());
             }
         }
@@ -492,17 +492,11 @@ impl Installer {
     /// is not a digest.
     fn checksum(&self, step: &str, path: &str) -> Result<Option<String>, IpcError> {
         let output = self.run_checked(step, &["sha256sum", path])?;
-        if !output.success {
-            return Ok(None);
-        }
-        // `sha256sum` prefixes a backslash when the name needs escaping.
-        let text = output.text();
-        let digest = text
-            .trim_start_matches('\\')
-            .split_whitespace()
-            .next()
-            .filter(|digest| digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()));
-        Ok(digest.map(str::to_lowercase))
+        Ok(if output.success {
+            digest(&output)
+        } else {
+            None
+        })
     }
 
     fn remove_older(&self, agents: &str, running: Option<&str>) -> Vec<String> {
@@ -543,7 +537,7 @@ impl Installer {
             let target = format!("{agents}/{name}");
             // Only a directory that holds nothing but the agent and marker is ours;
             // anything else (a checkout with a file of that name) is left alone.
-            if !self.is_ours(&target) {
+            if !self.is_ours(&target).unwrap_or(false) {
                 continue;
             }
             let guard = format!("! {OURS} -print");
@@ -567,16 +561,38 @@ impl Installer {
     }
 
     /// True when the marker of `dir` records the SHA-256 of the agent in it.
-    fn is_ours(&self, dir: &str) -> bool {
-        let agent = self.checksum("check an older version", &format!("{dir}/{BINARY_NAME}"));
-        let marker = self.run_unchecked(
-            "read the install marker",
-            &["cat", &format!("{dir}/{MARKER}")],
-        );
-        match (agent, marker) {
-            (Ok(Some(agent)), Ok(marker)) => marker.success && marker.text() == agent,
-            _ => false,
+    /// A missing agent or marker means "not ours"; a command that fails for any
+    /// other reason, or hits its deadline, is an error: it says nothing.
+    fn is_ours(&self, dir: &str) -> Result<bool, IpcError> {
+        let step = "check an older version";
+        let agent = format!("{dir}/{BINARY_NAME}");
+        let sum = self.run_checked(step, &["sha256sum", &agent])?;
+        if !sum.success && self.confirmed_absent("-e", &agent, dir)? {
+            return Ok(false);
         }
+        let Some(agent) = digest(&require(step, sum)?) else {
+            return Ok(false);
+        };
+        let step = "read the install marker";
+        let marker = format!("{dir}/{MARKER}");
+        let text = self.run_unchecked(step, &["cat", &marker])?;
+        if !text.success && self.confirmed_absent("-e", &marker, dir)? {
+            return Ok(false);
+        }
+        Ok(require(step, text)?.text() == agent)
+    }
+
+    /// True only when `path` is confirmed not to be there: `test <flag> path`
+    /// fails while `test -d witness` (a directory that must exist) succeeds, so
+    /// the failure is `test`'s answer and not `test` being broken. The text of
+    /// an error is not used: it depends on the locale of the distribution.
+    fn confirmed_absent(&self, flag: &str, path: &str, witness: &str) -> Result<bool, IpcError> {
+        let there = self.run_checked("look for a path", &["test", flag, path])?;
+        if there.success {
+            return Ok(false);
+        }
+        let works = self.run_checked("look for a directory", &["test", "-d", witness])?;
+        Ok(works.success)
     }
 
     /// `find <dir> -mindepth 1 -maxdepth 1 <expression>`, no shell.
@@ -648,11 +664,23 @@ impl Installer {
 /// that a full pipe never blocks the wait; they end when the pipes close.
 /// `what` and `step` word the timeout error.
 pub(crate) fn run_command(
+    command: Command,
+    what: &str,
+    step: &str,
+    input: Option<Box<dyn Read + Send>>,
+    timeout: Duration,
+) -> Result<Output, IpcError> {
+    run_command_with(command, what, step, input, timeout, spawn_error)
+}
+
+/// [`run_command`] with its own words for a command that could not be started.
+pub(crate) fn run_command_with(
     mut command: Command,
     what: &str,
     step: &str,
     input: Option<Box<dyn Read + Send>>,
     timeout: Duration,
+    on_spawn_error: fn(&Path, &io::Error) -> IpcError,
 ) -> Result<Output, IpcError> {
     let program = PathBuf::from(command.get_program());
     command
@@ -666,7 +694,7 @@ pub(crate) fn run_command(
     no_console_window(&mut command);
     let mut child = command
         .spawn()
-        .map_err(|error| spawn_error(&program, &error))?;
+        .map_err(|error| on_spawn_error(&program, &error))?;
     let timed_out = || {
         IpcError::agent_failed(format!(
             "{what} timed out after {timeout:?} (could not {step}); the command was stopped"
@@ -756,6 +784,17 @@ fn stop(child: &mut Child, received: &mpsc::Receiver<Event>) {
     let _ = child.kill();
     let _ = child.wait();
     while received.recv_timeout(STREAM_GRACE).is_ok() {}
+}
+
+/// The lowercase hex digest `sha256sum` printed, if it printed one. It
+/// prefixes a backslash when the name needs escaping.
+fn digest(output: &Output) -> Option<String> {
+    let text = output.text();
+    text.trim_start_matches('\\')
+        .split_whitespace()
+        .next()
+        .filter(|digest| digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_lowercase)
 }
 
 fn require(step: &str, output: Output) -> Result<Output, IpcError> {
