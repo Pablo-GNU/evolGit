@@ -124,7 +124,7 @@ impl Fixture {
     /// enough to fill a pipe.
     pub fn bundle(&self, name: &str, protocol: u32, tag: &str, padding: usize) -> AgentBundle {
         let script = format!(
-            "#!/bin/sh\n# build {tag}\nread -r line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/')\nprintf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"agentVersion\":\"0.0.0\",\"protocolVersion\":{protocol}}}}}\\n' \"$id\"\nwhile read -r _; do :; done\nexit 0\n# {}\n",
+            "#!/bin/sh\n# build {tag}\nread -r line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/')\nprintf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"agentVersion\":\"0.1.0\",\"protocolVersion\":{protocol}}}}}\\n' \"$id\"\nwhile read -r _; do :; done\nexit 0\n# {}\n",
             "x".repeat(padding)
         );
         let path = self.dir.path(name);

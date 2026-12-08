@@ -131,6 +131,7 @@ struct Inner {
     /// Why the latest start or session failed; reported again while backing off.
     last_error: Option<IpcError>,
     backoff: Backoff,
+    agent_version: Option<String>,
 }
 
 impl Inner {
@@ -180,6 +181,7 @@ impl AgentClient {
                 session: 0,
                 last_error: None,
                 backoff: Backoff::new(DEFAULT_BACKOFF_INITIAL, DEFAULT_BACKOFF_CAP),
+                agent_version: None,
             }),
         }
     }
@@ -204,6 +206,11 @@ impl AgentClient {
             State::Ready(_) if running => AgentState::Ready,
             State::Ready(_) | State::Dead { .. } => AgentState::Dead,
         }
+    }
+
+    /// The `agentVersion` of the latest successful handshake.
+    pub fn agent_version(&self) -> Option<String> {
+        self.lock().agent_version.clone()
     }
 
     /// The most recent stderr output of the agent or its launcher, for
@@ -377,7 +384,10 @@ impl AgentClient {
         inner.last_id += 1;
         match request(&session, inner.last_id, "hello", None, self.start_timeout) {
             Ok(Reply::Result(hello)) => match hello.get("protocolVersion").and_then(Value::as_u64) {
-                Some(PROTOCOL_VERSION) => Ok(session),
+                Some(PROTOCOL_VERSION) => {
+                    inner.agent_version = hello["agentVersion"].as_str().map(str::to_owned);
+                    Ok(session)
+                }
                 Some(other) => Err(IpcError::protocol_mismatch(format!(
                     "The EvolGit agent speaks protocol version {other}; this app needs version {PROTOCOL_VERSION}"
                 ))),

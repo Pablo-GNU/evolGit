@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::OnceLock,
+    time::{Duration, Instant},
 };
 
 use evolgit_agent_client::{
@@ -62,25 +63,37 @@ fn installs_under_the_resolved_home_and_returns_the_absolute_path() {
 fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before_the_rename() {
     let fixture = Fixture::new();
     let bundle = fixture.bundle("agent", 1, "a", 0);
-    let installed = fixture
+    fixture
         .installer("Debian", "0.1.0")
         .install(&bundle, None)
         .unwrap();
 
     // `--exec` does not expand `~`, so the home is asked for first.
+    let calls: Vec<_> = fixture
+        .calls()
+        .into_iter()
+        .map(|call| {
+            if call.starts_with('/') {
+                "<agent>".into()
+            } else {
+                call
+            }
+        })
+        .collect();
     assert_eq!(
-        fixture.calls(),
+        calls,
         [
             "printenv",
             "sha256sum", // is it installed already?
             "mkdir",
+            "realpath", // the version directory is where it should be
             "mktemp",
             "dd",
             "sha256sum", // the copy, before it can reach the final path
             "chmod",
-            "sync", // the data is on disk before the rename can make it the agent
+            "sync",    // the data is on disk before the rename can make it the agent
+            "<agent>", // the handshake with the staged file, before it is promoted
             "mv",
-            installed.path.as_str(), // the handshake with the new agent
             "find",
         ]
     );
@@ -225,7 +238,7 @@ fn cleanup_keeps_the_new_and_the_running_version_and_removes_the_older_ones() {
     }
 
     let installed = fixture
-        .installer("Debian", "0.3.0")
+        .installer("Debian", "0.1.0")
         .install(&bundle, Some("0.0.2"))
         .unwrap();
 
@@ -234,7 +247,7 @@ fn cleanup_keeps_the_new_and_the_running_version_and_removes_the_older_ones() {
     // plain versions stay.
     assert_eq!(
         Fixture::entries(&fixture.agents()),
-        ["0.0.2", "0.3.0", "0.5.0", "1.0.0-rc1", "not a version"]
+        ["0.0.2", "0.1.0", "0.5.0", "1.0.0-rc1", "not a version"]
     );
 }
 
@@ -257,14 +270,14 @@ fn cleanup_ignores_names_with_newlines_and_things_that_are_not_directories() {
     fs::write(agents.join("0.0.8"), "a file").unwrap();
 
     let installed = fixture
-        .installer("Debian", "0.3.0")
+        .installer("Debian", "0.1.0")
         .install(&bundle, None)
         .unwrap();
 
     assert_eq!(installed.removed, ["0.0.5"]);
     assert_eq!(
         Fixture::entries(&agents),
-        ["0.0.1\n0.0.2", "0.0.8", "0.0.9", "0.3.0"]
+        ["0.0.1\n0.0.2", "0.0.8", "0.0.9", "0.1.0"]
     );
     assert_eq!(Fixture::entries(&outside), ["keep"]);
 }
@@ -285,7 +298,7 @@ fn older_versions_stay_when_the_new_agent_fails_the_handshake() {
 
     assert_eq!(error.code, "protocol_mismatch");
     assert_eq!(Fixture::entries(&fixture.agents()), ["0.0.1", "0.2.0"]);
-    assert!(!fixture.calls().contains(&"rm".to_owned()));
+    assert!(old.join("evolgit-agent").exists());
 }
 
 #[test]
@@ -440,6 +453,111 @@ fn a_missing_or_silent_sha256sum_is_reported_as_such_not_as_a_mismatch() {
             "{switch}"
         );
     }
+}
+
+fn old_version(fixture: &Fixture, name: &str) -> PathBuf {
+    let dir = fixture.agents().join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("evolgit-agent"), "old").unwrap();
+    dir
+}
+
+#[test]
+fn a_version_directory_that_links_elsewhere_is_refused_before_anything_is_written() {
+    let fixture = Fixture::new();
+    let checkout = fixture.dir.path("checkout");
+    fs::create_dir(&checkout).unwrap();
+    fs::write(checkout.join("evolgit-agent"), "dev build").unwrap();
+    fs::create_dir_all(fixture.agents()).unwrap();
+    std::os::unix::fs::symlink(&checkout, fixture.agents().join("0.1.0")).unwrap();
+
+    let result = fixture
+        .installer("Debian", "0.1.0")
+        .install(&fixture.bundle("agent", 1, "a", 0), None);
+
+    assert!(result.unwrap_err().message.contains("outside"));
+    assert_eq!(Fixture::entries(&checkout), ["evolgit-agent"]);
+    assert_eq!(
+        fs::read(checkout.join("evolgit-agent")).unwrap(),
+        b"dev build"
+    );
+}
+
+#[test]
+fn cleanup_leaves_directories_with_unexpected_contents_intact() {
+    let fixture = Fixture::new();
+    let ours = old_version(&fixture, "0.0.1");
+    fs::write(ours.join(".evolgit-agent.AbC123"), "partial").unwrap();
+    let theirs = old_version(&fixture, "0.0.3");
+    fs::create_dir(theirs.join(".git")).unwrap();
+
+    let installed = fixture
+        .installer("Debian", "0.1.0")
+        .install(&fixture.bundle("agent", 1, "a", 0), None)
+        .unwrap();
+
+    assert_eq!(installed.removed, ["0.0.1"]);
+    assert_eq!(Fixture::entries(&theirs), [".git", "evolgit-agent"]);
+}
+
+#[test]
+fn a_stale_or_slow_agent_fails_before_it_is_promoted_and_before_cleanup() {
+    // (what to replace in the fake agent, with what, what the error says)
+    let cases = [
+        (
+            "\"agentVersion\":\"0.1.0\"",
+            "\"agentVersion\":\"0.0.9\"",
+            "0.0.9",
+        ),
+        ("read -r line\n", "sleep 2\nread -r line\n", "timed out"),
+    ];
+    for (from, to, says) in cases {
+        let fixture = Fixture::new();
+        let old = old_version(&fixture, "0.0.1");
+        let script = fs::read_to_string(fixture.bundle("a", 1, "a", 0).path()).unwrap();
+        fs::write(fixture.dir.path("b"), script.replacen(from, to, 1)).unwrap();
+        let installer = fixture
+            .installer("Debian", "0.1.0")
+            .with_timeouts(Duration::from_millis(300), Duration::from_millis(300));
+
+        let started = Instant::now();
+        let error = installer
+            .install(&AgentBundle::open(fixture.dir.path("b")).unwrap(), None)
+            .unwrap_err();
+
+        assert_eq!(error.code, "agent_failed", "{to}");
+        assert!(error.message.contains(says), "{}", error.message);
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        assert!(old.join("evolgit-agent").exists());
+        assert_eq!(
+            Fixture::entries(&fixture.agents().join("0.1.0")),
+            [] as [&str; 0]
+        );
+    }
+}
+
+#[test]
+fn a_replacement_that_fails_its_handshake_leaves_the_working_agent_in_place() {
+    let fixture = Fixture::new();
+    let installer = fixture.installer("Debian", "0.1.0");
+    let working = installer
+        .install(&fixture.bundle("agent-a", 1, "a", 0), None)
+        .unwrap();
+
+    let error = installer
+        .install(&fixture.bundle("agent-b", 2, "b", 0), None)
+        .unwrap_err();
+
+    assert_eq!(error.code, "protocol_mismatch");
+    let agent = fixture.dir.path("agent-a");
+    assert_eq!(fs::read(&working.path).unwrap(), fs::read(agent).unwrap());
+    assert_eq!(
+        Fixture::entries(Path::new(&working.path).parent().unwrap()),
+        ["evolgit-agent"]
+    );
+    AgentClient::new(installer.launcher(&working))
+        .ensure_started()
+        .unwrap();
 }
 
 fn real_agent_binary() -> PathBuf {

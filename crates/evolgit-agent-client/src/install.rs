@@ -201,6 +201,8 @@ impl Installer {
         let copied = !self.is_installed(&path, bundle.sha256())?;
         if copied {
             self.copy(bundle, &dir, &path)?;
+        } else {
+            self.probe(&path)?;
         }
         let installed = Installed {
             distro: self.distro.clone(),
@@ -210,8 +212,7 @@ impl Installer {
             removed: Vec::new(),
         };
 
-        // The new agent has to work before anything of the old one goes away.
-        AgentClient::new(self.launcher(&installed)).ensure_started()?;
+        // The agent was probed before it became the agent: now the old ones can go.
         let removed = self.remove_older(&agents, running);
         Ok(Installed {
             removed,
@@ -250,6 +251,16 @@ impl Installer {
 
     fn copy(&self, bundle: &AgentBundle, dir: &str, path: &str) -> Result<(), IpcError> {
         self.run("create the install directory", &["mkdir", "-p", dir], None)?;
+        // A symlink above the version directory could aim the temporary file and
+        // the rename at someone else's files: write nothing then.
+        let suffix = format!("/{INSTALL_DIR}/{}", self.version);
+        let home = dir.strip_suffix(&suffix).unwrap_or(dir);
+        let real = self.run("resolve the directory", &["realpath", home, dir], None)?;
+        if (real.text().split_once('\n')).is_none_or(|(h, d)| d != format!("{h}{suffix}")) {
+            return Err(IpcError::agent_failed(format!(
+                "{dir} resolves outside the agent tree; nothing was written"
+            )));
+        }
         let template = format!("{dir}/.{BINARY_NAME}.XXXXXX");
         let temp = self
             .run("create a temporary file", &["mktemp", &template], None)?
@@ -290,6 +301,8 @@ impl Installer {
         self.run("set the permissions", &["chmod", "0755", temp], None)?;
         // The data must be on disk before the rename can make it the agent.
         self.run("flush the copy to disk", &["sync", temp], None)?;
+        // The staged file has to work before it replaces a working agent.
+        self.probe(temp)?;
         // `-T`: the final path is a file name, never a directory to move into
         // and never a symlink to follow; a directory there makes `mv` fail.
         self.run(
@@ -298,6 +311,30 @@ impl Installer {
             None,
         )?;
         Ok(())
+    }
+
+    /// Starts the agent at `path` and requires the protocol and the version this
+    /// installer is installing, within the configured deadlines.
+    fn probe(&self, path: &str) -> Result<(), IpcError> {
+        let launcher = Launcher::wsl_via(&self.program, &self.prefix, &self.distro, path);
+        let client =
+            AgentClient::new(launcher).with_timeouts(self.request_timeout, self.start_timeout);
+        client.ensure_started()?;
+        match client.agent_version() {
+            Some(version) if version == self.version => Ok(()),
+            other => Err(IpcError::agent_failed(format!(
+                "The agent reports version {other:?}, not {}",
+                self.version
+            ))),
+        }
+    }
+
+    /// True when `dir` holds nothing but what this installer writes.
+    fn holds_only_installer_files(&self, dir: &str) -> bool {
+        let mut args = vec!["find", dir];
+        args.extend("-mindepth 1 -maxdepth 1 ! ( -type f ( -name evolgit-agent -o -name .evolgit-agent.* ) ) -print -quit".split(' '));
+        self.run_unchecked("check an older version", &args)
+            .is_ok_and(|output| output.success && output.stdout.is_empty())
     }
 
     /// The SHA-256 of `path` as `sha256sum` prints it, or `None` when it could
@@ -354,6 +391,9 @@ impl Installer {
                 continue;
             }
             let target = format!("{agents}/{name}");
+            if !self.holds_only_installer_files(&target) {
+                continue;
+            }
             if self
                 .run_unchecked("remove an older version", &["rm", "-rf", &target])
                 .is_ok_and(|output| output.success)
