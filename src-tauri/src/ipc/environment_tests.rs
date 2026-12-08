@@ -36,6 +36,7 @@ distro=$2
 shift 3
 printf '%s %s\n' "$distro" "$1" >> "$state/calls.log"
 export HOME="$state/home"
+[ "$1" = sync ] && exit 0
 if [ -e "$state/gate" ] && [ "$1" = printenv ]; then
   touch "$state/reached"
   while [ ! -e "$state/release" ]; do sleep 0.01; done
@@ -871,4 +872,64 @@ fn disabling_at_any_point_of_a_confirmed_call_wins() {
     assert!(fake.calls().is_empty(), "something ran in the distribution");
     let entries = list_environments(&state, false).unwrap();
     assert!(!entry(&entries, "Debian").enabled);
+}
+
+#[test]
+fn a_recoverable_error_before_the_install_keeps_the_confirmation() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let bundle = temp.0.join("evolgit-agent");
+    fs::copy(agent_binary(), &bundle).unwrap();
+    let state = fake.app_with_bundle(&bundle);
+    let (confirmation, _) = plan(&state, None);
+
+    // The bundle cannot be opened, then the listing fails: neither is the user's doing.
+    fs::rename(&bundle, temp.0.join("moved")).unwrap();
+    let token = Some(confirmation.clone());
+    assert_code(
+        enable_environment(&state, "Debian".into(), token.clone()),
+        "agent_failed",
+    );
+    fs::rename(temp.0.join("moved"), &bundle).unwrap();
+    fs::write(fake.state().join("list-fails"), "").unwrap();
+    assert_code(
+        enable_environment(&state, "Debian".into(), token.clone()),
+        "wsl_unavailable",
+    );
+    fs::remove_file(fake.state().join("list-fails")).unwrap();
+
+    // The same confirmation still works, once.
+    let outcome = enable_environment(&state, "Debian".into(), token.clone()).unwrap();
+    assert!(matches!(outcome, EnableEnvironmentDto::Enabled { .. }));
+    assert!(matches!(
+        enable_environment(&state, "Debian".into(), token).unwrap(),
+        EnableEnvironmentDto::Plan { .. }
+    ));
+}
+
+#[test]
+fn a_rescan_during_the_install_is_not_overwritten_by_the_inferred_running_state() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    list_environments(&state, false).unwrap();
+    fs::write(fake.state().join("gate"), "").unwrap();
+    let EnableEnvironmentDto::Plan { confirmation, .. } =
+        enable_environment(&state, "Ubuntu-24.04".into(), None).unwrap()
+    else {
+        panic!("expected a plan");
+    };
+    let stopped = EnvironmentStateDto::Stopped;
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let enabling =
+            scope.spawn(|| enable_environment(&state, "Ubuntu-24.04".into(), Some(confirmation)));
+        wait_for(&fake.state().join("reached"));
+        // The distribution is still stopped as far as this listing can tell.
+        let entries = rescan_environments(&state, false).unwrap();
+        assert_eq!(entry(&entries, "Ubuntu-24.04").state, stopped);
+        fs::write(fake.state().join("release"), "").unwrap();
+        assert!(enabling.join().unwrap().is_ok());
+    });
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(entry(&entries, "Ubuntu-24.04").state, stopped);
 }

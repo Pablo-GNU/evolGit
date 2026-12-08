@@ -42,6 +42,8 @@ pub(super) struct Environments(Mutex<Inner>);
 struct Inner {
     /// The latest detection; `rescan_environments` refreshes it.
     detected: Option<Vec<Distribution>>,
+    /// Counts the detections stored in `detected`.
+    generation: u64,
     /// Confirmations handed out by a plan and not used yet: (distribution, token, will_start).
     /// One per distribution, so the list cannot grow past the distributions.
     plans: Vec<(String, String, bool)>,
@@ -102,16 +104,42 @@ impl Environments {
         }
     }
 
-    /// Once per token, and only for the distribution it was issued for. Returns
-    /// that distribution's name and the plan's `will_start`.
-    fn take_plan(&self, distro: &str, token: &str) -> Option<(String, bool)> {
+    /// Consumes the confirmation `token` of `distro` and marks the call as
+    /// being enabled in one step, under the lock `disable_environment` takes: a
+    /// disabling either kills the token before, or flags the call after. `None`
+    /// when the token is not a pending one for that distribution. The guard
+    /// gives the token back if the call ends before it started installing.
+    /// Also returns the plan's `will_start`.
+    fn claim(&self, distro: &str, token: &str) -> Result<Option<(Enabling<'_>, bool)>, IpcError> {
         let mut inner = self.lock();
-        let at = inner
+        let Some(at) = inner
             .plans
             .iter()
-            .position(|(name, issued, _)| name.eq_ignore_ascii_case(distro) && issued == token)?;
-        let (name, _, will_start) = inner.plans.remove(at);
-        Some((name, will_start))
+            .position(|(name, issued, _)| name.eq_ignore_ascii_case(distro) && issued == token)
+        else {
+            return Ok(None);
+        };
+        let planned = &inner.plans[at].0;
+        if inner
+            .enabling
+            .iter()
+            .any(|enabling| enabling.distro.eq_ignore_ascii_case(planned))
+        {
+            return Err(IpcError::agent_failed(format!(
+                "{planned} is already being enabled"
+            )));
+        }
+        let (name, token, will_start) = inner.plans.remove(at);
+        inner.enabling.push(InProgress {
+            distro: name.clone(),
+            disabled: false,
+        });
+        let enabling = Enabling {
+            environments: self,
+            distro: name.clone(),
+            claimed: Some((token, will_start)),
+        };
+        Ok(Some((enabling, will_start)))
     }
 }
 
@@ -119,28 +147,14 @@ impl Environments {
 struct Enabling<'a> {
     environments: &'a Environments,
     distro: String,
+    /// The confirmation the call consumed, until `commit`.
+    claimed: Option<(String, bool)>,
 }
 
-impl<'a> Enabling<'a> {
-    fn begin(environments: &'a Environments, distro: &str) -> Result<Self, IpcError> {
-        let mut inner = environments.lock();
-        if inner
-            .enabling
-            .iter()
-            .any(|enabling| enabling.distro.eq_ignore_ascii_case(distro))
-        {
-            return Err(IpcError::agent_failed(format!(
-                "{distro} is already being enabled"
-            )));
-        }
-        inner.enabling.push(InProgress {
-            distro: distro.into(),
-            disabled: false,
-        });
-        Ok(Self {
-            environments,
-            distro: distro.into(),
-        })
+impl Enabling<'_> {
+    /// The install starts: the confirmation is spent from here on.
+    fn commit(&mut self) {
+        self.claimed = None;
     }
 
     /// Makes `client` the distribution's, unless it was disabled while this
@@ -148,10 +162,25 @@ impl<'a> Enabling<'a> {
     /// nothing is enabled. The check and the registration share the lock that
     /// `disable_environment` takes to say so, so one of the two always wins
     /// cleanly: a disabling that comes later removes the client registered here.
-    fn register(&self, wsl: &WslAgents, client: AgentClient) -> Result<(), IpcError> {
-        let inner = self.environments.lock();
+    /// The distribution is then known to be running, in the detection too, but
+    /// only if that detection is still the one this enabling started from
+    /// (`generation`): a later rescan knows better.
+    fn register(
+        &self,
+        wsl: &WslAgents,
+        client: AgentClient,
+        generation: u64,
+    ) -> Result<(), IpcError> {
+        let mut inner = self.environments.lock();
         self.ensure_not_disabled(&inner)?;
         wsl.enable(&self.distro, client);
+        if inner.generation == generation {
+            for known in inner.detected.iter_mut().flatten() {
+                if known.name == self.distro {
+                    known.state = DistributionState::Running;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -172,10 +201,25 @@ impl<'a> Enabling<'a> {
 impl Drop for Enabling<'_> {
     fn drop(&mut self) {
         let distro = &self.distro;
-        self.environments
-            .lock()
+        let mut inner = self.environments.lock();
+        let disabled = inner
+            .enabling
+            .iter()
+            .any(|enabling| enabling.disabled && enabling.distro.eq_ignore_ascii_case(distro));
+        inner
             .enabling
             .retain(|enabling| !enabling.distro.eq_ignore_ascii_case(distro));
+        // Ended before installing, and not by a disabling: the user may retry
+        // with the same confirmation, unless a newer plan replaced it.
+        if let Some((token, will_start)) = self.claimed.take() {
+            let replaced = inner
+                .plans
+                .iter()
+                .any(|(name, ..)| name.eq_ignore_ascii_case(distro));
+            if !disabled && !replaced {
+                inner.plans.push((distro.clone(), token, will_start));
+            }
+        }
     }
 }
 
@@ -192,7 +236,7 @@ pub fn list_environments(
             let cached = state.environments.lock().detected.clone();
             match cached {
                 Some(detected) => detected,
-                None => detect(state)?,
+                None => detect(state)?.0,
             }
         }
     };
@@ -206,7 +250,7 @@ pub fn rescan_environments(
 ) -> Result<Vec<EnvironmentEntryDto>, IpcError> {
     let detected = match state.host {
         Host::Linux => Vec::new(),
-        Host::Windows => detect(state)?,
+        Host::Windows => detect(state)?.0,
     };
     Ok(entries(state, &detected, include_tool_owned))
 }
@@ -222,22 +266,22 @@ pub fn enable_environment(
     confirmation: Option<String>,
 ) -> Result<EnableEnvironmentDto, IpcError> {
     require_windows(state)?;
-    // A confirmed call marks itself first, so that a disabling at any later
-    // point wins (it also kills a token that was not used yet).
-    let confirmed = confirmation
-        .and_then(|token| state.environments.take_plan(&name, &token))
-        .map(|(planned, will_start)| {
-            Enabling::begin(&state.environments, &planned).map(|enabling| (enabling, will_start))
-        })
-        .transpose()?;
+    // A confirmed call marks itself as soon as it consumes its token, in one
+    // step, so that a disabling at any later point wins; an error before the
+    // install gives the token back.
+    let confirmed = match confirmation {
+        Some(token) => state.environments.claim(&name, &token)?,
+        None => None,
+    };
     // Fresh, so that the plan says whether the distribution is stopped now.
-    let mut distro = find(&detect(state)?, &name)?;
+    let (detected, generation) = detect(state)?;
+    let mut distro = find(&detected, &name)?;
     let bundle = open_bundle(state)?;
     let will_start = distro.state == DistributionState::Stopped;
     // Confirmed, and no start that the plan did not disclose.
     let enabling =
         confirmed.and_then(|(enabling, planned)| (planned || !will_start).then_some(enabling));
-    let Some(enabling) = enabling else {
+    let Some(mut enabling) = enabling else {
         return Ok(EnableEnvironmentDto::Plan {
             will_start,
             confirmation: state.environments.plan(&distro.name, will_start)?,
@@ -247,6 +291,7 @@ pub fn enable_environment(
         });
     };
     enabling.ensure_not_disabled(&state.environments.lock())?;
+    enabling.commit();
     let program = &state.wsl_program;
     let installer = Installer::via(
         &program.program,
@@ -256,16 +301,11 @@ pub fn enable_environment(
     );
     let installed = installer.install(&bundle, None)?;
     distro.state = DistributionState::Running;
-    for known in state.environments.lock().detected.iter_mut().flatten() {
-        if known.name == distro.name {
-            known.state = DistributionState::Running;
-        }
-    }
     let client = AgentClient::new(installer.launcher(&installed));
     // The installer already ran the agent once; a failure now shows up as the
     // agent's status, with its reason.
     let _ = client.ensure_started();
-    enabling.register(&state.wsl, client)?;
+    enabling.register(&state.wsl, client, generation)?;
     state.revoke(&distro.name)?;
     drop(enabling);
     Ok(EnableEnvironmentDto::Enabled {
@@ -320,7 +360,7 @@ fn open_bundle(state: &AppState) -> Result<AgentBundle, IpcError> {
 }
 
 /// Runs `wsl.exe --list --verbose` and remembers the result.
-fn detect(state: &AppState) -> Result<Vec<Distribution>, IpcError> {
+fn detect(state: &AppState) -> Result<(Vec<Distribution>, u64), IpcError> {
     let program = &state.wsl_program;
     let output = list_verbose(&program.program, &program.prefix, DEFAULT_REQUEST_TIMEOUT)?;
     let printed = if output.stdout.is_empty() {
@@ -341,8 +381,10 @@ fn detect(state: &AppState) -> Result<Vec<Distribution>, IpcError> {
         )));
     }
     let detected = parse_list_verbose(&text).map_err(|error| unreadable(error.to_string()))?;
-    state.environments.lock().detected = Some(detected.clone());
-    Ok(detected)
+    let mut inner = state.environments.lock();
+    inner.detected = Some(detected.clone());
+    inner.generation += 1;
+    Ok((detected, inner.generation))
 }
 
 fn entries(
@@ -435,5 +477,51 @@ fn agent_status(state: &AppState, name: &str) -> AgentStatusDto {
                 message: "The EvolGit agent is not running".into(),
             },
         },
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The disabling lands right after the confirmation was consumed: there is
+    /// no pending token left to kill, so the call itself must already be
+    /// marked, or the enabling would go on and register a client. Consuming and
+    /// marking are one step, so the disabling comes before it or after it.
+    #[test]
+    fn a_disabling_right_after_the_confirmation_was_consumed_cancels_the_call() {
+        let environments = Environments::default();
+        let token = environments.plan("Debian", false).unwrap();
+        let (enabling, _) = environments.claim("Debian", &token).unwrap().unwrap();
+        environments.cancel_enabling("Debian");
+        assert!(enabling.ensure_not_disabled(&environments.lock()).is_err());
+    }
+
+    #[test]
+    fn a_disabling_before_the_claim_kills_the_token_and_one_after_does_not_give_it_back() {
+        let environments = Environments::default();
+        let token = environments.plan("Debian", false).unwrap();
+        environments.cancel_enabling("Debian");
+        assert!(environments.claim("Debian", &token).unwrap().is_none());
+
+        let token = environments.plan("Debian", false).unwrap();
+        let claimed = environments.claim("Debian", &token).unwrap();
+        environments.cancel_enabling("Debian");
+        drop(claimed);
+        assert!(environments.claim("Debian", &token).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_call_that_ends_before_installing_gives_the_token_back_unless_replaced() {
+        let environments = Environments::default();
+        let token = environments.plan("Debian", true).unwrap();
+        drop(environments.claim("Debian", &token).unwrap());
+        let (enabling, will_start) = environments.claim("Debian", &token).unwrap().unwrap();
+        assert!(will_start);
+        let newer = environments.plan("Debian", false).unwrap();
+        drop(enabling);
+        assert!(environments.claim("Debian", &token).unwrap().is_none());
+        assert!(environments.claim("Debian", &newer).unwrap().is_some());
     }
 }
