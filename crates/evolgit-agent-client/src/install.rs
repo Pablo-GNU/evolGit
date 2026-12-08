@@ -57,6 +57,8 @@ const STREAM_GRACE: Duration = Duration::from_secs(1);
 const STDERR_IN_MESSAGE: usize = 512;
 const INSTALL_DIR: &str = ".local/share/evolgit/agent";
 const BINARY_NAME: &str = "evolgit-agent";
+/// The regular files this installer writes, as a `find` expression.
+const OURS: &str = "( -type f ( -name evolgit-agent -o -name .evolgit-agent.* ) )";
 
 /// The agent file shipped with the Windows app, with its SHA-256.
 #[derive(Clone, Debug)]
@@ -199,6 +201,9 @@ impl Installer {
         let dir = format!("{agents}/{}", self.version);
         let path = format!("{dir}/{BINARY_NAME}");
 
+        // Before creating anything, and again after: a link above the version
+        // directory must not make `mkdir` create it somewhere else.
+        self.check_contained(&home, &dir)?;
         self.run("create the install directory", &["mkdir", "-p", &dir], None)?;
         self.check_contained(&home, &dir)?;
 
@@ -241,16 +246,25 @@ impl Installer {
         Ok(home.trim_end_matches('/').to_owned())
     }
 
-    /// True when `path` is executable and has the expected checksum. Anything
-    /// else, including a missing file, means "install".
+    /// True when `path` is a regular file (not a link, which is replaced, not
+    /// trusted), executable, with the expected checksum. Anything else,
+    /// including a missing file, means "install".
     fn is_installed(&self, path: &str, sha256: &str) -> Result<bool, IpcError> {
         let Some(found) = self.checksum("check the installed agent", path)? else {
             return Ok(false);
         };
-        Ok(found == sha256
-            && self
-                .run_unchecked("test the installed agent", &["test", "-x", path])?
-                .success)
+        let regular = [
+            "find",
+            path,
+            "-maxdepth",
+            "0",
+            "-type",
+            "f",
+            "-executable",
+            "-print",
+        ];
+        let output = self.run_unchecked("test the installed agent", &regular)?;
+        Ok(found == sha256 && output.success && !output.stdout.is_empty())
     }
 
     /// A symlink above the version directory could aim the temporary file, the
@@ -265,9 +279,10 @@ impl Installer {
         )))
     }
 
-    /// One operand per call: not every `realpath` takes two.
+    /// One operand per call: not every `realpath` takes two. `-m` accepts what
+    /// does not exist yet and still resolves the links of what does.
     fn real(&self, path: &str) -> Result<String, IpcError> {
-        let output = self.run_checked("resolve a directory", &["realpath", path])?;
+        let output = self.run_checked("resolve a directory", &["realpath", "-m", path])?;
         match output.text() {
             real if output.success && !real.is_empty() => Ok(real),
             _ => Err(IpcError::agent_failed(format!(
@@ -400,11 +415,16 @@ impl Installer {
                 continue;
             }
             let target = format!("{agents}/{name}");
-            // Only what this installer wrote, as regular files; then `rmdir`, which
-            // fails (and keeps the directory) if anything else is in there.
-            let mut args = vec!["find", &target];
-            args.extend("-mindepth 1 -maxdepth 1 -type f ( -name evolgit-agent -o -name .evolgit-agent.* ) -delete".split(' '));
-            let cleaned = self.run_unchecked("remove the files of an older version", &args);
+            // Only a directory that holds nothing but installer files is ours;
+            // anything else (a checkout with a file of that name) is left alone.
+            let guard = format!("! {OURS} -print -quit");
+            let owned = self.find_in("check an older version", &target, &guard);
+            if !owned.is_ok_and(|output| output.success && output.stdout.is_empty()) {
+                continue;
+            }
+            // `rmdir` fails, and keeps the directory, if something appeared meanwhile.
+            let delete = format!("{OURS} -delete");
+            let cleaned = self.find_in("remove the files of an older version", &target, &delete);
             if cleaned.is_ok_and(|output| output.success)
                 && self
                     .run_unchecked("remove an older version", &["rmdir", &target])
@@ -415,6 +435,13 @@ impl Installer {
         }
         removed.sort();
         removed
+    }
+
+    /// `find <dir> -mindepth 1 -maxdepth 1 <expression>`, no shell.
+    fn find_in(&self, step: &str, dir: &str, expression: &str) -> Result<Output, IpcError> {
+        let mut args = vec!["find", dir, "-mindepth", "1", "-maxdepth", "1"];
+        args.extend(expression.split(' '));
+        self.run_unchecked(step, &args)
     }
 
     /// Runs a command and fails on a non-zero exit.

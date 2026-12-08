@@ -84,9 +84,11 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
         calls,
         [
             "printenv",
+            "realpath", // the home...
+            "realpath", // ...and the version directory: where should it be, before creating it
             "mkdir",
-            "realpath",  // the home...
-            "realpath",  // ...and the version directory: is it where it should be?
+            "realpath", // the same, as a guard against a race
+            "realpath",
             "sha256sum", // is it installed already?
             "mktemp",
             "dd",
@@ -498,7 +500,9 @@ fn cleanup_leaves_directories_with_unexpected_contents_intact() {
         .unwrap();
 
     assert_eq!(installed.removed, ["0.0.1"]);
-    assert_eq!(Fixture::entries(&theirs), [".git"]);
+    // A checkout is left alone, whatever it has called `evolgit-agent`.
+    assert_eq!(Fixture::entries(&theirs), [".git", "evolgit-agent"]);
+    assert_eq!(fs::read(theirs.join("evolgit-agent")).unwrap(), b"old");
 }
 
 #[test]
@@ -635,6 +639,54 @@ fn a_missing_realpath_is_reported_by_name_and_nothing_is_written() {
         error.message
     );
     assert!(!fixture.calls().contains(&"mktemp".to_owned()));
+}
+
+#[test]
+fn a_linked_ancestor_is_refused_before_anything_is_created() {
+    for linked in [".local/share", ".local/share/evolgit"] {
+        let fixture = Fixture::new();
+        let outside = fixture.dir.path("outside");
+        fs::create_dir(&outside).unwrap();
+        let link = fixture.home().join(linked);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let result = fixture
+            .installer("Debian", "0.1.0")
+            .install(&fixture.bundle("agent", 1, "a", 0), None);
+
+        assert!(result.unwrap_err().message.contains("outside"), "{linked}");
+        assert_eq!(Fixture::entries(&outside), [] as [&str; 0], "{linked}");
+    }
+}
+
+#[test]
+fn a_symlink_at_the_final_path_is_replaced_by_the_verified_file() {
+    let fixture = Fixture::new();
+    let bundle = fixture.bundle("agent", 1, "a", 0);
+    let target = fixture.dir.path("elsewhere");
+    fs::copy(bundle.path(), &target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    let version_dir = fixture.agents().join("0.1.0");
+    fs::create_dir_all(&version_dir).unwrap();
+    std::os::unix::fs::symlink(&target, version_dir.join("evolgit-agent")).unwrap();
+    let installer = fixture.installer("Debian", "0.1.0");
+
+    let installed = installer.install(&bundle, None).unwrap();
+
+    assert!(installed.copied);
+    let meta = fs::symlink_metadata(&installed.path).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(
+        fs::read(&installed.path).unwrap(),
+        fs::read(bundle.path()).unwrap()
+    );
+    assert_eq!(fs::read(&target).unwrap(), fs::read(bundle.path()).unwrap());
+    // The agent does not depend on the old link target any more.
+    fs::remove_file(&target).unwrap();
+    AgentClient::new(installer.launcher(&installed))
+        .ensure_started()
+        .unwrap();
 }
 
 fn real_agent_binary() -> PathBuf {
