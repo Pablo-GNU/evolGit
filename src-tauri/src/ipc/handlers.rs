@@ -164,14 +164,21 @@ impl AppState {
         self
     }
 
-    /// Forgets the open repositories served by `distro`'s agent: their ids
-    /// answer `unknown_repository` from now on. Called when the distribution is
-    /// disabled or enabled again (a new client): a handle never outlives the
-    /// client that issued it.
+    /// Forgets the open repositories served by `distro`'s agent, except through
+    /// the client that is enabled now: their ids answer `unknown_repository` from
+    /// now on. Called when the distribution is disabled or enabled again (a new
+    /// client): a handle never outlives the client that issued it.
     pub(super) fn revoke(&self, distro: &str) -> Result<(), IpcError> {
+        let current = self.wsl.get(distro);
         self.repos()?.retain(|_, entry| match entry {
-            Entry::Wsl { distro: served, .. } => !served.eq_ignore_ascii_case(distro),
-            Entry::Native(_) => true,
+            Entry::Wsl {
+                distro: served,
+                client,
+                ..
+            } if served.eq_ignore_ascii_case(distro) => current
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, client)),
+            _ => true,
         });
         Ok(())
     }

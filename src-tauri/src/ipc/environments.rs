@@ -42,9 +42,9 @@ pub(super) struct Environments(Mutex<Inner>);
 struct Inner {
     /// The latest detection; `rescan_environments` refreshes it.
     detected: Option<Vec<Distribution>>,
-    /// Confirmations handed out by a plan and not used yet: (distribution, token).
+    /// Confirmations handed out by a plan and not used yet: (distribution, token, will_start).
     /// One per distribution, so the list cannot grow past the distributions.
-    plans: Vec<(String, String)>,
+    plans: Vec<(String, String, bool)>,
     /// Distributions whose confirmed enabling is running.
     enabling: Vec<InProgress>,
 }
@@ -71,7 +71,7 @@ impl Environments {
     /// A new confirmation for `distro`; an earlier one stops working. It is 128
     /// random bits from the operating system, as 32 hexadecimal digits: the plan
     /// is the only way to get one, so it must not be guessable.
-    fn plan(&self, distro: &str) -> Result<String, IpcError> {
+    fn plan(&self, distro: &str, will_start: bool) -> Result<String, IpcError> {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|error| {
             IpcError::new(
@@ -83,28 +83,35 @@ impl Environments {
         let mut inner = self.lock();
         inner
             .plans
-            .retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
-        inner.plans.push((distro.into(), token.clone()));
+            .retain(|(name, ..)| !name.eq_ignore_ascii_case(distro));
+        inner.plans.push((distro.into(), token.clone(), will_start));
         Ok(token)
     }
 
-    /// Tells a running enabling of `distro`, if any, that it was disabled.
+    /// Tells a running enabling of `distro`, if any, that it was disabled, and
+    /// kills its pending confirmations.
     fn cancel_enabling(&self, distro: &str) {
-        for enabling in &mut self.lock().enabling {
+        let mut inner = self.lock();
+        inner
+            .plans
+            .retain(|(name, ..)| !name.eq_ignore_ascii_case(distro));
+        for enabling in &mut inner.enabling {
             if enabling.distro.eq_ignore_ascii_case(distro) {
                 enabling.disabled = true;
             }
         }
     }
 
-    /// True once per token, and only for the distribution it was issued for.
-    fn take_plan(&self, distro: &str, token: &str) -> bool {
+    /// Once per token, and only for the distribution it was issued for. Returns
+    /// that distribution's name and the plan's `will_start`.
+    fn take_plan(&self, distro: &str, token: &str) -> Option<(String, bool)> {
         let mut inner = self.lock();
-        let before = inner.plans.len();
-        inner
+        let at = inner
             .plans
-            .retain(|(name, issued)| !(name.eq_ignore_ascii_case(distro) && issued == token));
-        inner.plans.len() != before
+            .iter()
+            .position(|(name, issued, _)| name.eq_ignore_ascii_case(distro) && issued == token)?;
+        let (name, _, will_start) = inner.plans.remove(at);
+        Some((name, will_start))
     }
 }
 
@@ -143,16 +150,21 @@ impl<'a> Enabling<'a> {
     /// cleanly: a disabling that comes later removes the client registered here.
     fn register(&self, wsl: &WslAgents, client: AgentClient) -> Result<(), IpcError> {
         let inner = self.environments.lock();
+        self.ensure_not_disabled(&inner)?;
+        wsl.enable(&self.distro, client);
+        Ok(())
+    }
+
+    fn ensure_not_disabled(&self, inner: &Inner) -> Result<(), IpcError> {
         let disabled = inner.enabling.iter().any(|enabling| {
             enabling.disabled && enabling.distro.eq_ignore_ascii_case(&self.distro)
         });
         if disabled {
             return Err(IpcError::agent_failed(format!(
-                "{} was disabled while its agent was being installed; it was not enabled",
+                "{} was disabled while it was being enabled; it was not enabled",
                 self.distro
             )));
         }
-        wsl.enable(&self.distro, client);
         Ok(())
     }
 }
@@ -169,7 +181,7 @@ impl Drop for Enabling<'_> {
 
 /// The environments, from the latest detection (made now if there is none).
 /// Tool-owned distributions (`docker-desktop`...) are left out unless
-/// `include_tool_owned`, or enabled.
+/// `include_tool_owned`, enabled or not.
 pub fn list_environments(
     state: &AppState,
     include_tool_owned: bool,
@@ -210,22 +222,31 @@ pub fn enable_environment(
     confirmation: Option<String>,
 ) -> Result<EnableEnvironmentDto, IpcError> {
     require_windows(state)?;
+    // A confirmed call marks itself first, so that a disabling at any later
+    // point wins (it also kills a token that was not used yet).
+    let confirmed = confirmation
+        .and_then(|token| state.environments.take_plan(&name, &token))
+        .map(|(planned, will_start)| {
+            Enabling::begin(&state.environments, &planned).map(|enabling| (enabling, will_start))
+        })
+        .transpose()?;
     // Fresh, so that the plan says whether the distribution is stopped now.
-    let distro = find(&detect(state)?, &name)?;
+    let mut distro = find(&detect(state)?, &name)?;
     let bundle = open_bundle(state)?;
-    let confirmed =
-        confirmation.is_some_and(|token| state.environments.take_plan(&distro.name, &token));
-    if !confirmed {
+    let will_start = distro.state == DistributionState::Stopped;
+    // Confirmed, and no start that the plan did not disclose.
+    let enabling =
+        confirmed.and_then(|(enabling, planned)| (planned || !will_start).then_some(enabling));
+    let Some(enabling) = enabling else {
         return Ok(EnableEnvironmentDto::Plan {
-            will_start: distro.state == DistributionState::Stopped,
-            confirmation: state.environments.plan(&distro.name)?,
+            will_start,
+            confirmation: state.environments.plan(&distro.name, will_start)?,
             distro: distro.name,
             agent_version: AGENT_VERSION.into(),
             agent_path: install_path_hint(AGENT_VERSION),
         });
-    }
-
-    let enabling = Enabling::begin(&state.environments, &distro.name)?;
+    };
+    enabling.ensure_not_disabled(&state.environments.lock())?;
     let program = &state.wsl_program;
     let installer = Installer::via(
         &program.program,
@@ -234,6 +255,12 @@ pub fn enable_environment(
         AGENT_VERSION,
     );
     let installed = installer.install(&bundle, None)?;
+    distro.state = DistributionState::Running;
+    for known in state.environments.lock().detected.iter_mut().flatten() {
+        if known.name == distro.name {
+            known.state = DistributionState::Running;
+        }
+    }
     let client = AgentClient::new(installer.launcher(&installed));
     // The installer already ran the agent once; a failure now shows up as the
     // agent's status, with its reason.
@@ -337,13 +364,10 @@ fn entries(
         agent: None,
     }];
     let enabled = state.wsl.enabled();
-    let is_enabled = |name: &str| enabled.iter().any(|on| on.eq_ignore_ascii_case(name));
     entries.extend(
         detected
             .iter()
-            .filter(|distro| {
-                include_tool_owned || !distro.is_tool_owned() || is_enabled(&distro.name)
-            })
+            .filter(|distro| include_tool_owned || !distro.is_tool_owned())
             .map(|distro| entry(state, distro)),
     );
     // Enabled, yet no longer listed (unregistered meanwhile): keep it visible,

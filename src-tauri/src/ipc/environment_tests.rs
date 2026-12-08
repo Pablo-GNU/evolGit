@@ -25,6 +25,7 @@ use super::{
 const FAKE_WSL: &str = r#"state=$1; shift
 if [ "$1" = "--list" ]; then
   [ -e "$state/list-fails" ] && { echo "wsl: the service is not running" >&2; exit 1; }
+  [ -e "$state/gate-list" ] && { touch "$state/reached"; while [ ! -e "$state/release" ]; do sleep 0.01; done; }
   cat "$state/list.bin"
   exit 0
 fi
@@ -481,13 +482,12 @@ fn an_enabled_distribution_that_stopped_being_detected_stays_listed_so_it_can_be
 }
 
 #[test]
-fn an_enabled_tool_owned_distribution_is_listed_even_without_the_flag() {
+fn tool_owned_distributions_are_listed_only_on_request_even_when_enabled() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
-    list_environments(&state, true).unwrap();
     enable(&state, "docker-desktop");
-    let entries = list_environments(&state, false).unwrap();
-    assert!(entry(&entries, "docker-desktop").enabled);
+    assert!(!names(&list_environments(&state, false).unwrap()).contains(&"docker-desktop"));
+    assert!(entry(&list_environments(&state, true).unwrap(), "docker-desktop").enabled);
 }
 
 #[test]
@@ -791,4 +791,84 @@ fn a_repository_that_finishes_opening_after_its_distribution_was_disabled_is_ref
     let request: serde_json::Value =
         serde_json::from_str(fs::read_to_string(&closed).unwrap().trim()).unwrap();
     assert_eq!(request["method"], "close_repository");
+}
+
+fn wait_for(path: &Path) {
+    let sleep = || thread::sleep(Duration::from_millis(10));
+    assert!(
+        (0..1000).any(|_| path.exists() || (sleep(), false).1),
+        "{path:?} never appeared"
+    );
+}
+
+/// Asks to enable Debian and expects a plan: its confirmation and `will_start`.
+fn plan(state: &AppState, token: Option<String>) -> (String, bool) {
+    match enable_environment(state, "Debian".into(), token).unwrap() {
+        EnableEnvironmentDto::Plan {
+            confirmation,
+            will_start,
+            ..
+        } => (confirmation, will_start),
+        other => panic!("expected a plan, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_confirmation_never_starts_a_distribution_the_plan_said_it_would_not() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    let (confirmation, will_start) = plan(&state, None);
+    assert!(!will_start);
+    fake.list(&LISTING.replacen("Running", "Stopped", 1));
+    assert!(plan(&state, Some(confirmation)).1);
+    assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn replacing_a_client_revokes_only_the_handles_of_the_retired_one() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = fake.app();
+    enable(&state, "Debian");
+    let old = open_repository(&state, unc("Debian", &main)).unwrap();
+    let new_client = AgentClient::new(Launcher::new(agent_binary(), ["--stdio"]));
+    state.wsl.enable("Debian", new_client);
+    let new = open_repository(&state, unc("Debian", &main)).unwrap();
+    state.revoke("Debian").unwrap();
+    assert_code(list_worktrees(&state, old.id), "unknown_repository");
+    assert!(list_worktrees(&state, new.id).is_ok());
+}
+
+#[test]
+fn enabling_a_stopped_distribution_reports_it_running() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    let running = EnvironmentStateDto::Running;
+    assert_eq!(enable(&state, "Ubuntu-24.04").state, running);
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(entry(&entries, "Ubuntu-24.04").state, running);
+}
+
+#[test]
+fn disabling_at_any_point_of_a_confirmed_call_wins() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    let (stale, _) = plan(&state, None);
+    disable_environment(&state, "Debian".into()).unwrap();
+    let (confirmation, _) = plan(&state, Some(stale));
+    fs::write(fake.state().join("gate-list"), "").unwrap();
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let enabling =
+            scope.spawn(|| enable_environment(&state, "Debian".into(), Some(confirmation)));
+        wait_for(&fake.state().join("reached"));
+        disable_environment(&state, "Debian".into()).unwrap();
+        fs::write(fake.state().join("release"), "").unwrap();
+        let error = enabling.join().unwrap().unwrap_err();
+        assert!(error.message.contains("disabled"));
+    });
+    assert!(fake.calls().is_empty(), "something ran in the distribution");
+    let entries = list_environments(&state, false).unwrap();
+    assert!(!entry(&entries, "Debian").enabled);
 }
