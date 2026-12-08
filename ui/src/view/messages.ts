@@ -58,6 +58,30 @@ const messages: Record<string, Entry> = {
   parse_error: () => ({ title: "Could not read Git output" }),
   unknown_repository: () => ({ title: "Repository is no longer open", hint: "Open the repository again." }),
   internal_error: () => ({ title: "Unexpected error" }),
+  wsl_unavailable: () => ({
+    title: "WSL is not available",
+    hint: "Install or enable WSL, then restart EvolGit.",
+  }),
+  distro_not_found: () => ({
+    title: "The WSL distribution was not found",
+    hint: "Check the distribution name and that it still exists, then try again.",
+  }),
+  agent_not_installed: () => ({
+    title: "The EvolGit agent is not installed",
+    hint: "Enable the distribution again to install the agent, then retry.",
+  }),
+  agent_failed: () => ({
+    title: "The EvolGit agent stopped working",
+    hint: "Try Refresh. If it keeps failing, check that the distribution starts.",
+  }),
+  linux_path_on_windows: () => ({
+    title: "Linux paths need their WSL location",
+    hint: "On Windows, write the path as \\\\wsl.localhost\\<distribution>\\home\\... (for example \\\\wsl.localhost\\Debian\\home\\you\\repo) and enable that distribution first.",
+  }),
+  protocol_mismatch: () => ({
+    title: "The EvolGit agent is out of date",
+    hint: "Reinstall the agent for this distribution, then try again.",
+  }),
 };
 
 export function errorMessage(error: IpcError, path?: string): ErrorMessage {

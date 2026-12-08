@@ -221,6 +221,20 @@ fn error_fixture() {
         "internal_error",
         "Repository state is unavailable",
     ));
+    errors.extend([
+        IpcError::wsl_unavailable("WSL launcher was not found: wsl.exe"),
+        IpcError::distro_not_found("There is no distribution with the supplied name."),
+        IpcError::agent_not_installed(
+            "The EvolGit agent is not installed: No such file or directory",
+        ),
+        IpcError::agent_failed("The EvolGit agent did not answer within 30s"),
+        IpcError::protocol_mismatch(
+            "The EvolGit agent speaks protocol version 2; this app needs version 1",
+        ),
+        IpcError::from(CoreError::LinuxPathOnWindows {
+            path: "/home/u/repo".into(),
+        }),
+    ]);
     assert_fixture("errors.json", errors);
 }
 

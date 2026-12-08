@@ -20,6 +20,11 @@ pub enum CoreError {
         required: (u32, u32, u32),
     },
     NotARepository,
+    /// A bare Linux path (`/home/...`) was given on a Windows host, where it
+    /// names no repository; WSL locations are written `\\wsl.localhost\<distro>\...`.
+    LinuxPathOnWindows {
+        path: String,
+    },
     DubiousOwnership,
     PathOutsideRepository,
     BareRepositoryHasNoWorkTree,
@@ -48,6 +53,7 @@ impl CoreError {
             Self::GitMissing { .. } => "git_missing",
             Self::GitTooOld { .. } => "git_too_old",
             Self::NotARepository => "not_a_repository",
+            Self::LinuxPathOnWindows { .. } => "linux_path_on_windows",
             Self::DubiousOwnership => "dubious_ownership",
             Self::PathOutsideRepository => "path_outside_repository",
             Self::BareRepositoryHasNoWorkTree => "bare_repository_has_no_work_tree",
@@ -96,6 +102,11 @@ impl fmt::Display for CoreError {
                 found.raw
             ),
             Self::NotARepository => f.write_str("Not a Git repository or worktree"),
+            Self::LinuxPathOnWindows { path } => write!(
+                f,
+                r"The Linux path {path} cannot be opened directly on Windows. Write it as \\wsl.localhost\<distro>{}, with the name of an enabled distribution.",
+                path.replace('/', r"\")
+            ),
             Self::DubiousOwnership => f.write_str("Git rejected the repository ownership"),
             Self::PathOutsideRepository => f.write_str("Path is not a worktree of this repository"),
             Self::BareRepositoryHasNoWorkTree => f.write_str("A bare repository has no worktree"),

@@ -33,6 +33,12 @@ fn pins_every_ipc_code() {
             "git_too_old",
         ),
         (CoreError::NotARepository, "not_a_repository"),
+        (
+            CoreError::LinuxPathOnWindows {
+                path: "/home/u/repo".into(),
+            },
+            "linux_path_on_windows",
+        ),
         (CoreError::DubiousOwnership, "dubious_ownership"),
         (CoreError::PathOutsideRepository, "path_outside_repository"),
         (

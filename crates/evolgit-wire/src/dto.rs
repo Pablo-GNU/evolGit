@@ -8,11 +8,11 @@ use evolgit_git::{
     status::{BranchHead, ChangeKind, Conflict, ConflictKind, FileChange, StatusGroups},
     worktree::WorktreeKind,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::base64;
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PathDto {
     pub display: String,
     pub raw: String,
@@ -27,20 +27,20 @@ impl From<GitPath> for PathDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryDto {
     pub id: String,
     pub root: PathDto,
     pub common_dir: PathDto,
-    pub kind: &'static str,
+    pub kind: String,
     pub is_linked_worktree: bool,
     pub location: LocationDto,
     pub warnings: Vec<WarningDto>,
     pub git: GitDto,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LocationDto {
     Native,
@@ -49,14 +49,14 @@ pub enum LocationDto {
     OtherUnc,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum WarningDto {
     WslUncPath { distro: String },
     SlowWindowsMount,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDto {
     pub version: String,
@@ -64,7 +64,7 @@ pub struct GitDto {
     pub supports_worktree_list_z: bool,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeDto {
     pub path: PathDto,
@@ -72,7 +72,7 @@ pub struct WorktreeDto {
     pub head: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    pub kind: &'static str,
+    pub kind: String,
     pub detached: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locked: Option<ReasonDto>,
@@ -82,20 +82,20 @@ pub struct WorktreeDto {
     pub is_selected_root: bool,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReasonDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct WorktreeStatusDto {
     pub branch: BranchDto,
     pub groups: GroupsDto,
     pub worktree: WorktreeDto,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchDto {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,7 +107,7 @@ pub struct BranchDto {
     pub ahead_behind: Option<AheadBehindDto>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BranchHeadDto {
     Named { name: String },
@@ -115,13 +115,13 @@ pub enum BranchHeadDto {
     Unknown,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AheadBehindDto {
     pub ahead: u32,
     pub behind: u32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct GroupsDto {
     pub staged: Vec<FileChangeDto>,
     pub unstaged: Vec<FileChangeDto>,
@@ -129,19 +129,19 @@ pub struct GroupsDto {
     pub conflicted: Vec<ConflictDto>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChangeDto {
     pub path: PathDto,
-    pub kind: &'static str,
+    pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_path: Option<PathDto>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConflictDto {
     pub path: PathDto,
-    pub kind: &'static str,
+    pub kind: String,
 }
 
 impl RepositoryDto {
@@ -167,7 +167,8 @@ impl RepositoryDto {
             kind: match repository.kind {
                 RepositoryKind::Normal => "normal",
                 RepositoryKind::Bare => "bare",
-            },
+            }
+            .into(),
             is_linked_worktree: repository.is_linked_worktree,
             location,
             warnings,
@@ -191,7 +192,8 @@ impl From<WorktreeEntry> for WorktreeDto {
                 WorktreeKind::Main => "main",
                 WorktreeKind::Linked => "linked",
                 WorktreeKind::Bare => "bare",
-            },
+            }
+            .into(),
             detached: worktree.detached,
             locked: worktree.locked.map(|note| ReasonDto {
                 reason: note.reason,
@@ -259,7 +261,8 @@ impl From<FileChange> for FileChangeDto {
                 ChangeKind::Renamed => "renamed",
                 ChangeKind::Copied => "copied",
                 ChangeKind::UpdatedUnmerged => "updatedUnmerged",
-            },
+            }
+            .into(),
             original_path: change.original_path.map(PathDto::from),
         }
     }
@@ -277,7 +280,8 @@ impl From<Conflict> for ConflictDto {
                 ConflictKind::DeletedByUs => "deletedByUs",
                 ConflictKind::BothAdded => "bothAdded",
                 ConflictKind::BothModified => "bothModified",
-            },
+            }
+            .into(),
         }
     }
 }

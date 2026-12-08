@@ -67,3 +67,28 @@ fn ipc_errors_carry_the_core_code_and_message() {
         IpcError::new("unknown_repository", "Repository is not open")
     );
 }
+
+/// The IPC fixtures are the wire contract: what the agent serialises, the
+/// client must read back unchanged.
+#[test]
+fn dtos_round_trip_through_the_ipc_fixtures() {
+    use crate::dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto};
+    use serde::{de::DeserializeOwned, Serialize};
+
+    fn round_trip<T: DeserializeOwned + Serialize>(name: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src-tauri/tests/fixtures/ipc")
+            .join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let dto: T = serde_json::from_value(fixture.clone()).unwrap_or_else(|error| {
+            panic!("{name}: {error}");
+        });
+        assert_eq!(serde_json::to_value(dto).unwrap(), fixture, "{name}");
+    }
+
+    round_trip::<RepositoryDto>("repository-main.json");
+    round_trip::<RepositoryDto>("repository-linked.json");
+    round_trip::<Vec<WorktreeDto>>("worktrees.json");
+    round_trip::<WorktreeStatusDto>("status.json");
+}

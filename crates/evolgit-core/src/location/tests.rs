@@ -216,3 +216,106 @@ fn keeps_drive_posix_and_other_unc_paths_native() {
         assert_eq!(route_location(path, &enabled), native(path), "{path:?}");
     }
 }
+
+fn on(host: Host, path: &str, names: &[&str]) -> Result<Route, CoreError> {
+    route_location_on(host, path, &enabled(names))
+}
+
+#[test]
+fn a_windows_host_refuses_bare_linux_paths_whatever_is_enabled() {
+    for path in [
+        "/home/user/dev/sample-repo",
+        "/mnt/c/Users/user/evolGit",
+        "/mnt/C/x",
+        "/",
+        "/Debian/home",
+        "/tmp",
+        "//home",
+    ] {
+        for names in [&[][..], &["Debian"][..]] {
+            assert!(
+                matches!(
+                    on(Host::Windows, path, names),
+                    Err(CoreError::LinuxPathOnWindows { .. })
+                ),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_linux_path_error_explains_how_to_write_the_path() {
+    let Err(error) = on(Host::Windows, "/home/user/dev/sample-repo", &["Debian"]) else {
+        panic!("a bare Linux path must be refused");
+    };
+    assert_eq!(error.code(), "linux_path_on_windows");
+    let message = error.to_string();
+    assert!(
+        message.contains(r"\\wsl.localhost\<distro>\home\user\dev\sample-repo"),
+        "{message}"
+    );
+    assert!(message.contains("/home/user/dev/sample-repo"), "{message}");
+}
+
+#[test]
+fn a_windows_host_still_routes_drive_and_unc_paths() {
+    let names = ["Debian"];
+    for path in [
+        r"C:\Users\user\evolGit",
+        "D:/repo",
+        r"\\server\share\repo",
+        "//server/share/repo",
+        // Not enabled: the slice 1 behaviour, Windows Git over the UNC path.
+        r"\\wsl$\Ubuntu\home",
+    ] {
+        assert_eq!(
+            on(Host::Windows, path, &names).unwrap(),
+            native(path),
+            "{path:?}"
+        );
+    }
+    assert_eq!(
+        on(Host::Windows, r"\\wsl.localhost\Debian\home\u\repo", &names).unwrap(),
+        wsl("Debian", "/home/u/repo")
+    );
+}
+
+#[test]
+fn a_linux_host_keeps_linux_paths_native_as_in_slice_1() {
+    for path in ["/home/u/repo", "/mnt/c/repo", "/", "//home"] {
+        assert_eq!(
+            on(Host::Linux, path, &["Debian"]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Linux, path, &[]).unwrap(),
+            route_location(path, &[])
+        );
+    }
+}
+
+#[test]
+fn a_windows_mount_seen_through_wsl_unc_keeps_the_slow_mount_warning() {
+    let names = ["Debian"];
+    for unc in [
+        r"\\wsl.localhost\Debian\mnt\c\Users\user\evolGit",
+        r"\\wsl$\Debian\mnt\c\Users\user\evolGit",
+        r"\\WSL$\debian\mnt\c",
+    ] {
+        let Route::Wsl { distro, linux_path } = on(Host::Windows, unc, &names).unwrap() else {
+            panic!("{unc:?} must go to the agent");
+        };
+        assert_eq!(distro, "Debian");
+        assert!(linux_path.starts_with("/mnt/c"), "{linux_path}");
+        // What the agent, a Linux host, says about that path.
+        assert_eq!(
+            warnings(classify_location(&linux_path)),
+            vec![LocationWarning::SlowWindowsMount],
+            "{linux_path}"
+        );
+    }
+    // Only a single drive letter is a Windows mount.
+    assert!(warnings(classify_location("/mnt/cc/x")).is_empty());
+}

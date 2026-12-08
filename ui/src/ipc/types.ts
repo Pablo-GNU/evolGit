@@ -109,6 +109,14 @@ export const ipcErrorCodes = [
   "parse_error",
   "unknown_repository",
   "internal_error",
+  // WSL agent transport (src-tauri/tests/fixtures/ipc/errors.json).
+  "wsl_unavailable",
+  "distro_not_found",
+  "agent_not_installed",
+  "agent_failed",
+  "protocol_mismatch",
+  // A bare Linux path on a Windows host (D9).
+  "linux_path_on_windows",
 ] as const;
 
 export type IpcErrorCode = (typeof ipcErrorCodes)[number];

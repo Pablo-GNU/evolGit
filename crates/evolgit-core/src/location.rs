@@ -87,6 +87,39 @@ pub enum Route {
     Wsl { distro: String, linux_path: String },
 }
 
+/// The operating system EvolGit itself runs on. Injected so that the Windows
+/// rules can be tested anywhere; `Host::current()` is the real one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Host {
+    Windows,
+    Linux,
+}
+
+impl Host {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+/// `route_location` for a given host. On Windows a bare absolute Linux path
+/// (`/home/...`, `/mnt/c/...`: it starts with `/` and is not a `//host/share`
+/// UNC path) is refused: it belongs to no environment, and neither Windows Git
+/// nor an agent may guess one. On Linux nothing changes.
+pub fn route_location_on(
+    host: Host,
+    path: &str,
+    enabled_distros: &[String],
+) -> Result<Route, CoreError> {
+    if host == Host::Windows && path.starts_with('/') && unc_share(path).is_none() {
+        return Err(CoreError::LinuxPathOnWindows { path: path.into() });
+    }
+    Ok(route_location(path, enabled_distros))
+}
+
 /// Picks the executor for an already parsed path. A WSL UNC path goes to its
 /// distro only when that distro is enabled (compared case-insensitively); the
 /// result carries the enabled spelling. Everything else stays native.

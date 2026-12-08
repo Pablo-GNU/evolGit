@@ -748,9 +748,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "evolgit-agent-client"
+version = "0.0.0"
+dependencies = [
+ "evolgit-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "evolgit-app"
 version = "0.0.0"
 dependencies = [
+ "evolgit-agent-client",
  "evolgit-core",
  "evolgit-git",
  "evolgit-wire",

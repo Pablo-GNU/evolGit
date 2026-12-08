@@ -60,9 +60,33 @@ it("prefixes UNC paths with %(prefix)/ in single quotes, as Git itself instructs
 it("gives distinct titles and actionable hints for the remaining codes", () => {
   const titles = new Set(ipcErrorCodes.map((code) => errorMessage({ code, message: "m" }).title));
   expect(titles.size).toBe(ipcErrorCodes.length);
-  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path"] as const) {
+  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path", "wsl_unavailable", "distro_not_found", "agent_not_installed", "agent_failed", "protocol_mismatch", "linux_path_on_windows"] as const) {
     expect(errorMessage({ code, message: "m" }).hint, code).toBeTruthy();
   }
+});
+
+it("explains each WSL agent transport failure with its own title and next step", () => {
+  const expected = {
+    wsl_unavailable: ["WSL is not available", /install or enable wsl.*restart evolgit/i],
+    distro_not_found: ["The WSL distribution was not found", /enable.*distribution|check.*name/i],
+    agent_not_installed: ["The EvolGit agent is not installed", /enable.*install/i],
+    agent_failed: ["The EvolGit agent stopped working", /refresh|try again/i],
+    protocol_mismatch: ["The EvolGit agent is out of date", /reinstall|update/i],
+  } as const;
+  for (const [code, [title, hint]] of Object.entries(expected)) {
+    const message = errorMessage(forCode(code as IpcError["code"]));
+    expect(message.title).toBe(title);
+    expect(message.hint, code).toMatch(hint);
+    expect(message.detail, code).toBe(forCode(code as IpcError["code"]).message);
+  }
+});
+
+it("tells the user how to write a Linux path on Windows, keeping the core message as detail", () => {
+  const error = forCode("linux_path_on_windows");
+  const message = errorMessage(error);
+  expect(message.title).toBe("Linux paths need their WSL location");
+  expect(message.hint).toContain("\\\\wsl.localhost\\<distribution>\\");
+  expect(message.detail).toBe(error.message);
 });
 
 it("falls back safely for an unknown code", () => {
