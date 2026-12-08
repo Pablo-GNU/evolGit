@@ -76,6 +76,16 @@ if [ -e "$state/hang" ]; then
     exec sleep "$hsecs"
   fi
 fi
+if [ -e "$state/gate" ]; then
+  # "<program> <text>": a call of <program> whose arguments contain <text> says
+  # so (`reached`) and waits there until `release` exists.
+  read -r gprog gtext < "$state/gate"
+  case "$1:$*" in
+    "$gprog:"*"$gtext"*)
+      touch "$state/reached"
+      while [ ! -e "$state/release" ]; do sleep 0.01; done;;
+  esac
+fi
 if [ "$1" = sync ] && [ -e "$state/fail-sync" ]; then
   echo "sync: cannot sync" >&2
   exit 1

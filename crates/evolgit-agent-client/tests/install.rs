@@ -16,7 +16,11 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -763,6 +767,50 @@ fn installs_of_different_versions_keep_each_other_whatever_the_order() {
             AgentClient::new(launcher).ensure_started().unwrap();
         }
         assert_eq!(Fixture::entries(&fixture.agents()), ["0.1.0", "0.2.0"]);
+    }
+}
+
+#[test]
+fn an_older_install_that_is_still_running_survives_a_newer_one_that_finishes_first() {
+    let fixture = Fixture::new();
+    // The older install stops at its temporary file, which it created itself,
+    // and stays there until the newer install has returned.
+    fs::write(fixture.state().join("gate"), "mktemp /0.1.0/").unwrap();
+    let older_bundle = bundle_of(&fixture, "0.1.0");
+    let newer_bundle = bundle_of(&fixture, "0.2.0");
+    let older = fixture.installer("Debian", "0.1.0");
+    let newer = fixture.installer("Debian", "0.2.0");
+    let older_returned = AtomicBool::new(false);
+
+    let (older_result, newer_result, older_returned_first) = thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = older.install(&older_bundle, None);
+            older_returned.store(true, Ordering::SeqCst);
+            result
+        });
+        let started = Instant::now();
+        while !fixture.state().join("reached").exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the older install never reached its gate"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        let newer_result = newer.install(&newer_bundle, None);
+        let older_returned_first = older_returned.load(Ordering::SeqCst);
+        fixture.switch("release");
+        (running.join().unwrap(), newer_result, older_returned_first)
+    });
+
+    assert!(!older_returned_first, "the older install was not held");
+    let (older_installed, newer_installed) = (older_result.unwrap(), newer_result.unwrap());
+    for (installer, installed) in [(&older, &older_installed), (&newer, &newer_installed)] {
+        AgentClient::new(installer.launcher(installed))
+            .ensure_started()
+            .unwrap();
+    }
+    for version in ["0.1.0", "0.2.0"] {
+        assert_eq!(Fixture::entries(&fixture.agents().join(version)), MARKED);
     }
 }
 
