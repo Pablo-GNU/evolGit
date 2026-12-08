@@ -13,7 +13,7 @@ mod support;
 
 use std::{
     env, fs,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     sync::OnceLock,
@@ -84,9 +84,10 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
         calls,
         [
             "printenv",
-            "sha256sum", // is it installed already?
             "mkdir",
-            "realpath", // the version directory is where it should be
+            "realpath",  // the home...
+            "realpath",  // ...and the version directory: is it where it should be?
+            "sha256sum", // is it installed already?
             "mktemp",
             "dd",
             "sha256sum", // the copy, before it can reach the final path
@@ -198,7 +199,7 @@ fn a_second_run_with_the_same_version_and_checksum_changes_nothing() {
         (after.ino(), after.mtime_nsec())
     );
     let calls = fixture.calls();
-    for write in ["mkdir", "mktemp", "dd", "chmod", "mv", "rm"] {
+    for write in ["mktemp", "dd", "chmod", "mv", "rm"] {
         assert!(!calls.contains(&write.to_owned()), "{write} in {calls:?}");
     }
 }
@@ -497,7 +498,7 @@ fn cleanup_leaves_directories_with_unexpected_contents_intact() {
         .unwrap();
 
     assert_eq!(installed.removed, ["0.0.1"]);
-    assert_eq!(Fixture::entries(&theirs), [".git", "evolgit-agent"]);
+    assert_eq!(Fixture::entries(&theirs), [".git"]);
 }
 
 #[test]
@@ -518,7 +519,7 @@ fn a_stale_or_slow_agent_fails_before_it_is_promoted_and_before_cleanup() {
         fs::write(fixture.dir.path("b"), script.replacen(from, to, 1)).unwrap();
         let installer = fixture
             .installer("Debian", "0.1.0")
-            .with_timeouts(Duration::from_millis(300), Duration::from_millis(300));
+            .with_timeouts(Duration::from_millis(300), Duration::from_secs(5));
 
         let started = Instant::now();
         let error = installer
@@ -558,6 +559,82 @@ fn a_replacement_that_fails_its_handshake_leaves_the_working_agent_in_place() {
     AgentClient::new(installer.launcher(&working))
         .ensure_started()
         .unwrap();
+}
+
+#[test]
+fn a_linked_version_directory_is_refused_even_when_its_agent_already_matches() {
+    let fixture = Fixture::new();
+    let bundle = fixture.bundle("agent", 1, "a", 0);
+    let old = old_version(&fixture, "0.0.1");
+    let checkout = fixture.dir.path("checkout");
+    fs::create_dir(&checkout).unwrap();
+    fs::copy(bundle.path(), checkout.join("evolgit-agent")).unwrap();
+    fs::set_permissions(
+        checkout.join("evolgit-agent"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&checkout, fixture.agents().join("0.1.0")).unwrap();
+
+    let error = fixture
+        .installer("Debian", "0.1.0")
+        .install(&bundle, None)
+        .unwrap_err();
+
+    assert!(error.message.contains("outside"), "{}", error.message);
+    // Nothing was probed (the agent path would show as a call) and nothing removed.
+    assert!(fixture.calls().iter().all(|call| !call.starts_with('/')));
+    assert!(old.join("evolgit-agent").exists());
+}
+
+#[test]
+fn something_added_just_before_the_delete_survives_and_the_directory_stays() {
+    let fixture = Fixture::new();
+    let old = old_version(&fixture, "0.0.1");
+    fixture.switch("race");
+
+    let installed = fixture
+        .installer("Debian", "0.1.0")
+        .install(&fixture.bundle("agent", 1, "a", 0), None)
+        .unwrap();
+
+    assert!(installed.removed.is_empty());
+    assert_eq!(Fixture::entries(&old), ["late.txt"]);
+}
+
+#[test]
+fn a_home_that_ends_in_a_space_is_kept_as_it_is() {
+    let fixture = Fixture::new();
+    fs::write(fixture.state().join("home-name"), "spacey ").unwrap();
+    fs::create_dir(fixture.state().join("spacey ")).unwrap();
+
+    let installed = fixture
+        .installer("Debian", "0.1.0")
+        .install(&fixture.bundle("agent", 1, "a", 0), None)
+        .unwrap();
+
+    let expected = format!("{}/spacey /.local", fixture.state().display());
+    assert!(installed.path.starts_with(&expected), "{}", installed.path);
+    assert!(Path::new(&installed.path).is_file());
+}
+
+#[test]
+fn a_missing_realpath_is_reported_by_name_and_nothing_is_written() {
+    let fixture = Fixture::new();
+    fixture.switch("realpath-missing");
+
+    let error = fixture
+        .installer("Debian", "0.1.0")
+        .install(&fixture.bundle("agent", 1, "a", 0), None)
+        .unwrap_err();
+
+    assert_eq!(error.code, "agent_failed");
+    assert!(
+        error.message.contains("realpath unavailable"),
+        "{}",
+        error.message
+    );
+    assert!(!fixture.calls().contains(&"mktemp".to_owned()));
 }
 
 fn real_agent_binary() -> PathBuf {

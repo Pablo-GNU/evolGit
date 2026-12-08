@@ -55,6 +55,15 @@ if [ "$distro" = "NoSuchDistro" ]; then
 fi
 export HOME="$state/home dir"
 [ -e "$state/relative-home" ] && export HOME=relative/home
+[ -e "$state/home-name" ] && export HOME="$state/$(cat "$state/home-name")"
+if [ "$1" = realpath ] && [ -e "$state/realpath-missing" ]; then
+  echo "<3>WSL (1 - Relay) ERROR: CreateProcessCommon:818: execvpe(realpath) failed: No such file or directory" >&2
+  exit 1
+fi
+if [ "$1" = find ] && [ -e "$state/race" ]; then
+  # Something that is not ours appears just before the artifacts are deleted.
+  case " $* " in *" -delete "*) touch "$2/late.txt";; esac
+fi
 if [ -e "$state/hang" ]; then
   # "<program> <nth call of it> <seconds>": that call never returns.
   read -r hprog hnth hsecs < "$state/hang"

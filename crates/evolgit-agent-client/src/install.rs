@@ -128,7 +128,8 @@ struct Output {
 
 impl Output {
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.stdout).trim_end().to_owned()
+        let text = String::from_utf8_lossy(&self.stdout);
+        text.strip_suffix('\n').unwrap_or(&text).to_owned()
     }
 }
 
@@ -198,6 +199,9 @@ impl Installer {
         let dir = format!("{agents}/{}", self.version);
         let path = format!("{dir}/{BINARY_NAME}");
 
+        self.run("create the install directory", &["mkdir", "-p", &dir], None)?;
+        self.check_contained(&home, &dir)?;
+
         let copied = !self.is_installed(&path, bundle.sha256())?;
         if copied {
             self.copy(bundle, &dir, &path)?;
@@ -228,13 +232,13 @@ impl Installer {
         let output = self.exec(step, &["printenv", "HOME"], None, self.start_timeout)?;
         let output = require(step, output)?;
         let home = output.text();
-        let home = home.trim_end_matches('/');
         if !home.starts_with('/') || home.chars().any(char::is_control) {
             return Err(IpcError::agent_failed(format!(
                 "The distribution's home is not an absolute path: {home:?}"
             )));
         }
-        Ok(home.to_owned())
+        // The home `/` becomes "", so that joining never produces `//`.
+        Ok(home.trim_end_matches('/').to_owned())
     }
 
     /// True when `path` is executable and has the expected checksum. Anything
@@ -249,18 +253,30 @@ impl Installer {
                 .success)
     }
 
-    fn copy(&self, bundle: &AgentBundle, dir: &str, path: &str) -> Result<(), IpcError> {
-        self.run("create the install directory", &["mkdir", "-p", dir], None)?;
-        // A symlink above the version directory could aim the temporary file and
-        // the rename at someone else's files: write nothing then.
-        let suffix = format!("/{INSTALL_DIR}/{}", self.version);
-        let home = dir.strip_suffix(&suffix).unwrap_or(dir);
-        let real = self.run("resolve the directory", &["realpath", home, dir], None)?;
-        if (real.text().split_once('\n')).is_none_or(|(h, d)| d != format!("{h}{suffix}")) {
-            return Err(IpcError::agent_failed(format!(
-                "{dir} resolves outside the agent tree; nothing was written"
-            )));
+    /// A symlink above the version directory could aim the temporary file, the
+    /// rename, the probe and the cleanup at someone else's files: do nothing then.
+    fn check_contained(&self, home: &str, dir: &str) -> Result<(), IpcError> {
+        let real_home = self.real(if home.is_empty() { "/" } else { home })?;
+        if is_agent_tree(&real_home, &self.real(dir)?, &self.version) {
+            return Ok(());
         }
+        Err(IpcError::agent_failed(format!(
+            "{dir} resolves outside the agent tree; nothing was written"
+        )))
+    }
+
+    /// One operand per call: not every `realpath` takes two.
+    fn real(&self, path: &str) -> Result<String, IpcError> {
+        let output = self.run_checked("resolve a directory", &["realpath", path])?;
+        match output.text() {
+            real if output.success && !real.is_empty() => Ok(real),
+            _ => Err(IpcError::agent_failed(format!(
+                "realpath unavailable or could not resolve {path}"
+            ))),
+        }
+    }
+
+    fn copy(&self, bundle: &AgentBundle, dir: &str, path: &str) -> Result<(), IpcError> {
         let template = format!("{dir}/.{BINARY_NAME}.XXXXXX");
         let temp = self
             .run("create a temporary file", &["mktemp", &template], None)?
@@ -314,11 +330,12 @@ impl Installer {
     }
 
     /// Starts the agent at `path` and requires the protocol and the version this
-    /// installer is installing, within the configured deadlines.
+    /// installer is installing, within the request deadline: the distribution is
+    /// running by now, so `hello` is not given the start timeout.
     fn probe(&self, path: &str) -> Result<(), IpcError> {
         let launcher = Launcher::wsl_via(&self.program, &self.prefix, &self.distro, path);
         let client =
-            AgentClient::new(launcher).with_timeouts(self.request_timeout, self.start_timeout);
+            AgentClient::new(launcher).with_timeouts(self.request_timeout, self.request_timeout);
         client.ensure_started()?;
         match client.agent_version() {
             Some(version) if version == self.version => Ok(()),
@@ -327,14 +344,6 @@ impl Installer {
                 self.version
             ))),
         }
-    }
-
-    /// True when `dir` holds nothing but what this installer writes.
-    fn holds_only_installer_files(&self, dir: &str) -> bool {
-        let mut args = vec!["find", dir];
-        args.extend("-mindepth 1 -maxdepth 1 ! ( -type f ( -name evolgit-agent -o -name .evolgit-agent.* ) ) -print -quit".split(' '));
-        self.run_unchecked("check an older version", &args)
-            .is_ok_and(|output| output.success && output.stdout.is_empty())
     }
 
     /// The SHA-256 of `path` as `sha256sum` prints it, or `None` when it could
@@ -391,12 +400,15 @@ impl Installer {
                 continue;
             }
             let target = format!("{agents}/{name}");
-            if !self.holds_only_installer_files(&target) {
-                continue;
-            }
-            if self
-                .run_unchecked("remove an older version", &["rm", "-rf", &target])
-                .is_ok_and(|output| output.success)
+            // Only what this installer wrote, as regular files; then `rmdir`, which
+            // fails (and keeps the directory) if anything else is in there.
+            let mut args = vec!["find", &target];
+            args.extend("-mindepth 1 -maxdepth 1 -type f ( -name evolgit-agent -o -name .evolgit-agent.* ) -delete".split(' '));
+            let cleaned = self.run_unchecked("remove the files of an older version", &args);
+            if cleaned.is_ok_and(|output| output.success)
+                && self
+                    .run_unchecked("remove an older version", &["rmdir", &target])
+                    .is_ok_and(|output| output.success)
             {
                 removed.push(name.to_owned());
             }
@@ -578,6 +590,13 @@ fn failure(step: &str, output: &Output) -> IpcError {
     }
 }
 
+/// Whether the resolved version directory is the one under the resolved home.
+fn is_agent_tree(real_home: &str, real_dir: &str, version: &str) -> bool {
+    // The resolved home `/` must not turn into `//`.
+    let home = real_home.trim_end_matches('/');
+    real_dir == format!("{home}/{INSTALL_DIR}/{version}")
+}
+
 /// A name that is safe to be one path component under the install directory.
 fn is_plain_version(name: &str) -> bool {
     !name.is_empty()
@@ -592,4 +611,19 @@ fn is_plain_version(name: &str) -> bool {
 /// which is then never treated as older.
 fn version_key(version: &str) -> Option<Vec<u64>> {
     version.split('.').map(|part| part.parse().ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_agent_tree;
+
+    #[test]
+    fn the_agent_tree_is_under_the_resolved_home_even_when_the_home_is_root() {
+        let tree = "/.local/share/evolgit/agent/0.1.0";
+        assert!(is_agent_tree("/", tree, "0.1.0"));
+        let tree = "/home/u/.local/share/evolgit/agent/0.1.0";
+        assert!(is_agent_tree("/home/u", tree, "0.1.0"));
+        assert!(!is_agent_tree("/home/u", "/src/evolGit/target", "0.1.0"));
+        assert!(!is_agent_tree("/home/u", tree, "0.2.0"));
+    }
 }
