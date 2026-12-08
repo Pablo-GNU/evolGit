@@ -82,5 +82,9 @@
   {
     "code": "tool_owned_distribution",
     "message": "docker-desktop is managed by Docker Desktop and cannot be used with EvolGit"
+  },
+  {
+    "code": "wsl_list_failed",
+    "message": "wsl.exe --list --verbose: failed: the service is not running"
   }
 ]

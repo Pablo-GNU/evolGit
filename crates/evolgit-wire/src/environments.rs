@@ -37,6 +37,9 @@ pub enum EnvironmentStateDto {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AgentStatusDto {
     NotEnabled,
+    /// Not enabled and nothing known about its agent: the distribution is
+    /// stopped (checking would start it) or it could not be checked.
+    NotChecked,
     /// Enabled, but the agent is missing or out of date: enable it again.
     InstallNeeded,
     Starting,
@@ -108,6 +111,32 @@ pub enum EnableEnvironmentDto {
         confirmation: String,
     },
     Enabled {
+        environment: EnvironmentEntryDto,
+    },
+}
+
+/// The answer of `install_agent`: the plan when the call carried no valid
+/// confirmation (nothing was done), the environment once the agent is
+/// installed. Installing never enables the distribution.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum InstallAgentDto {
+    Plan {
+        distro: String,
+        /// The distribution is stopped and installing will start it.
+        will_start: bool,
+        agent_version: String,
+        /// Where the agent will be installed; `~` is the distribution's home.
+        agent_path: String,
+        /// Send it back to `install_agent` to confirm. Single use; a
+        /// confirmation of `enable_environment` does not work here.
+        confirmation: String,
+    },
+    Installed {
         environment: EnvironmentEntryDto,
     },
 }

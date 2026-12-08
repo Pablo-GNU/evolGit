@@ -11,6 +11,7 @@
     "allow-list-environments",
     "allow-rescan-environments",
     "allow-enable-environment",
+    "allow-install-agent",
     "allow-disable-environment",
     "dialog:allow-open"
   ]

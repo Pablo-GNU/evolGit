@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createMockEnvironments } from "./mock-environments";
-import type { EnableEnvironmentDto, EnvironmentEntryDto } from "./types";
+import type { EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto } from "./types";
 
 const fast = { delayMs: 0, enableMs: 20 };
 const value = <T>(result: { ok: true; value: T } | { ok: false; error: unknown }): T => {
@@ -18,7 +18,7 @@ it("lists a Windows host with one distribution per agent status, hiding tool-own
   const shown = value(await mock.listEnvironments(false));
   expect(shown[0]).toMatchObject({ name: "Windows", kind: "native" });
   expect(new Set(shown.map((entry) => entry.agent?.status))).toEqual(
-    new Set([undefined, "ready", "not_enabled", "install_needed", "starting", "failed"]));
+    new Set([undefined, "ready", "not_enabled", "not_checked", "install_needed", "starting", "failed"]));
   expect(named(shown, "docker-desktop")).toBeUndefined();
   expect(named(value(await mock.rescanEnvironments(true)), "docker-desktop")).toBeDefined();
 });
@@ -163,4 +163,52 @@ it("answers wsl_unavailable for a Windows without WSL", async () => {
   const mock = createMockEnvironments("nowsl", fast);
   expect(await mock.listEnvironments(false)).toMatchObject({ ok: false, error: { code: "wsl_unavailable" } });
   expect(await mock.rescanEnvironments(false)).toMatchObject({ ok: false, error: { code: "wsl_unavailable" } });
+});
+
+const installPlan = (answer: InstallAgentDto) => {
+  if (answer.outcome !== "plan") throw new Error("expected a plan");
+  return answer;
+};
+
+it("installs the agent without enabling: plan first, its own single-use token, the distribution stays off", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  const before = named(value(await mock.listEnvironments(false)), "Gentoo");
+  expect(before).toMatchObject({ enabled: false, state: "stopped", agent: { status: "not_checked" } });
+  expect(before).not.toHaveProperty("agentVersion");
+
+  const { confirmation, willStart } = installPlan(value(await mock.installAgent("Gentoo")));
+  expect(willStart).toBe(true);
+  // An enabling's plan does not confirm an install, and nothing was done.
+  const enabling = plan(value(await mock.enableEnvironment("Gentoo")));
+  expect(installPlan(value(await mock.installAgent("Gentoo", enabling.confirmation))).confirmation).not.toBe(enabling.confirmation);
+  expect(mock.isEnabled("Gentoo")).toBe(false);
+
+  const fresh = installPlan(value(await mock.installAgent("Gentoo"))).confirmation;
+  expect(fresh).not.toBe(confirmation);
+  const done = value(await mock.installAgent("Gentoo", fresh));
+  expect(done).toMatchObject({ outcome: "installed", environment: { name: "Gentoo", enabled: false, state: "running", agent: { status: "not_enabled" }, agentVersion: "0.1.0", agentUpdateAvailable: false } });
+  expect(mock.isEnabled("Gentoo")).toBe(false);
+  expect(named(value(await mock.listEnvironments(false)), "Gentoo")).toMatchObject({ enabled: false, agent: { status: "not_enabled" }, agentVersion: "0.1.0" });
+  // Single use.
+  expect(installPlan(value(await mock.installAgent("Gentoo", fresh))).confirmation).not.toBe(fresh);
+});
+
+it("keeps an enabled distribution enabled when its agent is installed again", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  const { confirmation } = installPlan(value(await mock.installAgent("Debian")));
+  const done = value(await mock.installAgent("Debian", confirmation));
+  expect(done).toMatchObject({ outcome: "installed", environment: { enabled: true, agent: { status: "ready" } } });
+  expect(mock.isEnabled("Debian")).toBe(true);
+});
+
+it("refuses install_agent like enable_environment: tool-owned by name, Linux, no WSL, unknown, failing", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  for (const confirmation of [undefined, "mock-token-1"]) {
+    expect(await mock.installAgent("Docker-Desktop", confirmation)).toMatchObject({ ok: false, error: { code: "tool_owned_distribution" } });
+  }
+  expect(await mock.installAgent("NoSuch")).toMatchObject({ ok: false, error: { code: "distro_not_found" } });
+  const { confirmation } = installPlan(value(await mock.installAgent("Arch")));
+  expect(await mock.installAgent("Arch", confirmation)).toMatchObject({ ok: false, error: { code: "agent_failed" } });
+  expect(await createMockEnvironments("linux", fast).installAgent("docker-desktop")).toMatchObject({ ok: false, error: { code: "wsl_unavailable" } });
+  expect(await createMockEnvironments("nowsl", fast).installAgent("Debian")).toMatchObject({ ok: false, error: { code: "wsl_unavailable" } });
 });

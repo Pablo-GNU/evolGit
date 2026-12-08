@@ -13,6 +13,7 @@ import {
   type FileChangeDto,
   type GitDto,
   type GroupsDto,
+  type InstallAgentDto,
   type IpcError,
   type LocationDto,
   type PathDto,
@@ -121,7 +122,7 @@ const isFailedAgent = object<Extract<AgentStatusDto, { status: "failed" }>>({
   status: oneOf("failed"), code: string, message: string,
 });
 const isOtherAgent = object<Exclude<AgentStatusDto, { status: "failed" }>>({
-  status: oneOf("not_enabled", "install_needed", "starting", "ready"),
+  status: oneOf("not_enabled", "not_checked", "install_needed", "starting", "ready"),
 });
 const isAgentStatus: Guard<AgentStatusDto> = (value): value is AgentStatusDto =>
   isFailedAgent(value) || isOtherAgent(value);
@@ -158,6 +159,20 @@ const isEnabled = object<Extract<EnableEnvironmentDto, { outcome: "enabled" }>>(
 });
 const isEnableEnvironment: Guard<EnableEnvironmentDto> = (value): value is EnableEnvironmentDto =>
   isPlan(value) || isEnabled(value);
+
+const isInstallPlan = object<Extract<InstallAgentDto, { outcome: "plan" }>>({
+  outcome: oneOf("plan"),
+  distro: string,
+  willStart: boolean,
+  agentVersion: string,
+  agentPath: string,
+  confirmation: string,
+});
+const isInstalled = object<Extract<InstallAgentDto, { outcome: "installed" }>>({
+  outcome: oneOf("installed"), environment: isEnvironmentEntry,
+});
+const isInstallAgent: Guard<InstallAgentDto> = (value): value is InstallAgentDto =>
+  isInstallPlan(value) || isInstalled(value);
 
 const isReason = object<ReasonDto>({ reason: { optional: string } });
 const isWorktree = object<WorktreeDto>({
@@ -216,3 +231,5 @@ export const parseEnvironmentEntryDto = (value: unknown): EnvironmentEntryDto =>
   parse(value, isEnvironmentEntry, "EnvironmentEntryDto");
 export const parseEnableEnvironmentDto = (value: unknown): EnableEnvironmentDto =>
   parse(value, isEnableEnvironment, "EnableEnvironmentDto");
+export const parseInstallAgentDto = (value: unknown): InstallAgentDto =>
+  parse(value, isInstallAgent, "InstallAgentDto");

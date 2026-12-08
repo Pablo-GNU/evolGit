@@ -155,6 +155,7 @@ export const mockIpcClient: IpcClient = {
   listEnvironments: (includeToolOwned) => environments().listEnvironments(includeToolOwned),
   rescanEnvironments: (includeToolOwned) => environments().rescanEnvironments(includeToolOwned),
   enableEnvironment: (name, confirmation) => environments().enableEnvironment(name, confirmation),
+  installAgent: (name, confirmation) => environments().installAgent(name, confirmation),
   disableEnvironment: (name) => environments().disableEnvironment(name),
   async pickFolder() {
     await delay();

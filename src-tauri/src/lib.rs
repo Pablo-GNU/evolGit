@@ -25,6 +25,7 @@ pub fn run() -> tauri::Result<()> {
             commands::list_environments,
             commands::rescan_environments,
             commands::enable_environment,
+            commands::install_agent,
             commands::disable_environment
         ])
         .run(tauri::generate_context!())

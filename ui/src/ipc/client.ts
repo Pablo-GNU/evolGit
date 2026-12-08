@@ -1,11 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseIpcError, parseRepositoryDto, parseWorktreeDto,
+  parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseRepositoryDto, parseWorktreeDto,
   parseWorktreeStatusDto,
 } from "./guards";
 import type {
-  EnableEnvironmentDto, EnvironmentEntryDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+  EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto,
 } from "./types";
 
 // Command failures are data, not rejected promises. The picker returns null on
@@ -21,6 +21,9 @@ export interface IpcClient {
   rescanEnvironments(includeToolOwned: boolean): Promise<IpcResult<EnvironmentEntryDto[]>>;
   // Without a confirmation the answer is a plan and nothing was done; the plan's token confirms it.
   enableEnvironment(name: string, confirmation?: string): Promise<IpcResult<EnableEnvironmentDto>>;
+  // Installs or reinstalls the agent WITHOUT enabling the distribution. Same two steps as enableEnvironment, with
+  // its own confirmations.
+  installAgent(name: string, confirmation?: string): Promise<IpcResult<InstallAgentDto>>;
   disableEnvironment(name: string): Promise<IpcResult<void>>;
   pickFolder(): Promise<string | null>;
 }
@@ -68,6 +71,8 @@ export const tauriIpcClient: IpcClient = {
   rescanEnvironments: (includeToolOwned) => command("rescan_environments", { includeToolOwned }, parseEntries),
   enableEnvironment: (name, confirmation) => command(
     "enable_environment", confirmation === undefined ? { name } : { name, confirmation }, parseEnableEnvironmentDto),
+  installAgent: (name, confirmation) => command(
+    "install_agent", confirmation === undefined ? { name } : { name, confirmation }, parseInstallAgentDto),
   disableEnvironment: (name) => command("disable_environment", { name }, parseAcknowledgement),
   async pickFolder() {
     try {

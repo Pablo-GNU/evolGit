@@ -20,8 +20,8 @@ use serde::Serialize;
 use super::{
     dto::{
         AgentStatusDto, BranchDto, BranchHeadDto, EnableEnvironmentDto, EnvironmentDto,
-        EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto, RepositoryDto,
-        WarningDto, WorktreeDto, WorktreeStatusDto,
+        EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto, InstallAgentDto,
+        RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -253,6 +253,7 @@ fn error_fixture() {
         IpcError::tool_owned_distribution(
             "docker-desktop is managed by Docker Desktop and cannot be used with EvolGit",
         ),
+        IpcError::wsl_list_failed("wsl.exe --list --verbose: failed: the service is not running"),
     ]);
     assert_fixture("errors.json", errors);
 }
@@ -319,7 +320,7 @@ fn debian() -> EnvironmentEntryDto {
 
 #[test]
 fn environment_fixtures() {
-    use AgentStatusDto::{Failed, InstallNeeded, NotEnabled, Ready, Starting};
+    use AgentStatusDto::{Failed, InstallNeeded, NotChecked, NotEnabled, Ready, Starting};
     use EnvironmentStateDto::{Other, Running, Stopped};
     let host = EnvironmentEntryDto {
         name: "Windows".into(),
@@ -361,7 +362,7 @@ fn environment_fixtures() {
         vec![
             EnvironmentEntryDto {
                 hidden_tool_owned: Some(0),
-                ..host
+                ..host.clone()
             },
             debian(),
             // Disabled, but this app installed its agent there.
@@ -382,6 +383,51 @@ fn environment_fixtures() {
                 tool_owned: true,
                 owner: Some("Docker Desktop".into()),
                 ..wsl_entry("docker-desktop", Running, 2, false, false, NotEnabled)
+            },
+        ],
+    );
+    // What the read-only check reports for distributions that are not enabled.
+    assert_fixture(
+        "environments-checked.json",
+        vec![
+            EnvironmentEntryDto {
+                hidden_tool_owned: Some(0),
+                ..host
+            },
+            // Running, checked, nothing installed: not enabled and no version.
+            wsl_entry("Debian", Running, 2, true, false, NotEnabled),
+            // Running, checked, an older agent installed.
+            with_agent(
+                wsl_entry("Ubuntu-24.04", Running, 2, false, false, NotEnabled),
+                "0.0.0-older",
+                true,
+                None,
+            ),
+            // Stopped: not checked, because checking would start it.
+            wsl_entry("Gentoo", Stopped, 2, false, false, NotChecked),
+        ],
+    );
+    // Installing the agent enables nothing: the environment stays not enabled.
+    assert_fixture(
+        "install-agent.json",
+        [
+            InstallAgentDto::Plan {
+                distro: "Ubuntu-24.04".into(),
+                will_start: true,
+                agent_version: "0.0.0".into(),
+                agent_path: "~/.local/share/evolgit/agent/0.0.0/evolgit-agent".into(),
+                confirmation: "8d2b6f41c07e93a5b1d4e6f208c5a739".into(),
+            },
+            InstallAgentDto::Installed {
+                environment: EnvironmentEntryDto {
+                    state: Running,
+                    ..with_agent(
+                        wsl_entry("Ubuntu-24.04", Stopped, 2, false, false, NotEnabled),
+                        "0.0.0",
+                        false,
+                        None,
+                    )
+                },
             },
         ],
     );

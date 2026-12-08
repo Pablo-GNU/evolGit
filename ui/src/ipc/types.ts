@@ -39,7 +39,9 @@ export interface RepositoryDto {
 // Environment list (src-tauri/src/ipc/environments.rs, fixtures environments.json and
 // enable-environment.json). The host entry has no `agent`; `wslVersion` is absent for it.
 export type AgentStatusDto =
-  | { status: "not_enabled" | "install_needed" | "starting" | "ready" }
+  // "not_checked": not enabled, nothing known about its agent (stopped, so looking would start it, or
+  // the read-only check failed). Not enabled with no `agentVersion` is "not installed".
+  | { status: "not_enabled" | "not_checked" | "install_needed" | "starting" | "ready" }
   | { status: "failed"; code: string; message: string };
 
 export interface EnvironmentEntryDto {
@@ -80,6 +82,22 @@ export type EnableEnvironmentDto =
     confirmation: string;
   }
   | { outcome: "enabled"; environment: EnvironmentEntryDto };
+
+// install_agent answers like enable_environment, but installing never enables the distribution:
+// the plan when the call carried no valid confirmation, the environment (still not enabled) once installed.
+// A confirmation of enable_environment does not confirm an install, nor the other way round.
+export type InstallAgentDto =
+  | {
+    outcome: "plan";
+    distro: string;
+    willStart: boolean;
+    agentVersion: string;
+    // `~` is the distribution's home.
+    agentPath: string;
+    // Single use: send it back to install_agent to confirm.
+    confirmation: string;
+  }
+  | { outcome: "installed"; environment: EnvironmentEntryDto };
 
 export interface ReasonDto {
   reason?: string;
@@ -170,6 +188,8 @@ export const ipcErrorCodes = [
   "linux_path_on_windows",
   // A tool-owned distribution (Docker Desktop...) is never enabled.
   "tool_owned_distribution",
+  // wsl.exe exists but listing the distributions failed (wsl_unavailable means it does not exist).
+  "wsl_list_failed",
 ] as const;
 
 export type IpcErrorCode = (typeof ipcErrorCodes)[number];

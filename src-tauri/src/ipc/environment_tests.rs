@@ -7,16 +7,17 @@
 
 use std::{fs, path::Path, thread, time::Duration};
 
-use evolgit_agent_client::{AgentClient, Launcher, AGENT_VERSION};
+use evolgit_agent_client::{AgentBundle, AgentClient, Launcher, AGENT_VERSION};
 use evolgit_core::Host;
 
 use super::{
     dto::{
         AgentStatusDto, EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto,
-        EnvironmentKindDto, EnvironmentStateDto, GitDto,
+        EnvironmentKindDto, EnvironmentStateDto, GitDto, InstallAgentDto,
     },
     environments::{
-        disable_environment, enable_environment, list_environments, rescan_environments,
+        disable_environment, enable_environment, install_agent, list_environments,
+        rescan_environments,
     },
     handlers::{close_repository, list_worktrees, open_repository, AppState, WslAgents},
     tests::{assert_code, path_string, wsl::agent_binary, TempDir},
@@ -37,6 +38,7 @@ shift 3
 printf '%s %s\n' "$distro" "$1" >> "$state/calls.log"
 export HOME="$state/home"
 [ "$1" = sync ] && exit 0
+[ -e "$state/probe-fails" ] && [ "$1" = printenv ] && { echo "wsl: could not run printenv" >&2; exit 1; }
 if [ -e "$state/gate" ] && [ "$1" = printenv ]; then
   touch "$state/reached"
   while [ ! -e "$state/release" ]; do sleep 0.01; done
@@ -209,8 +211,10 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
             "kali-linux"
         ]
     );
-    // Listing never runs anything inside a distribution.
-    assert!(fake.calls().is_empty());
+    // Listing only reads, and only inside the one running distribution (the
+    // stopped ones are not touched, the tool-owned one is not ours to look at).
+    assert!(!fake.calls().is_empty());
+    assert!(fake.calls().iter().all(|call| call.starts_with("Debian ")));
 }
 
 #[test]
@@ -346,7 +350,9 @@ fn an_agent_that_has_to_be_installed_again_has_no_known_version() {
     assert_eq!(debian.agent, Some(AgentStatusDto::InstallNeeded));
     assert_unknown_agent(debian);
 
-    // Nothing was installed again: disabling must not bring the old version back.
+    // Nothing was installed again: disabling must not bring the old version
+    // back. (The agent really is gone, which is what the probe then finds.)
+    fs::remove_dir_all(fake.state().join("home/.local")).unwrap();
     disable_environment(&state, "Debian".into()).unwrap();
     let entries = list_environments(&state, false).unwrap();
     let debian = entry(&entries, "Debian");
@@ -360,6 +366,7 @@ fn a_tool_owned_distribution_names_its_owner_and_is_never_enabled() {
     let state = fake.app();
 
     let entries = list_environments(&state, true).unwrap();
+    let calls_after_listing = fake.calls();
 
     let docker = entry(&entries, "docker-desktop");
     assert!(docker.tool_owned);
@@ -384,8 +391,9 @@ fn a_tool_owned_distribution_names_its_owner_and_is_never_enabled() {
         refusals.push(error.message);
     }
     assert!(refusals[0].contains("Docker Desktop"), "{}", refusals[0]);
-    // Nothing ran in any distribution (not even a listing was needed), nothing was enabled.
-    assert!(fake.calls().is_empty());
+    // Nothing more ran in any distribution (not even a listing was needed),
+    // nothing was enabled.
+    assert_eq!(fake.calls(), calls_after_listing);
     assert!(!fake.state().join("home/.local").exists());
     let entries = list_environments(&state, true).unwrap();
     assert!(!entry(&entries, "docker-desktop").enabled);
@@ -500,8 +508,9 @@ fn a_failing_or_unreadable_listing_is_an_explicit_error() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
     fs::write(fake.state().join("list-fails"), "").unwrap();
+    // wsl.exe exists and answered with a failure: not "WSL is missing".
     let error = list_environments(&state, false).unwrap_err();
-    assert_eq!(error.code, "wsl_unavailable");
+    assert_eq!(error.code, "wsl_list_failed");
     assert!(
         error.message.contains("service is not running"),
         "{}",
@@ -510,7 +519,7 @@ fn a_failing_or_unreadable_listing_is_an_explicit_error() {
 
     fs::remove_file(fake.state().join("list-fails")).unwrap();
     fs::write(fake.state().join("list.bin"), [0xFF, 0xFE, 0x41]).unwrap();
-    assert_code(rescan_environments(&state, false), "wsl_unavailable");
+    assert_code(rescan_environments(&state, false), "wsl_list_failed");
 
     let missing = AppState::default()
         .with_host(Host::Windows)
@@ -621,9 +630,10 @@ fn confirming_installs_the_agent_starts_it_and_serves_the_distribution() {
     let entries = list_environments(&state, false).unwrap();
     assert_eq!(entry(&entries, "Debian").agent, Some(AgentStatusDto::Ready));
     assert!(entry(&entries, "Debian").enabled);
+    // Stopped, nothing known about it, and checking would start it.
     assert_eq!(
         entry(&entries, "Ubuntu-24.04").agent,
-        Some(AgentStatusDto::NotEnabled)
+        Some(AgentStatusDto::NotChecked)
     );
 
     let opened = open_repository(&state, unc("Debian", &main)).unwrap();
@@ -1184,7 +1194,7 @@ fn a_recoverable_error_before_the_install_keeps_the_confirmation() {
     fs::write(fake.state().join("list-fails"), "").unwrap();
     assert_code(
         enable_environment(&state, "Debian".into(), token.clone()),
-        "wsl_unavailable",
+        "wsl_list_failed",
     );
     fs::remove_file(fake.state().join("list-fails")).unwrap();
 
@@ -1222,4 +1232,481 @@ fn a_rescan_during_the_install_is_not_overwritten_by_the_inferred_running_state(
     });
     let entries = list_environments(&state, false).unwrap();
     assert_eq!(entry(&entries, "Ubuntu-24.04").state, stopped);
+}
+
+/// Asks `install_agent` for a plan.
+fn install_plan(state: &AppState, name: &str, token: Option<String>) -> (String, bool) {
+    match install_agent(state, name.into(), token).unwrap() {
+        InstallAgentDto::Plan {
+            confirmation,
+            will_start,
+            ..
+        } => (confirmation, will_start),
+        other => panic!("expected a plan, got {other:?}"),
+    }
+}
+
+/// Plans, then confirms with the token the plan returned.
+fn install(state: &AppState, name: &str) -> EnvironmentEntryDto {
+    let (confirmation, _) = install_plan(state, name, None);
+    match install_agent(state, name.into(), Some(confirmation)).unwrap() {
+        InstallAgentDto::Installed { environment } => environment,
+        other => panic!("expected the environment, got {other:?}"),
+    }
+}
+
+/// What the probe is allowed to run in a distribution: nothing that writes.
+const READ_ONLY: [&str; 4] = ["printenv", "find", "sha256sum", "cat"];
+
+/// An agent of `version` as the installer leaves it: the file and its marker.
+fn leave_installed(fake: &Fake, version: &str) {
+    let dir = fake
+        .state()
+        .join(format!("home/.local/share/evolgit/agent/{version}"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("evolgit-agent"), format!("agent {version}")).unwrap();
+    let sha = AgentBundle::open(dir.join("evolgit-agent")).unwrap();
+    fs::write(
+        dir.join(".evolgit-installed"),
+        format!("{}\n", sha.sha256()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn installing_without_confirmation_returns_the_plan_and_does_nothing() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+
+    let stopped = install_agent(&state, "ubuntu-24.04".into(), None).unwrap();
+    let running = install_agent(&state, "Debian".into(), None).unwrap();
+
+    let InstallAgentDto::Plan {
+        distro,
+        will_start,
+        agent_version,
+        agent_path,
+        confirmation,
+    } = stopped
+    else {
+        panic!("expected a plan");
+    };
+    assert_eq!(distro, "Ubuntu-24.04");
+    assert!(will_start);
+    assert_eq!(agent_version, AGENT_VERSION);
+    assert_eq!(
+        agent_path,
+        format!("~/.local/share/evolgit/agent/{AGENT_VERSION}/evolgit-agent")
+    );
+    assert_eq!(confirmation.len(), 32);
+    assert!(matches!(
+        running,
+        InstallAgentDto::Plan {
+            will_start: false,
+            ..
+        }
+    ));
+    assert!(fake.calls().is_empty());
+    assert!(!fake.state().join("home/.local").exists());
+}
+
+#[test]
+fn confirming_installs_the_agent_and_does_not_enable_the_distribution() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = fake.app();
+
+    let installed = install(&state, "ubuntu-24.04");
+
+    assert!(fake.installed_agent().is_file());
+    assert!(fake
+        .calls()
+        .iter()
+        .all(|call| call.starts_with("Ubuntu-24.04 ")));
+    // Installed, and still not enabled: no client, no status other than "not enabled".
+    assert_eq!(installed.name, "Ubuntu-24.04");
+    assert!(!installed.enabled);
+    assert_eq!(installed.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(installed.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(installed.agent_update_available, Some(false));
+    assert_eq!(installed.git, None);
+    // Installing started it.
+    assert_eq!(installed.state, EnvironmentStateDto::Running);
+    assert!(state.wsl.get("Ubuntu-24.04").is_none());
+    let entries = list_environments(&state, false).unwrap();
+    let ubuntu = entry(&entries, "Ubuntu-24.04");
+    assert!(!ubuntu.enabled);
+    assert_eq!(ubuntu.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(ubuntu.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(ubuntu.state, EnvironmentStateDto::Running);
+    // Not routable: the path is still not the agent's.
+    assert!(open_repository(&state, unc("Ubuntu-24.04", &main)).is_err());
+    // Installing again is a no-op that still enables nothing.
+    assert!(!install(&state, "Ubuntu-24.04").enabled);
+    assert!(state.wsl.get("Ubuntu-24.04").is_none());
+}
+
+#[test]
+fn installing_on_an_enabled_distribution_leaves_it_enabled_and_its_client_alone() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = fake.app();
+    enable(&state, "Debian");
+    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+
+    let reinstalled = install(&state, "Debian");
+
+    assert!(reinstalled.enabled);
+    assert_eq!(reinstalled.agent, Some(AgentStatusDto::Ready));
+    assert!(list_worktrees(&state, open.id).is_ok());
+}
+
+#[test]
+fn an_install_token_and_an_enable_token_do_not_work_for_each_other() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    let (install_token, _) = install_plan(&state, "Debian", None);
+
+    // Not a token, a made-up one, the other command's: each is a plan again.
+    let enable_token = match enable_environment(&state, "Debian".into(), None).unwrap() {
+        EnableEnvironmentDto::Plan { confirmation, .. } => confirmation,
+        other => panic!("expected a plan, got {other:?}"),
+    };
+    // Planning one replaced the other's pending token.
+    let again = install_plan(&state, "Debian", Some(install_token.clone())).0;
+    assert_ne!(again, install_token);
+    for wrong in ["", "confirm-1", enable_token.as_str()] {
+        install_plan(&state, "Debian", Some(wrong.into()));
+    }
+    let latest = install_plan(&state, "Debian", None).0;
+    assert!(matches!(
+        enable_environment(&state, "Debian".into(), Some(latest.clone())).unwrap(),
+        EnableEnvironmentDto::Plan { .. }
+    ));
+    assert!(fake.calls().is_empty());
+    assert!(!fake.installed_agent().exists());
+
+    // The enable plan just issued is no use to install_agent either.
+    let enable_token = match enable_environment(&state, "Debian".into(), None).unwrap() {
+        EnableEnvironmentDto::Plan { confirmation, .. } => confirmation,
+        other => panic!("expected a plan, got {other:?}"),
+    };
+    install_plan(&state, "Debian", Some(enable_token));
+    assert!(fake.calls().is_empty());
+
+    // The install plan's own token installs, once, and enables nothing.
+    let (token, _) = install_plan(&state, "Debian", None);
+    assert!(matches!(
+        install_agent(&state, "Debian".into(), Some(token.clone())).unwrap(),
+        InstallAgentDto::Installed { .. }
+    ));
+    assert!(fake.installed_agent().is_file());
+    install_plan(&state, "Debian", Some(token));
+    assert!(state.wsl.get("Debian").is_none());
+}
+
+#[test]
+fn installing_refuses_a_tool_owned_distribution_by_name_and_a_linux_host() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    for (name, confirmation) in [
+        ("docker-desktop", None),
+        (
+            "Docker-Desktop",
+            Some("0123456789abcdef0123456789abcdef".to_owned()),
+        ),
+        ("rancher-desktop-data", None),
+    ] {
+        let error = install_agent(&state, name.into(), confirmation).unwrap_err();
+        assert_eq!(error.code, "tool_owned_distribution", "{name}");
+    }
+    assert!(fake.calls().is_empty());
+    let linux = AppState::default().with_host(Host::Linux);
+    assert_code(
+        install_agent(&linux, "docker-desktop".into(), None),
+        "wsl_unavailable",
+    );
+    assert_code(
+        install_agent(&linux, "Debian".into(), None),
+        "wsl_unavailable",
+    );
+    assert_code(
+        install_agent(&state, "NoSuchDistro".into(), None),
+        "distro_not_found",
+    );
+}
+
+#[test]
+fn a_failed_install_installs_nothing_and_a_recoverable_error_keeps_the_token() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let not_an_agent = temp.0.join("evolgit-agent");
+    fs::write(&not_an_agent, "#!/bin/sh\nexit 1\n").unwrap();
+    let state = fake.app_with_bundle(&not_an_agent);
+    let (token, _) = install_plan(&state, "Debian", None);
+    assert_code(
+        install_agent(&state, "Debian".into(), Some(token)),
+        "agent_failed",
+    );
+    assert!(!fake.installed_agent().exists());
+    assert!(state.wsl.get("Debian").is_none());
+
+    // The listing fails before the install: the confirmation still works, once.
+    let state = fake.app();
+    let (token, _) = install_plan(&state, "Debian", None);
+    fs::write(fake.state().join("list-fails"), "").unwrap();
+    assert_code(
+        install_agent(&state, "Debian".into(), Some(token.clone())),
+        "wsl_list_failed",
+    );
+    fs::remove_file(fake.state().join("list-fails")).unwrap();
+    assert!(matches!(
+        install_agent(&state, "Debian".into(), Some(token.clone())).unwrap(),
+        InstallAgentDto::Installed { .. }
+    ));
+    install_plan(&state, "Debian", Some(token));
+}
+
+#[test]
+fn installing_runs_one_at_a_time_with_enabling_and_shows_the_agent_as_starting() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    list_environments(&state, false).unwrap();
+    fs::write(fake.state().join("gate"), "").unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let installing = scope.spawn(|| install_agent(&state, "Debian".into(), Some(token)));
+        wait_for(&fake.state().join("reached"));
+
+        let entries = list_environments(&state, false).unwrap();
+        assert_eq!(
+            entry(&entries, "Debian").agent,
+            Some(AgentStatusDto::Starting)
+        );
+        // Neither another install nor an enabling may start meanwhile.
+        let (second, _) = install_plan(&state, "Debian", None);
+        let error = install_agent(&state, "Debian".into(), Some(second)).unwrap_err();
+        assert_eq!(error.code, "agent_failed");
+        assert!(error.message.contains("already being"), "{}", error.message);
+        let EnableEnvironmentDto::Plan { confirmation, .. } =
+            enable_environment(&state, "Debian".into(), None).unwrap()
+        else {
+            panic!("expected a plan");
+        };
+        let error = enable_environment(&state, "Debian".into(), Some(confirmation)).unwrap_err();
+        assert!(error.message.contains("already being"), "{}", error.message);
+
+        fs::write(fake.state().join("release"), "").unwrap();
+        assert!(matches!(
+            installing.join().unwrap().unwrap(),
+            InstallAgentDto::Installed { .. }
+        ));
+    });
+
+    // Nothing was enabled by any of them.
+    let entries = list_environments(&state, false).unwrap();
+    assert!(!entry(&entries, "Debian").enabled);
+    assert_eq!(
+        entry(&entries, "Debian").agent,
+        Some(AgentStatusDto::NotEnabled)
+    );
+    assert!(state.wsl.get("Debian").is_none());
+}
+
+#[test]
+fn a_disabling_wins_over_an_install_that_has_not_started_and_kills_its_token() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    // Before the confirmation: its token is dead.
+    let (token, _) = install_plan(&state, "Debian", None);
+    disable_environment(&state, "Debian".into()).unwrap();
+    install_plan(&state, "Debian", Some(token));
+
+    // After it was consumed, while the call still lists: the call ends, nothing ran.
+    let (token, _) = install_plan(&state, "Debian", None);
+    fs::write(fake.state().join("gate-list"), "").unwrap();
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let installing = scope.spawn(|| install_agent(&state, "Debian".into(), Some(token)));
+        wait_for(&fake.state().join("reached"));
+        disable_environment(&state, "Debian".into()).unwrap();
+        fs::write(fake.state().join("release"), "").unwrap();
+        let error = installing.join().unwrap().unwrap_err();
+        assert!(error.message.contains("disabled"), "{}", error.message);
+    });
+    assert!(fake.calls().is_empty(), "something ran in the distribution");
+    assert!(!fake.installed_agent().exists());
+    assert!(state.wsl.get("Debian").is_none());
+}
+
+#[test]
+fn a_disabling_during_an_install_cannot_enable_anything_and_the_agent_stays_installed() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    list_environments(&state, false).unwrap();
+    fs::write(fake.state().join("gate"), "").unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let installing = scope.spawn(|| install_agent(&state, "Debian".into(), Some(token)));
+        wait_for(&fake.state().join("reached"));
+        disable_environment(&state, "debian".into()).unwrap();
+        fs::write(fake.state().join("release"), "").unwrap();
+        // The install had started: it ends, installed, and registers no client.
+        assert!(installing.join().unwrap().is_ok());
+    });
+    assert!(fake.installed_agent().is_file());
+    assert!(state.wsl.get("Debian").is_none());
+    let entries = list_environments(&state, false).unwrap();
+    assert!(!entry(&entries, "Debian").enabled);
+    // A later enabling is a fresh one.
+    fs::remove_file(fake.state().join("gate")).unwrap();
+    assert!(enable(&state, "Debian").enabled);
+}
+
+#[test]
+fn a_running_distribution_that_is_not_enabled_is_checked_read_only() {
+    let fake = Fake::new(LISTING);
+    leave_installed(&fake, "0.0.9");
+    let home = fake.state().join("home");
+    let state = fake.app();
+
+    let entries = list_environments(&state, true).unwrap();
+
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+    assert!(!debian.enabled);
+    assert_eq!(debian.agent_version.as_deref(), Some("0.0.9"));
+    assert_eq!(debian.agent_update_available, Some(true));
+    assert_eq!(debian.git, None);
+    // Only the running, non-tool-owned, not enabled distribution was looked at,
+    // and only by reading.
+    let calls = fake.calls();
+    assert!(!calls.is_empty());
+    for call in &calls {
+        let (distro, program) = call.split_once(' ').unwrap();
+        assert_eq!(distro, "Debian", "{call}");
+        assert!(READ_ONLY.contains(&program), "{call}");
+    }
+    assert!(!fs::read_dir(home.join(".local/share/evolgit/agent/0.0.9"))
+        .unwrap()
+        .any(|file| file.unwrap().file_name().to_string_lossy().contains("XXXX")));
+    // Stopped: not checked, because checking would start it. Tool-owned: left alone.
+    for name in ["Ubuntu-24.04", "kali-linux"] {
+        let stopped = entry(&entries, name);
+        assert_eq!(stopped.agent, Some(AgentStatusDto::NotChecked), "{name}");
+        assert_unknown_agent(stopped);
+    }
+    assert_eq!(
+        entry(&entries, "docker-desktop").agent,
+        Some(AgentStatusDto::NotEnabled)
+    );
+}
+
+#[test]
+fn nothing_installed_in_a_running_distribution_is_not_installed_not_unchecked() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+
+    let entries = list_environments(&state, false).unwrap();
+
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+    assert_unknown_agent(debian);
+    // Looking never creates anything.
+    assert!(!fake.state().join("home/.local").exists());
+}
+
+#[test]
+fn the_check_happens_on_list_and_rescan_and_the_list_reuses_it_until_a_rescan() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    list_environments(&state, false).unwrap();
+    let after_first = fake.calls().len();
+    assert!(after_first > 0);
+
+    // The same detection answers again: nothing is run again.
+    leave_installed(&fake, AGENT_VERSION);
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(fake.calls().len(), after_first);
+    assert_unknown_agent(entry(&entries, "Debian"));
+
+    // A rescan looks again and sees what is there now.
+    let entries = rescan_environments(&state, false).unwrap();
+    assert!(fake.calls().len() > after_first);
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(false));
+    // The list now answers from that rescan.
+    let before = fake.calls().len();
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(fake.calls().len(), before);
+    assert_eq!(
+        entry(&entries, "Debian").agent_version.as_deref(),
+        Some(AGENT_VERSION)
+    );
+}
+
+#[test]
+fn a_distribution_that_started_running_is_checked_by_the_next_rescan() {
+    let fake = Fake::new(LISTING);
+    leave_installed(&fake, "0.0.9");
+    let state = fake.app();
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(
+        entry(&entries, "Ubuntu-24.04").agent,
+        Some(AgentStatusDto::NotChecked)
+    );
+
+    fake.list(&LISTING.replacen("Stopped", "Running", 1));
+    let entries = rescan_environments(&state, false).unwrap();
+
+    let ubuntu = entry(&entries, "Ubuntu-24.04");
+    assert_eq!(ubuntu.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(ubuntu.agent_version.as_deref(), Some("0.0.9"));
+}
+
+#[test]
+fn a_check_that_fails_is_not_checked_and_does_not_fail_the_listing() {
+    let fake = Fake::new(LISTING);
+    fs::write(fake.state().join("probe-fails"), "").unwrap();
+    let state = fake.app();
+
+    let entries = list_environments(&state, false).unwrap();
+
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
+    assert_unknown_agent(debian);
+    assert_eq!(entries.len(), 4);
+}
+
+#[test]
+fn what_this_app_installed_is_known_and_not_looked_for_again() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    install(&state, "Debian");
+    let calls = fake.calls().len();
+
+    let entries = list_environments(&state, false).unwrap();
+    let entries_after_rescan = rescan_environments(&state, false).unwrap();
+
+    for entries in [entries, entries_after_rescan] {
+        let debian = entry(&entries, "Debian");
+        assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+        assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    }
+    assert_eq!(fake.calls().len(), calls, "Debian was checked again");
+}
+
+#[test]
+fn a_linux_host_checks_nothing() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app().with_host(Host::Linux);
+    assert_eq!(list_environments(&state, true).unwrap().len(), 1);
+    assert_eq!(rescan_environments(&state, true).unwrap().len(), 1);
+    assert!(fake.calls().is_empty());
 }

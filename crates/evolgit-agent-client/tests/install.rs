@@ -942,3 +942,107 @@ fn sha256_matches_the_nist_test_vectors() {
         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
     );
 }
+
+/// Every file and directory under `dir`, with the size of files: a read-only
+/// probe must leave exactly this unchanged.
+fn tree(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(read) = fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            found.push(format!("{} {}", path.display(), meta.len()));
+            if meta.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn the_installed_version_is_the_newest_one_the_installer_owns_and_nothing_is_written() {
+    let fixture = Fixture::new();
+    old_version(&fixture, "0.0.9");
+    old_version(&fixture, "0.1.0");
+    // Not the installer's: no marker, then a marker that does not match.
+    let foreign = fixture.agents().join("0.2.0");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("evolgit-agent"), "not ours").unwrap();
+    let changed = old_version(&fixture, "0.3.0");
+    fs::write(changed.join("evolgit-agent"), "changed since").unwrap();
+    let before = tree(&fixture.home());
+
+    let found = fixture
+        .installer("Debian", "0.1.0")
+        .installed_version()
+        .unwrap();
+
+    assert_eq!(found.as_deref(), Some("0.1.0"));
+    assert_eq!(tree(&fixture.home()), before, "the probe wrote something");
+    // Only reading programs ran.
+    for call in fixture.calls() {
+        assert!(
+            ["printenv", "find", "sha256sum", "cat"].contains(&call.as_str()),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn an_owned_version_older_than_the_bundled_one_is_reported_as_it_is() {
+    let fixture = Fixture::new();
+    old_version(&fixture, "0.0.9");
+
+    let found = fixture
+        .installer("Debian", "0.1.0")
+        .installed_version()
+        .unwrap();
+
+    assert_eq!(found.as_deref(), Some("0.0.9"));
+}
+
+#[test]
+fn nothing_installed_is_none_and_does_not_create_the_directories() {
+    let fixture = Fixture::new();
+    let installer = fixture.installer("Debian", "0.1.0");
+
+    assert_eq!(installer.installed_version().unwrap(), None);
+    assert!(!fixture.home().join(".local").exists());
+
+    // A directory that is not the installer's is not an installation either.
+    let foreign = fixture.agents().join("0.1.0");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("evolgit-agent"), "not ours").unwrap();
+    assert_eq!(installer.installed_version().unwrap(), None);
+}
+
+#[test]
+fn the_probe_reports_a_missing_distribution_and_stops_at_its_deadline() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        code(
+            fixture
+                .installer("NoSuchDistro", "0.1.0")
+                .installed_version()
+        ),
+        "distro_not_found"
+    );
+
+    // The home lookup gets the request deadline, not the start one: nothing is started.
+    let fixture = Fixture::new();
+    fs::write(fixture.state().join("hang"), "printenv 1 30").unwrap();
+    let installer = fixture
+        .installer("Debian", "0.1.0")
+        .with_timeouts(Duration::from_millis(300), Duration::from_secs(30));
+    let started = Instant::now();
+    let error = installer.installed_version().unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(error.code, "agent_failed");
+    assert!(error.message.contains("timed out"), "{}", error.message);
+}

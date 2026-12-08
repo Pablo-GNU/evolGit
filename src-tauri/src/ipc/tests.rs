@@ -348,6 +348,7 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-list-environments",
             "allow-rescan-environments",
             "allow-enable-environment",
+            "allow-install-agent",
             "allow-disable-environment",
             "dialog:allow-open",
         ])

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import environmentsToolOwned from "../../../src-tauri/tests/fixtures/ipc/environments-tool-owned.json";
+import environmentsChecked from "../../../src-tauri/tests/fixtures/ipc/environments-checked.json";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
+import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import linked from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import main from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
 import wsl from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
@@ -11,6 +13,7 @@ import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import {
   parseEnableEnvironmentDto,
   parseEnvironmentEntryDto,
+  parseInstallAgentDto,
   parseIpcError,
   parseRepositoryDto,
   parseWorktreeDto,
@@ -55,15 +58,30 @@ describe("Rust IPC fixtures", () => {
     expect(environments.slice(2).every((entry) => !("git" in entry) && !("agentVersion" in entry))).toBe(true);
   });
 
-  it("covers every agent status in the environment fixture", () => {
-    const statuses = environments.map((entry) => entry.agent?.status);
+  it("covers every agent status in the environment fixtures", () => {
+    const statuses = [...environments, ...environmentsChecked].map((entry) => entry.agent?.status);
     expect(new Set(statuses)).toEqual(
-      new Set([undefined, "ready", "not_enabled", "install_needed", "starting", "failed"]),
+      new Set([undefined, "ready", "not_enabled", "not_checked", "install_needed", "starting", "failed"]),
     );
+  });
+
+  it.each(environmentsChecked)("accepts checked environment $name", (fixture) => {
+    expect(parseEnvironmentEntryDto(fixture)).toEqual(fixture);
   });
 
   it.each(enableEnvironment)("accepts the $outcome answer of enable_environment", (fixture) => {
     expect(parseEnableEnvironmentDto(fixture)).toEqual(fixture);
+  });
+
+  it.each(installAgent)("accepts the $outcome answer of install_agent", (fixture) => {
+    expect(parseInstallAgentDto(fixture)).toEqual(fixture);
+  });
+
+  it("keeps install_agent and enable_environment answers apart", () => {
+    const [plan, installed] = installAgent;
+    expect(() => parseEnableEnvironmentDto(installed)).toThrow(TypeError);
+    expect(() => parseInstallAgentDto({ ...plan, outcome: "enabled" })).toThrow(TypeError);
+    expect(() => parseInstallAgentDto({ ...plan, confirmation: 1 })).toThrow(TypeError);
   });
 
   it.each(worktrees)("accepts worktree $path.display", (fixture) => {

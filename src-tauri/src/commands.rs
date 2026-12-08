@@ -4,7 +4,8 @@ use tauri::State;
 
 use crate::ipc::{
     dto::{
-        EnableEnvironmentDto, EnvironmentEntryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+        EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, RepositoryDto, WorktreeDto,
+        WorktreeStatusDto,
     },
     environments,
     error::IpcError,
@@ -83,6 +84,18 @@ pub(crate) async fn enable_environment(
 ) -> Result<EnableEnvironmentDto, IpcError> {
     let state = Arc::clone(state.inner());
     blocking(move || environments::enable_environment(&state, name, confirmation)).await
+}
+
+/// Installs the agent without enabling the distribution; waits for `wsl.exe`
+/// like `enable_environment`.
+#[tauri::command]
+pub(crate) async fn install_agent(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    confirmation: Option<String>,
+) -> Result<InstallAgentDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || environments::install_agent(&state, name, confirmation)).await
 }
 
 #[tauri::command]

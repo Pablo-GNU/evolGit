@@ -63,6 +63,10 @@ const messages: Record<string, Entry> = {
     title: "WSL is not available",
     hint: "Install or enable WSL, then restart EvolGit.",
   }),
+  wsl_list_failed: () => ({
+    title: "WSL could not list your distributions",
+    hint: "Check that WSL works: run wsl --list --verbose in a terminal, then use Rescan in Settings › SSH & Environments.",
+  }),
   distro_not_found: () => ({
     title: "The WSL distribution was not found",
     hint: "Check the distribution name and that it still exists, then try again.",

@@ -1,0 +1,27 @@
+[
+  {
+    "agentPath": "~/.local/share/evolgit/agent/0.0.0/evolgit-agent",
+    "agentVersion": "0.0.0",
+    "confirmation": "8d2b6f41c07e93a5b1d4e6f208c5a739",
+    "distro": "Ubuntu-24.04",
+    "outcome": "plan",
+    "willStart": true
+  },
+  {
+    "environment": {
+      "agent": {
+        "status": "not_enabled"
+      },
+      "agentUpdateAvailable": false,
+      "agentVersion": "0.0.0",
+      "enabled": false,
+      "isDefault": false,
+      "kind": "wsl",
+      "name": "Ubuntu-24.04",
+      "state": "running",
+      "toolOwned": false,
+      "wslVersion": 2
+    },
+    "outcome": "installed"
+  }
+]

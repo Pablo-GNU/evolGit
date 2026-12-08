@@ -74,7 +74,7 @@ fn ipc_errors_carry_the_core_code_and_message() {
 fn dtos_round_trip_through_the_ipc_fixtures() {
     use crate::{
         dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
-        environments::{EnableEnvironmentDto, EnvironmentEntryDto},
+        environments::{EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto},
     };
     use serde::{de::DeserializeOwned, Serialize};
 
@@ -95,7 +95,9 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
     round_trip::<RepositoryDto>("repository-wsl.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments-tool-owned.json");
+    round_trip::<Vec<EnvironmentEntryDto>>("environments-checked.json");
     round_trip::<Vec<EnableEnvironmentDto>>("enable-environment.json");
+    round_trip::<Vec<InstallAgentDto>>("install-agent.json");
     round_trip::<Vec<WorktreeDto>>("worktrees.json");
     round_trip::<WorktreeStatusDto>("status.json");
 }

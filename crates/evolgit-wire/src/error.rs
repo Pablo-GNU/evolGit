@@ -26,6 +26,12 @@ impl IpcError {
         Self::new("wsl_unavailable", message)
     }
 
+    /// `wsl.exe` exists but listing the distributions failed or printed
+    /// something unreadable; the message carries what it said.
+    pub fn wsl_list_failed(message: impl Into<String>) -> Self {
+        Self::new("wsl_list_failed", message)
+    }
+
     pub fn distro_not_found(message: impl Into<String>) -> Self {
         Self::new("distro_not_found", message)
     }

@@ -223,7 +223,7 @@ impl Installer {
                 self.version
             )));
         }
-        let home = self.home()?;
+        let home = self.home(self.start_timeout)?;
         let dir = format!("{home}/{INSTALL_DIR}/{}", self.version);
         let path = format!("{dir}/{BINARY_NAME}");
 
@@ -256,16 +256,61 @@ impl Installer {
     /// an error. Never called by [`Installer::install`]: the caller must know
     /// that no other app instance still has an older version to hand off.
     pub fn prune(&self, running: Option<&str>) -> Result<Vec<String>, IpcError> {
-        let agents = format!("{}/{INSTALL_DIR}", self.home()?);
+        let agents = format!("{}/{INSTALL_DIR}", self.home(self.start_timeout)?);
         Ok(self.remove_older(&agents, running))
+    }
+
+    /// The agent version installed in the distribution, read-only: the newest
+    /// version directory this installer owns (its marker matches the agent next
+    /// to it, see [`Installer::prune`]), the bundled version first when it is
+    /// one of them. `None` when there is none. It writes nothing and every
+    /// command has the request deadline, the home lookup too: it never waits
+    /// for a distribution to start, so call it only for a running one.
+    pub fn installed_version(&self) -> Result<Option<String>, IpcError> {
+        let agents = format!("{}/{INSTALL_DIR}", self.home(self.request_timeout)?);
+        // A missing directory is a failing `find`: nothing is installed.
+        let listing = self.run_checked(
+            "list the installed versions",
+            &[
+                "find",
+                &agents,
+                "-mindepth",
+                "1",
+                "-maxdepth",
+                "1",
+                "-type",
+                "d",
+                "-print0",
+            ],
+        )?;
+        if !listing.success {
+            return Ok(None);
+        }
+        let prefix = format!("{agents}/");
+        let mut owned = Vec::new();
+        for entry in listing.stdout.split(|byte| *byte == 0) {
+            let entry = String::from_utf8_lossy(entry);
+            let Some(name) = entry.strip_prefix(&prefix) else {
+                continue;
+            };
+            if is_plain_version(name) && self.is_ours(&format!("{agents}/{name}")) {
+                owned.push(name.to_owned());
+            }
+        }
+        let bundled = owned.iter().position(|name| *name == self.version);
+        Ok(match bundled {
+            Some(at) => Some(owned.swap_remove(at)),
+            None => owned.into_iter().max_by_key(|name| version_key(name)),
+        })
     }
 
     /// `--exec` does not expand `~`, and the distribution's own home is the
     /// one that matters, so ask it. This is the first command, so it may boot
-    /// the distribution and gets the start timeout.
-    fn home(&self) -> Result<String, IpcError> {
+    /// the distribution: `install` gives it the start timeout, the read-only
+    /// probe the request one.
+    fn home(&self, timeout: Duration) -> Result<String, IpcError> {
         let step = "resolve the home directory";
-        let output = self.exec(step, &["printenv", "HOME"], None, self.start_timeout)?;
+        let output = self.exec(step, &["printenv", "HOME"], None, timeout)?;
         let output = require(step, output)?;
         let home = output.text();
         if !home.starts_with('/') || home.chars().any(char::is_control) {

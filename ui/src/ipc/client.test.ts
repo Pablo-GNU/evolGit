@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, expect, it, vi } from "vitest";
 import repository from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
+import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
@@ -93,6 +94,19 @@ it("sends the environment commands with Tauri's camelCase arguments and validate
     ["enable_environment", { name: "Ubuntu-24.04" }],
     ["enable_environment", { name: "Ubuntu-24.04", confirmation: "token" }],
     ["disable_environment", { name: "Debian" }],
+  ]);
+});
+
+it("sends install_agent with Tauri's camelCase arguments and validates the answer", async () => {
+  const [plan, installed] = installAgent;
+  vi.mocked(invoke).mockResolvedValueOnce(plan).mockResolvedValueOnce(installed).mockResolvedValueOnce({ outcome: "enabled" });
+  expect(await client.installAgent("Ubuntu-24.04")).toEqual({ ok: true, value: plan });
+  expect(await client.installAgent("Ubuntu-24.04", "token")).toEqual({ ok: true, value: installed });
+  expect(await client.installAgent("Debian")).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["install_agent", { name: "Ubuntu-24.04" }],
+    ["install_agent", { name: "Ubuntu-24.04", confirmation: "token" }],
+    ["install_agent", { name: "Debian" }],
   ]);
 });
 
