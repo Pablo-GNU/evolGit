@@ -194,8 +194,8 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
     assert_eq!(debian.state, EnvironmentStateDto::Running);
     assert_eq!(debian.wsl_version, Some(2));
     assert!(debian.is_default && !debian.enabled);
-    // Running, but listing never looks inside a distribution: not checked.
-    assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
+    // Running and checked (read-only) by this first list: nothing installed.
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
     let ubuntu = entry(&entries, "Ubuntu-24.04");
     assert_eq!(ubuntu.state, EnvironmentStateDto::Stopped);
     assert!(!ubuntu.is_default);
@@ -212,8 +212,9 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
             "kali-linux"
         ]
     );
-    // Listing runs nothing inside any distribution.
-    assert!(fake.calls().is_empty());
+    // Only the running distribution was looked at, and only by reading.
+    assert!(!fake.calls().is_empty());
+    assert!(fake.calls().iter().all(|call| call.starts_with("Debian ")));
 }
 
 #[test]
@@ -1620,7 +1621,9 @@ fn nothing_installed_in_a_running_distribution_is_not_installed_not_unchecked() 
 fn the_check_happens_on_list_and_rescan_and_the_list_reuses_it_until_a_rescan() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
-    // The list never looks: only a rescan, which has just listed, does.
+    // A list that reuses a cached detection never looks: only a scan that has
+    // just listed itself does.
+    plan(&state, None);
     list_environments(&state, false).unwrap();
     assert!(fake.calls().is_empty());
     rescan_environments(&state, false).unwrap();
@@ -1728,9 +1731,10 @@ fn a_cached_running_state_is_never_probed_after_the_distribution_stopped() {
 }
 
 #[test]
-fn a_list_with_no_cached_check_runs_nothing_in_any_distribution() {
+fn a_list_that_reuses_a_cached_detection_runs_nothing_in_any_distribution() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
+    plan(&state, None);
     list_environments(&state, false).unwrap();
     let entries = list_environments(&state, true).unwrap();
     assert!(fake.calls().is_empty(), "listing ran {:?}", fake.calls());
@@ -1740,4 +1744,67 @@ fn a_list_with_no_cached_check_runs_nothing_in_any_distribution() {
             Some(AgentStatusDto::NotChecked)
         );
     }
+}
+
+#[test]
+fn the_first_list_checks_a_running_distribution_and_a_plan_for_another_keeps_the_result() {
+    let fake = Fake::new(LISTING);
+    leave_installed(&fake, "0.0.9");
+    let state = fake.app();
+
+    // Nothing cached: this list detects by itself, so it may look.
+    let entries = list_environments(&state, false).unwrap();
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent_version.as_deref(), Some("0.0.9"));
+    assert_eq!(debian.agent_update_available, Some(true));
+    assert_eq!(
+        entry(&entries, "Ubuntu-24.04").agent,
+        Some(AgentStatusDto::NotChecked)
+    );
+    let calls = fake.calls().len();
+
+    // Asking for the plan of another distribution detects again but does not
+    // forget what was found, and looking is not repeated.
+    install_plan(&state, "Ubuntu-24.04", None);
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(
+        entry(&entries, "Debian").agent_version.as_deref(),
+        Some("0.0.9")
+    );
+    assert_eq!(fake.calls().len(), calls);
+}
+
+#[test]
+fn a_scan_asks_again_before_each_probe_and_never_probes_a_distribution_that_stopped() {
+    let listing = "  NAME      STATE           VERSION\r\n\
+        * Debian    Running         2\r\n  \
+        Alpine    Running         2\r\n";
+    let fake = Fake::new(listing);
+    leave_installed(&fake, "0.0.9");
+    let state = fake.app();
+    fs::write(fake.state().join("gate"), "").unwrap();
+
+    let entries = thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let scanning = scope.spawn(|| rescan_environments(&state, false));
+        // The first probe is held; meanwhile Alpine stops.
+        wait_for(&fake.state().join("reached"));
+        fake.list(&listing.replacen("Alpine    Running", "Alpine    Stopped", 1));
+        fs::write(fake.state().join("release"), "").unwrap();
+        scanning.join().unwrap().unwrap()
+    });
+
+    // The scan began with Alpine Running, but a newer detection says it stopped.
+    assert!(
+        fake.calls().iter().all(|call| call.starts_with("Debian ")),
+        "{:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        entry(&entries, "Debian").agent_version.as_deref(),
+        Some("0.0.9")
+    );
+    let alpine = entry(&entries, "Alpine");
+    assert_eq!(alpine.agent, Some(AgentStatusDto::NotChecked));
+    assert_eq!(alpine.state, EnvironmentStateDto::Stopped);
 }
