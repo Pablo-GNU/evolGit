@@ -25,7 +25,7 @@ use std::{
     env, fmt, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Minimum supported Git version: 2.36 added `worktree list --porcelain -z`.
@@ -199,14 +199,14 @@ impl GitRunner {
         self.execute(Path::new("."), &["--version"])
     }
 
-    /// Lists worktrees. A repository with missing local objects (for example a
-    /// partial clone, where lazy fetching is disabled) maps to [`GitError::MissingObjects`].
+    /// Lists worktrees. A failure in a repository whose HEAD tree is missing
+    /// locally (for example a partial clone, where lazy fetching is disabled)
+    /// maps to [`GitError::MissingObjects`].
     pub fn worktree_list(&self, repo_dir: impl AsRef<Path>) -> Result<GitOutput, GitError> {
-        self.execute(
+        self.execute_probing_objects(
             repo_dir.as_ref(),
             &["worktree", "list", "--porcelain", "-z"],
         )
-        .map_err(missing_objects)
     }
 
     /// Reads the status of a worktree with one Git call.
@@ -219,9 +219,10 @@ impl GitRunner {
     /// is disabled, and the index is not refreshed.
     ///
     /// Lazy-fetch protection (`GIT_NO_LAZY_FETCH`) **requires Git 2.44**; missing
-    /// objects map to [`GitError::MissingObjects`].
+    /// a failure while the HEAD tree is missing locally maps to
+    /// [`GitError::MissingObjects`].
     pub fn status(&self, worktree_dir: impl AsRef<Path>) -> Result<GitOutput, GitError> {
-        self.execute(
+        self.execute_probing_objects(
             worktree_dir.as_ref(),
             &[
                 "status",
@@ -231,7 +232,6 @@ impl GitRunner {
                 "--untracked-files=all",
             ],
         )
-        .map_err(missing_objects)
     }
 
     pub fn rev_parse(
@@ -273,7 +273,46 @@ impl GitRunner {
         })
     }
 
+    /// Runs `args`; when Git fails, checks (never from its stderr text, which
+    /// echoes user-controlled names) whether HEAD resolves while its tree is
+    /// absent locally. Only then is the failure [`GitError::MissingObjects`],
+    /// carrying the original stderr; every other outcome returns the original
+    /// error. The probe shares the time the call has left.
+    fn execute_probing_objects(&self, dir: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
+        let start = Instant::now();
+        let error = match self.execute(dir, args) {
+            Err(error @ GitError::CommandFailed { .. }) => error,
+            result => return result,
+        };
+        // Some(exited zero); None when skipped, timed out, or Git could not run.
+        let probe = |args: &[&str]| {
+            let remaining = self.timeout.checked_sub(start.elapsed())?;
+            match self.execute_within(dir, args, remaining) {
+                Ok(_) => Some(true),
+                Err(GitError::CommandFailed { .. }) => Some(false),
+                Err(_) => None,
+            }
+        };
+        let tree_is_missing = probe(&["rev-parse", "--verify", "--quiet", "HEAD"]) == Some(true)
+            && probe(&["cat-file", "-e", "HEAD^{tree}"]) == Some(false);
+        match error {
+            GitError::CommandFailed { stderr, .. } if tree_is_missing => {
+                Err(GitError::MissingObjects { stderr })
+            }
+            error => Err(error),
+        }
+    }
+
     fn execute(&self, dir: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
+        self.execute_within(dir, args, self.timeout)
+    }
+
+    fn execute_within(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<GitOutput, GitError> {
         // Git treats an empty -C as a no-op, silently selecting the process cwd.
         if dir.as_os_str().is_empty() {
             return Err(
@@ -282,7 +321,7 @@ impl GitRunner {
         }
 
         let (status, output) =
-            process::run(&mut self.command(dir, args), self.timeout, self.max_output)?;
+            process::run(&mut self.command(dir, args), timeout, self.max_output)?;
         if status.success() {
             return Ok(output);
         }
@@ -374,36 +413,6 @@ impl GitRunner {
             command.creation_flags(0x0800_0000);
         }
         command
-    }
-}
-
-/// Maps stderr that means "objects absent locally" (lazy fetching disabled, a
-/// promisor remote, or Git 2.53's `bad tree object` in a treeless clone) from a
-/// failed command to [`GitError::MissingObjects`]. Only Git's own C-locale
-/// diagnostic lines count (`error: `/`fatal: ` plus a fixed phrase at the line
-/// start): Git also echoes user-controlled names, which must never match.
-fn missing_objects(error: GitError) -> GitError {
-    const PHRASES: [&str; 4] = [
-        "lazy fetching disabled",
-        "bad tree object ",
-        "bad object ",
-        "missing blob object ",
-    ];
-    let is_git_diagnostic = |line: &str| {
-        let Some(text) = line
-            .strip_prefix("error: ")
-            .or_else(|| line.strip_prefix("fatal: "))
-        else {
-            return false;
-        };
-        PHRASES.iter().any(|phrase| text.starts_with(phrase))
-            || (text.starts_with("could not fetch ") && text.ends_with("from promisor remote"))
-    };
-    match error {
-        GitError::CommandFailed { stderr, .. } if stderr.lines().any(is_git_diagnostic) => {
-            GitError::MissingObjects { stderr }
-        }
-        error => error,
     }
 }
 

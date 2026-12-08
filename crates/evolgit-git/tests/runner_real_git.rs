@@ -233,6 +233,14 @@ fn deleted_worktree_named_promisor_keeps_the_original_failure() {
 }
 
 #[test]
+fn status_of_an_unborn_repository_succeeds() {
+    let temp = TempDir::new();
+    git(&temp.0, &["init", "--template=", "-b", "main", "unborn"]);
+    let output = GitRunner::new().status(temp.0.join("unborn")).unwrap();
+    assert!(parse_status(&output.stdout).unwrap().entries.is_empty());
+}
+
+#[test]
 fn empty_directory_is_not_passed_through_to_git() {
     // Git treats -C "" as if no directory had been passed.
     let result = GitRunner::new().status("");
@@ -398,13 +406,35 @@ mod unix {
         );
     }
 
-    /// Makes status rehash `tracked.txt` by invalidating its cached stat data.
-    fn make_index_stale(repo: &Path) {
+    /// Makes status rehash `name` by invalidating its cached stat data.
+    fn make_index_stale(repo: &Path, name: &str) {
         fs::File::options()
             .write(true)
-            .open(repo.join("tracked.txt"))
+            .open(repo.join(name))
             .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(86_400)))
-            .unwrap_or_else(|error| panic!("invalidate tracked.txt stat data: {error}"));
+            .unwrap_or_else(|error| panic!("invalidate {name} stat data: {error}"));
+    }
+
+    #[test]
+    fn failing_clean_filter_on_a_file_named_like_a_missing_object_is_not_missing_objects() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        fs::write(repo.join(".gitattributes"), "*.bin filter=req\n").unwrap();
+        fs::write(repo.join("bad object promisor.bin"), "data\n").unwrap();
+        git(&repo, &["config", "filter.req.clean", "cat"]);
+        git(&repo, &["config", "filter.req.required", "true"]);
+        git(&repo, &["add", ".gitattributes", "bad object promisor.bin"]);
+        git(&repo, &["commit", "-m", "filtered"]);
+        git(&repo, &["config", "filter.req.clean", "false"]);
+        make_index_stale(&repo, "bad object promisor.bin");
+
+        let plain = git_output(&repo, &["status", "--porcelain=v2"]);
+        assert!(!plain.status.success(), "fixture did not make status fail");
+        let Err(GitError::CommandFailed { code, stderr }) = GitRunner::new().status(&repo) else {
+            panic!("expected the original CommandFailed");
+        };
+        assert_eq!(code, plain.status.code());
+        assert!(stderr.contains("bad object promisor.bin"), "{stderr}");
     }
 
     #[test]
@@ -416,7 +446,7 @@ mod unix {
         git(&repo, &["add", ".gitattributes"]);
         git(&repo, &["add", "--renormalize", "tracked.txt"]);
         git(&repo, &["commit", "-m", "through the filter"]);
-        make_index_stale(&repo);
+        make_index_stale(&repo, "tracked.txt");
 
         // The worktree holds `base`, the commit holds the filtered `bbse`: only
         // running the filter shows the file as unchanged.
@@ -654,31 +684,74 @@ done"#,
         ));
     }
 
+    /// A fake Git whose `status` and `worktree list` fail with `message` and
+    /// whose follow-up probe answers `rev-parse` with `rev_parse` and
+    /// `cat-file` with `cat_file` (shell commands).
+    fn failing_with_probe(message: &str, rev_parse: &str, cat_file: &str) -> (TempDir, GitRunner) {
+        fake(&format!(
+            r#"for arg do
+    case "$arg" in
+        status|worktree) echo '{message}' >&2; exit 128 ;;
+        rev-parse) {rev_parse} ;;
+        cat-file) {cat_file} ;;
+    esac
+done"#
+        ))
+    }
+
     #[test]
-    fn maps_missing_objects_only_for_status_and_worktree_list() {
-        for message in [
-            "fatal: lazy fetching disabled",
-            "error: could not fetch 0123abcd from promisor remote",
-            "error: bad tree object HEAD",
+    fn maps_missing_objects_only_when_head_resolves_but_its_tree_is_absent() {
+        let message = "error: some diagnostic";
+        let (_temp, runner) = failing_with_probe(message, "exit 0", "exit 1");
+        for result in [
+            run_fake(&runner, |r| r.worktree_list(".")),
+            run_fake(&runner, |r| r.status(".")),
         ] {
-            let (_temp, runner) = fake(&format!("echo '{message}' >&2; exit 128"));
             assert!(matches!(
-                run_fake(&runner, |r| r.worktree_list(".")),
+                result,
                 Err(GitError::MissingObjects { stderr }) if stderr.contains(message)
             ));
-            assert!(matches!(
-                run_fake(&runner, GitRunner::version),
-                Err(GitError::CommandFailed {
-                    code: Some(128),
-                    ..
-                })
-            ));
         }
-        let (_temp, runner) = fake("echo 'error: bad tree object HEAD' >&2; exit 128");
+    }
+
+    #[test]
+    fn keeps_the_original_failure_unless_the_probe_proves_the_tree_is_missing() {
+        let message = "error: bad tree object HEAD";
+        for (name, rev_parse, cat_file) in [
+            ("tree present", "exit 0", "exit 0"),
+            ("unborn HEAD", "exit 1", "exit 1"),
+            ("probe error", "exit 128", "exit 128"),
+        ] {
+            let (_temp, runner) = failing_with_probe(message, rev_parse, cat_file);
+            for result in [
+                run_fake(&runner, |r| r.worktree_list(".")),
+                run_fake(&runner, |r| r.status(".")),
+            ] {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(GitError::CommandFailed { code: Some(128), stderr })
+                            if stderr.contains(message)
+                    ),
+                    "{name}: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn probe_shares_the_timeout_of_the_original_call() {
+        let (_temp, runner) = failing_with_probe("error: x", "exit 0", "sleep 5");
+        let runner = runner.with_timeout(Duration::from_millis(600));
+        let start = Instant::now();
         assert!(matches!(
             run_fake(&runner, |r| r.status(".")),
-            Err(GitError::MissingObjects { .. })
+            Err(GitError::CommandFailed {
+                code: Some(128),
+                ..
+            })
         ));
+        assert!(start.elapsed() < Duration::from_millis(1500));
     }
 
     /// True when `/proc/<pid>` is gone or the process is not a zombie. Passes
