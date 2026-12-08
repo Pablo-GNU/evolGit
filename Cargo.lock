@@ -742,6 +742,7 @@ name = "evolgit-agent"
 version = "0.0.0"
 dependencies = [
  "evolgit-core",
+ "evolgit-wire",
  "serde",
  "serde_json",
 ]
@@ -752,6 +753,7 @@ version = "0.0.0"
 dependencies = [
  "evolgit-core",
  "evolgit-git",
+ "evolgit-wire",
  "serde",
  "serde_json",
  "tauri",
@@ -769,6 +771,16 @@ dependencies = [
 [[package]]
 name = "evolgit-git"
 version = "0.0.0"
+
+[[package]]
+name = "evolgit-wire"
+version = "0.0.0"
+dependencies = [
+ "evolgit-core",
+ "evolgit-git",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "fastrand"

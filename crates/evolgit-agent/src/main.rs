@@ -2,6 +2,7 @@
 //! on stdin/stdout. Logs go to stderr only; stdout carries responses.
 
 mod framing;
+mod methods;
 mod protocol;
 mod server;
 
@@ -38,6 +39,6 @@ fn serve_stdio() -> io::Result<()> {
     server::serve(
         BufReader::new(io::stdin().lock()),
         io::stdout().lock(),
-        &mut server::AgentHandler,
+        &mut server::AgentHandler::default(),
     )
 }

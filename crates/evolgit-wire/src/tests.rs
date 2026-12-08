@@ -1,0 +1,69 @@
+#![allow(clippy::unwrap_used)]
+
+use evolgit_core::CoreError;
+
+use crate::{
+    base64,
+    error::IpcError,
+    input::{check_repository_path, decode_worktree_path, MAX_PATH_BYTES, MAX_RAW_BYTES},
+};
+
+fn code<T: std::fmt::Debug>(result: Result<T, IpcError>) -> String {
+    result.unwrap_err().code
+}
+
+#[test]
+fn base64_standard_padded_and_strict() {
+    for (bytes, encoded) in [
+        (b"".as_slice(), ""),
+        (b"f", "Zg=="),
+        (b"fo", "Zm8="),
+        (b"foo", "Zm9v"),
+    ] {
+        assert_eq!(base64::encode(bytes), encoded);
+        assert_eq!(base64::decode(encoded).as_deref(), Some(bytes));
+    }
+    let bytes = (0..=u8::MAX).collect::<Vec<_>>();
+    assert_eq!(base64::decode(&base64::encode(&bytes)).unwrap(), bytes);
+    for invalid in [
+        "Zg", "Zg=", "Zg===", "Zg=A", "Zg==AAAA", "=AAA", "Zm9=", "Zh==", "AAAA\n", "____", "éé",
+    ] {
+        assert_eq!(base64::decode(invalid), None, "accepted {invalid:?}");
+    }
+}
+
+#[test]
+fn repository_path_limit_is_4096_bytes() {
+    assert_eq!((MAX_PATH_BYTES, MAX_RAW_BYTES), (4096, 16 * 1024));
+    assert!(check_repository_path(&"a".repeat(MAX_PATH_BYTES)).is_ok());
+    // The limit counts bytes, not characters.
+    assert_eq!(
+        code(check_repository_path(&"é".repeat(MAX_PATH_BYTES / 2 + 1))),
+        "invalid_path"
+    );
+    assert_eq!(
+        code(check_repository_path(&"a".repeat(MAX_PATH_BYTES + 1))),
+        "invalid_path"
+    );
+}
+
+#[test]
+fn worktree_path_is_non_empty_base64_without_nul_and_within_16_kib() {
+    assert_eq!(decode_worktree_path("L2E=").unwrap().as_bytes(), b"/a");
+    for invalid in ["", "%%%=", "LwA=", &"A".repeat(MAX_RAW_BYTES + 4)] {
+        assert_eq!(code(decode_worktree_path(invalid)), "invalid_path");
+    }
+    assert!(decode_worktree_path(&"L".repeat(MAX_RAW_BYTES)).is_ok());
+}
+
+#[test]
+fn ipc_errors_carry_the_core_code_and_message() {
+    let error = IpcError::from(CoreError::NotARepository);
+    assert_eq!(error.code, "not_a_repository");
+    assert_eq!(error.message, CoreError::NotARepository.to_string());
+    let unknown = IpcError::unknown_repository();
+    assert_eq!(
+        unknown,
+        IpcError::new("unknown_repository", "Repository is not open")
+    );
+}

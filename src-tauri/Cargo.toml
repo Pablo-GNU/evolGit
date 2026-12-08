@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 evolgit-core = { path = "../crates/evolgit-core" }
 evolgit-git = { path = "../crates/evolgit-git" }
+evolgit-wire = { path = "../crates/evolgit-wire" }
 serde = { version = "1", features = ["derive"] }
 tauri = "2.13.0"
 tauri-plugin-dialog.workspace = true

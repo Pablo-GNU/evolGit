@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::framing::{self, Frame, MAX_LINE_BYTES};
+use crate::methods::RepositoryMethods;
 use crate::protocol::{Request, Response, RpcError};
 
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -24,9 +25,11 @@ struct Hello {
     protocol_version: u32,
 }
 
-/// The agent's methods: only `hello` so far.
-#[derive(Debug, Default)]
-pub struct AgentHandler;
+/// The agent's methods: `hello` and the read-only repository methods.
+#[derive(Default)]
+pub struct AgentHandler {
+    repositories: RepositoryMethods,
+}
 
 impl Handler for AgentHandler {
     fn handle(&mut self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
@@ -39,6 +42,10 @@ impl Handler for AgentHandler {
                 protocol_version: PROTOCOL_VERSION,
             })
             .map_err(|error| RpcError::internal_error(error.to_string())),
+            "open_repository" => self.repositories.open_repository(params),
+            "list_worktrees" => self.repositories.list_worktrees(params),
+            "worktree_status" => self.repositories.worktree_status(params),
+            "close_repository" => self.repositories.close_repository(params),
             other => Err(RpcError::method_not_found(other)),
         }
     }
@@ -119,7 +126,7 @@ mod tests {
     }
 
     fn run(input: &[u8]) -> Vec<Value> {
-        run_with(&mut AgentHandler, input)
+        run_with(&mut AgentHandler::default(), input)
     }
 
     fn hello_result() -> Value {
@@ -278,7 +285,7 @@ mod tests {
             }
         }
         let input: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\"}\n";
-        let error = serve(input, Broken, &mut AgentHandler).unwrap_err();
+        let error = serve(input, Broken, &mut AgentHandler::default()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 }

@@ -9,16 +9,13 @@ use std::{
 };
 
 use evolgit_core::{Repository, RepositoryService};
-use evolgit_git::path::GitPath;
+use evolgit_wire::input::{check_repository_path, decode_worktree_path};
 
 use super::{
-    base64,
     dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
 };
 
-const MAX_PATH_BYTES: usize = 4096;
-const MAX_RAW_BYTES: usize = 16 * 1024;
 type RepositoryId = String;
 
 pub struct AppState {
@@ -53,21 +50,12 @@ impl AppState {
         self.repos()?
             .get(id)
             .cloned()
-            .ok_or_else(unknown_repository)
+            .ok_or_else(IpcError::unknown_repository)
     }
-}
-
-fn unknown_repository() -> IpcError {
-    IpcError::new("unknown_repository", "Repository is not open")
 }
 
 pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, IpcError> {
-    if path.len() > MAX_PATH_BYTES {
-        return Err(IpcError::new(
-            "invalid_path",
-            "Repository path exceeds 4096 bytes",
-        ));
-    }
+    check_repository_path(&path)?;
     let repository = state.service.open_repository(&path)?;
     let mut repos = state.repos()?;
     let number = state
@@ -95,24 +83,9 @@ pub fn worktree_status(
     repository_id: String,
     worktree_path_raw: String,
 ) -> Result<WorktreeStatusDto, IpcError> {
-    if worktree_path_raw.len() > MAX_RAW_BYTES {
-        return Err(IpcError::new(
-            "invalid_path",
-            "Encoded worktree path exceeds 16 KiB",
-        ));
-    }
-    let bytes = base64::decode(&worktree_path_raw)
-        .filter(|bytes| !bytes.is_empty() && !bytes.contains(&0))
-        .ok_or_else(|| {
-            IpcError::new(
-                "invalid_path",
-                "Expected a non-empty base64 path without NUL bytes",
-            )
-        })?;
+    let path = decode_worktree_path(&worktree_path_raw)?;
     let repository = state.repository(&repository_id)?;
-    let status = state
-        .service
-        .worktree_status(&repository, &GitPath::from(bytes))?;
+    let status = state.service.worktree_status(&repository, &path)?;
     Ok(status.into())
 }
 
@@ -121,7 +94,7 @@ pub fn close_repository(state: &AppState, repository_id: String) -> Result<(), I
         .repos()?
         .remove(&repository_id)
         .map(|_| ())
-        .ok_or_else(unknown_repository)
+        .ok_or_else(IpcError::unknown_repository)
 }
 
 #[cfg(test)]

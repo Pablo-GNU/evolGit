@@ -1,13 +1,7 @@
 //! JSON-RPC 2.0 envelope types.
 
-// `from_core` is first used by the repository methods (slice 2 T2); delete
-// this attribute then.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the T2 repository methods")
-)]
-
 use evolgit_core::CoreError;
+use evolgit_wire::error::IpcError;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -119,9 +113,18 @@ impl RpcError {
 
     /// Maps a core error, carrying its stable code string in `data.code`.
     pub fn from_core(error: &CoreError) -> Self {
+        Self::with_code(error.code(), error.to_string())
+    }
+
+    /// Maps a wire-level error (input limits, unknown repository) the same way.
+    pub fn from_ipc(error: &IpcError) -> Self {
+        Self::with_code(&error.code, error.message.clone())
+    }
+
+    fn with_code(code: &str, message: String) -> Self {
         Self {
-            data: Some(serde_json::json!({ "code": error.code() })),
-            ..Self::new(CORE_ERROR, error.to_string())
+            data: Some(serde_json::json!({ "code": code })),
+            ..Self::new(CORE_ERROR, message)
         }
     }
 }

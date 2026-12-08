@@ -331,26 +331,6 @@ fn non_utf8_worktree_path_round_trips_through_ipc() {
 }
 
 #[test]
-fn base64_standard_padded_and_strict() {
-    for (bytes, encoded) in [
-        (b"".as_slice(), ""),
-        (b"f", "Zg=="),
-        (b"fo", "Zm8="),
-        (b"foo", "Zm9v"),
-    ] {
-        assert_eq!(base64::encode(bytes), encoded);
-        assert_eq!(base64::decode(encoded).as_deref(), Some(bytes));
-    }
-    let bytes = (0..=u8::MAX).collect::<Vec<_>>();
-    assert_eq!(base64::decode(&base64::encode(&bytes)).unwrap(), bytes);
-    for invalid in [
-        "Zg", "Zg=", "Zg===", "Zg=A", "Zg==AAAA", "=AAA", "Zm9=", "Zh==", "AAAA\n", "____", "éé",
-    ] {
-        assert_eq!(base64::decode(invalid), None, "accepted {invalid:?}");
-    }
-}
-
-#[test]
 fn shell_only_allows_read_only_app_commands_and_folder_open() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
