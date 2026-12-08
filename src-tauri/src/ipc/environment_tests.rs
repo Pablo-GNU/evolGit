@@ -5,7 +5,7 @@
 //! `evolgit-agent` of this machine. This is NOT WSL proof.
 #![allow(clippy::unwrap_used)]
 
-use std::{fs, path::Path, thread, time::Duration};
+use std::{fs, path::Path, sync::Arc, thread, time::Duration};
 
 use evolgit_agent_client::{AgentBundle, AgentClient, Launcher, AGENT_VERSION};
 use evolgit_core::Host;
@@ -40,6 +40,8 @@ export HOME="$state/home"
 [ "$1" = sync ] && exit 0
 [ -e "$state/probe-fails" ] && [ "$1" = printenv ] && { echo "wsl: could not run printenv" >&2; exit 1; }
 [ -e "$state/fail-$1" ] && { echo "$1: it failed" >&2; exit 1; }
+# Starting the installed agent fails; the installer's own probe of the staged file does not.
+case "$1" in */evolgit-agent) [ -e "$state/fail-launch" ] && { echo "launch: it failed" >&2; exit 1; } ;; esac
 # The gate holds the printenv of the distribution it names, or of any if it is empty.
 if [ -e "$state/gate" ] && [ "$1" = printenv ] && { [ ! -s "$state/gate" ] || [ "$distro" = "$(cat "$state/gate")" ]; }; then
   touch "$state/reached"
@@ -1392,6 +1394,37 @@ fn installing_on_an_enabled_distribution_whose_agent_was_missing_leaves_it_ready
 }
 
 #[test]
+fn a_launch_that_fails_after_the_install_is_still_installed_and_shows_why() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = with_client(&fake, "Debian", MISSING_AGENT);
+    let _ = open_repository(&state, unc("Debian", &main));
+    fs::write(fake.state().join("fail-launch"), "").unwrap();
+
+    let installed = install(&state, "Debian");
+
+    // The install itself succeeded, and the distribution is still enabled...
+    assert!(fake.installed_agent().is_file());
+    assert!(installed.enabled);
+    assert_eq!(state.wsl.enabled(), ["Debian"]);
+    // ...but its agent does not start, and the status says why.
+    for agent in [
+        installed.agent,
+        entry(&list_environments(&state, false).unwrap(), "Debian")
+            .agent
+            .clone(),
+    ] {
+        let Some(AgentStatusDto::Failed { code, message }) = agent else {
+            panic!("{agent:?}");
+        };
+        assert_eq!(code, "agent_failed");
+        assert!(message.contains("launch: it failed"), "{message}");
+    }
+    assert!(open_repository(&state, unc("Debian", &main)).is_err());
+}
+
+#[test]
 fn a_disabling_during_an_install_does_not_bring_back_the_client_of_a_broken_agent() {
     let fake = Fake::new(LISTING);
     let temp = TempDir::new();
@@ -1413,6 +1446,37 @@ fn a_disabling_during_an_install_does_not_bring_back_the_client_of_a_broken_agen
     let entries = list_environments(&state, false).unwrap();
     assert!(!entry(&entries, "Debian").enabled);
     assert!(open_repository(&state, unc("Debian", &main)).is_err());
+}
+
+/// The stale-client check of `WslAgents::restart`, without the install: the
+/// replacement was built for `old`, and by the time it arrives `old` is no
+/// longer the distribution's client.
+#[test]
+fn a_replacement_built_for_a_client_that_was_disabled_or_replaced_registers_nothing() {
+    let fake = Fake::new(LISTING);
+    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":2}"#);
+    let agents = WslAgents::default();
+    agents.enable("Debian", scripted_client(&fake, "broken", MISSING_AGENT));
+    let old = agents.get("Debian").unwrap();
+
+    // Disabled after the old client was captured: the replacement is refused.
+    agents.disable("debian");
+    agents.restart("Debian", &old, scripted_client(&fake, "late", &ready));
+    assert!(agents.get("Debian").is_none());
+    assert!(agents.enabled().is_empty());
+
+    // Enabled again meanwhile: the newer client stays registered.
+    agents.enable("Debian", scripted_client(&fake, "newer", &ready));
+    let newer = agents.get("Debian").unwrap();
+    agents.restart("DEBIAN", &old, scripted_client(&fake, "stale", &ready));
+    assert!(Arc::ptr_eq(&agents.get("Debian").unwrap(), &newer));
+    assert_eq!(agents.enabled(), ["Debian"]);
+
+    // Control: a replacement for the client that is still registered is made.
+    agents.restart("Debian", &newer, scripted_client(&fake, "fresh", &ready));
+    let fresh = agents.get("Debian").unwrap();
+    assert!(!Arc::ptr_eq(&fresh, &newer));
+    assert_eq!(agents.enabled(), ["Debian"]);
 }
 
 #[test]
