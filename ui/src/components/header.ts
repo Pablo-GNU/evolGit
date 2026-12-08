@@ -1,9 +1,10 @@
-import { h } from "../dom";
+import { h, terminalIcon } from "../dom";
 
 export interface HeaderHandlers {
   onPick: () => void;
   onOpenPath: (path: string) => void;
   onRefresh: () => void;
+  onEnvironments: () => void;
 }
 
 export function createHeader(handlers: HeaderHandlers) {
@@ -12,6 +13,11 @@ export function createHeader(handlers: HeaderHandlers) {
     type: "text", id: "repo-path", class: "path-input mono", "aria-label": "Repository path",
     placeholder: "Paste a repository path", autocomplete: "off", spellcheck: "false",
   });
+  const environment = h("span", { class: "environment", id: "title-environment", hidden: true },
+    terminalIcon(), h("span", { id: "repo-env" }));
+  const environments = h("button", {
+    type: "button", id: "open-environments", class: "control outline", onclick: handlers.onEnvironments,
+  }, "Environments");
   const form = h("form", { class: "path-form" }, input,
     h("button", { type: "submit", class: "control primary", "aria-label": "Open path" }, "Open"));
   form.addEventListener("submit", (event) => {
@@ -19,14 +25,22 @@ export function createHeader(handlers: HeaderHandlers) {
     handlers.onOpenPath(input.value);
   });
   const element = h("header", { class: "titlebar" },
-    h("div", { class: "identity" }, h("h1", { class: "brand" }, "EvolGit"), repoName),
+    h("div", { class: "identity" }, h("h1", { class: "brand" }, "EvolGit"), repoName, environment),
     h("div", { class: "global-actions" },
       h("button", { type: "button", class: "control outline", onclick: handlers.onPick }, "Open… ", h("kbd", {}, "Ctrl+O")),
       form,
-      h("button", { type: "button", class: "control outline", onclick: handlers.onRefresh }, "Refresh ", h("kbd", {}, "F5"))));
+      h("button", { type: "button", class: "control outline", onclick: handlers.onRefresh }, "Refresh ", h("kbd", {}, "F5")),
+      environments));
   return {
     element,
     setRepository(name: string | undefined) { repoName.textContent = name ?? "No repository open"; },
+    // The environment that serves the open repository ("Windows", "Linux" or "WSL · <distro>").
+    setEnvironment(label: string | undefined) {
+      environment.hidden = label === undefined;
+      const text = environment.querySelector("#repo-env");
+      if (text) text.textContent = label ?? "";
+    },
+    environmentsButton: environments,
     setPath(path: string) { input.value = path; },
   };
 }

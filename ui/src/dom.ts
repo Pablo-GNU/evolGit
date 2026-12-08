@@ -22,3 +22,18 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 export function fill(parent: Element, ...children: Child[]): void {
   parent.replaceChildren(...children.filter((child): child is Node | string => Boolean(child)));
 }
+
+// The board's terminal glyph (design/evolgit-desktop/01-workbench.html, #i-terminal); createElementNS, never markup strings.
+export function terminalIcon(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const rect = document.createElementNS(ns, "rect");
+  for (const [name, value] of [["x", "1.5"], ["y", "2.5"], ["width", "13"], ["height", "11"], ["rx", "1"]]) rect.setAttribute(name ?? "", value ?? "");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "m4 6 2 2-2 2m4 0h3");
+  svg.append(rect, path);
+  return svg;
+}

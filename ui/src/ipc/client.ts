@@ -1,7 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
-import type { IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./types";
+import {
+  parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseIpcError, parseRepositoryDto, parseWorktreeDto,
+  parseWorktreeStatusDto,
+} from "./guards";
+import type {
+  EnableEnvironmentDto, EnvironmentEntryDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+} from "./types";
 
 // Command failures are data, not rejected promises. The picker returns null on
 // cancellation and rejects with IpcError on failure to keep its nullable API.
@@ -12,6 +17,11 @@ export interface IpcClient {
   listWorktrees(repositoryId: string): Promise<IpcResult<WorktreeDto[]>>;
   worktreeStatus(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<WorktreeStatusDto>>;
   closeRepository(repositoryId: string): Promise<IpcResult<void>>;
+  listEnvironments(includeToolOwned: boolean): Promise<IpcResult<EnvironmentEntryDto[]>>;
+  rescanEnvironments(includeToolOwned: boolean): Promise<IpcResult<EnvironmentEntryDto[]>>;
+  // Without a confirmation the answer is a plan and nothing was done; the plan's token confirms it.
+  enableEnvironment(name: string, confirmation?: string): Promise<IpcResult<EnableEnvironmentDto>>;
+  disableEnvironment(name: string): Promise<IpcResult<void>>;
   pickFolder(): Promise<string | null>;
 }
 
@@ -25,7 +35,7 @@ function ipcError(error: unknown): IpcError {
 
 async function command<T>(
   name: string,
-  args: Record<string, string>,
+  args: Record<string, string | boolean>,
   parse: (value: unknown) => T,
 ): Promise<IpcResult<T>> {
   try {
@@ -34,6 +44,14 @@ async function command<T>(
     return { ok: false, error: ipcError(error) };
   }
 }
+
+const parseEntries = (value: unknown): EnvironmentEntryDto[] => {
+  if (!Array.isArray(value)) throw new TypeError("Invalid IPC environment list");
+  return Array.from(value, parseEnvironmentEntryDto);
+};
+const parseAcknowledgement = (value: unknown): void => {
+  if (value !== null) throw new TypeError("Invalid IPC acknowledgement");
+};
 
 export const tauriIpcClient: IpcClient = {
   openRepository: (path) => command("open_repository", { path }, parseRepositoryDto),
@@ -46,6 +64,11 @@ export const tauriIpcClient: IpcClient = {
   closeRepository: (repositoryId) => command("close_repository", { repositoryId }, (value) => {
     if (value !== null) throw new TypeError("Invalid IPC close acknowledgement");
   }),
+  listEnvironments: (includeToolOwned) => command("list_environments", { includeToolOwned }, parseEntries),
+  rescanEnvironments: (includeToolOwned) => command("rescan_environments", { includeToolOwned }, parseEntries),
+  enableEnvironment: (name, confirmation) => command(
+    "enable_environment", confirmation === undefined ? { name } : { name, confirmation }, parseEnableEnvironmentDto),
+  disableEnvironment: (name) => command("disable_environment", { name }, parseAcknowledgement),
   async pickFolder() {
     try {
       const path: unknown = await open({ directory: true, multiple: false });

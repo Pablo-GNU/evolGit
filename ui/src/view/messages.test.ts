@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import { parseIpcError } from "../ipc/guards";
 import { ipcErrorCodes, type IpcError } from "../ipc/types";
@@ -69,9 +69,9 @@ it("explains each WSL agent transport failure with its own title and next step",
   const expected = {
     wsl_unavailable: ["WSL is not available", /install or enable wsl.*restart evolgit/i],
     distro_not_found: ["The WSL distribution was not found", /enable.*distribution|check.*name/i],
-    agent_not_installed: ["The EvolGit agent is not installed", /enable.*install/i],
-    agent_failed: ["The EvolGit agent stopped working", /refresh|try again/i],
-    protocol_mismatch: ["The EvolGit agent is out of date", /reinstall|update/i],
+    agent_not_installed: ["The EvolGit agent is not installed", /install agent.*environments.*open the repository again/i],
+    agent_failed: ["The EvolGit agent stopped working", /open the repository again/i],
+    protocol_mismatch: ["The EvolGit agent is out of date", /reinstall agent.*environments.*open the repository again/i],
   } as const;
   for (const [code, [title, hint]] of Object.entries(expected)) {
     const message = errorMessage(forCode(code as IpcError["code"]));
@@ -94,10 +94,39 @@ it("falls back safely for an unknown code", () => {
   expect(errorMessage(unknown)).toEqual({ title: "Something went wrong", detail: "boom" });
 });
 
-it("words the WSL and slow-mount location warnings", () => {
-  expect(locationBanners([{ code: "wsl_unc_path", distro: "Debian" }, { code: "slow_windows_mount" }])).toEqual([
-    { id: "wsl_unc_path", message: "This repository is in a WSL distribution (Debian). EvolGit opens it with Windows Git for now; WSL support arrives later." },
-    { id: "slow_windows_mount", message: "This repository is on a Windows drive mounted in WSL. Git may be slow here." },
-  ]);
-  expect(locationBanners([])).toEqual([]);
+it("does not send the user to Refresh after the agent failed: a dead session only recovers by reopening (R4-001)", () => {
+  const message = errorMessage(forCode("agent_failed"));
+  expect(message.hint).not.toMatch(/refresh/i);
+  expect(message.hint).toMatch(/open the repository again/i);
+});
+
+describe("location banners", () => {
+  const native = { kind: "native" } as const;
+  const unc = { code: "wsl_unc_path", distro: "Debian" } as const;
+
+  it("words the slow-mount warning", () => {
+    expect(locationBanners([{ code: "slow_windows_mount" }], native, [])).toEqual([
+      { id: "slow_windows_mount", message: "This repository is on a Windows drive mounted in WSL. Git may be slow here." },
+    ]);
+    expect(locationBanners([], native, [])).toEqual([]);
+  });
+
+  it("offers an explicit Enable action for a distribution that is not enabled (D8 2)", () => {
+    expect(locationBanners([unc], native, [])).toEqual([{
+      id: "wsl_unc_path",
+      message: "This repository is in the WSL distribution Debian, which is not enabled. EvolGit opens it with Windows Git over the network path, which is slow and can need a safe.directory exception.",
+      enable: "Debian",
+    }]);
+    expect(locationBanners([unc], native, ["Ubuntu"])[0]?.enable).toBe("Debian");
+  });
+
+  it("says to reopen once the distribution has been enabled, without offering to enable it again", () => {
+    const [banner] = locationBanners([unc], native, ["debian"]);
+    expect(banner?.enable).toBeUndefined();
+    expect(banner?.message).toBe("Debian is now enabled. Open this repository again to read it through its agent.");
+  });
+
+  it("shows no WSL note when the agent serves the repository (D8 3)", () => {
+    expect(locationBanners([unc], { kind: "wsl", distro: "Debian" }, [])).toEqual([]);
+  });
 });

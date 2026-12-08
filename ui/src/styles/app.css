@@ -74,6 +74,38 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2
 .empty-note { padding: 16px; }
 .statusbar { flex: none; min-height: 24px; padding: 3px 16px; background: var(--raised); border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 
+.environment { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.note-action { margin-left: 8px; }
+
+/* Environments view and enable dialog: the WSL part of design/evolgit-desktop/02-settings.html. */
+.env-view { flex: 1; min-height: 0; overflow: auto; padding: 20px 26px; background: var(--bg); }
+.env-view:focus-visible { outline-offset: -3px; }
+.env-head { justify-content: space-between; }
+.section-heading { font-size: 22px; line-height: 1.25; font-weight: 650; }
+.section-intro { margin: 4px 0 20px; }
+.group-title { font-size: 13px; font-weight: 650; }
+.env-view section + section { margin-top: 20px; }
+.help { margin-top: 3px; color: var(--muted); }
+.hint { font-size: 12px; }
+.row-controls { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 13px 0; border-top: 1px solid var(--line); }
+.setting-row > div:first-child { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.env-list { margin: 0; padding: 0; list-style: none; }
+.wsl-toolbar { justify-content: space-between; margin-block: 8px; }
+.wsl-row .row-controls { gap: 5px 9px; }
+.wsl-version { padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px; font-size: 12px; }
+.wsl-state { display: inline-flex; align-items: baseline; gap: 5px; }
+.wsl-state [aria-hidden] { font-size: 10px; }
+.setting-check { inline-size: 24px; block-size: 24px; margin: 0; accent-color: var(--accent); flex: none; }
+.inline-check { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; cursor: pointer; }
+.inline-check:has(:disabled) { cursor: default; }
+.control[aria-disabled="true"] { color: var(--muted); cursor: default; }
+#enable-confirm { width: min(460px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 18px; color: var(--text); background: var(--panel); border: 1px solid var(--muted); border-radius: 8px; }
+#enable-confirm::backdrop { background: color-mix(in srgb, var(--bg) 70%, transparent); }
+.dialog-lines > * + * { margin-top: 6px; }
+.dialog-actions { margin-top: 16px; justify-content: flex-end; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

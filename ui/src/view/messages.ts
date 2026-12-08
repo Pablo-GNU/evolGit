@@ -1,7 +1,8 @@
-import type { IpcError, WarningDto } from "../ipc/types";
+import type { EnvironmentDto, IpcError, WarningDto } from "../ipc/types";
 
 export interface ErrorMessage { title: string; detail: string; hint?: string; command?: string }
-export interface LocationBanner { id: WarningDto["code"]; message: string }
+// `enable` is the distribution the banner offers to enable (D8 2).
+export interface LocationBanner { id: WarningDto["code"]; message: string; enable?: string }
 
 type Entry = (error: IpcError, path: string | undefined) => Omit<ErrorMessage, "title" | "detail"> & { title: string; detail?: string };
 
@@ -68,11 +69,11 @@ const messages: Record<string, Entry> = {
   }),
   agent_not_installed: () => ({
     title: "The EvolGit agent is not installed",
-    hint: "Enable the distribution again to install the agent, then retry.",
+    hint: "Use Install agent for this distribution in Environments, then open the repository again.",
   }),
   agent_failed: () => ({
     title: "The EvolGit agent stopped working",
-    hint: "Try Refresh. If it keeps failing, check that the distribution starts.",
+    hint: "Open the repository again: the agent session ended and the open repository cannot reuse it. If it keeps failing, check that the distribution starts.",
   }),
   linux_path_on_windows: () => ({
     title: "Linux paths need their WSL location",
@@ -80,7 +81,7 @@ const messages: Record<string, Entry> = {
   }),
   protocol_mismatch: () => ({
     title: "The EvolGit agent is out of date",
-    hint: "Reinstall the agent for this distribution, then try again.",
+    hint: "Use Reinstall agent for this distribution in Environments, then open the repository again.",
   }),
 };
 
@@ -91,11 +92,29 @@ export function errorMessage(error: IpcError, path?: string): ErrorMessage {
   return { ...rest, detail: detail ?? error.message };
 }
 
-export function locationBanners(warnings: WarningDto[]): LocationBanner[] {
-  return warnings.map((warning) => ({
-    id: warning.code,
-    message: warning.code === "wsl_unc_path"
-      ? `This repository is in a WSL distribution (${warning.distro}). EvolGit opens it with Windows Git for now; WSL support arrives later.`
-      : "This repository is on a Windows drive mounted in WSL. Git may be slow here.",
-  }));
+const slowMount = "This repository is on a Windows drive mounted in WSL. Git may be slow here.";
+
+// `enabled` lists the distributions known to be enabled now. A repository the agent serves has no
+// WslUncPath note (D8 3); one that Windows Git reads over a distribution that is not enabled offers to enable it.
+export function locationBanners(
+  warnings: WarningDto[],
+  environment: EnvironmentDto,
+  enabled: readonly string[],
+): LocationBanner[] {
+  const banners: LocationBanner[] = [];
+  for (const warning of warnings) {
+    if (warning.code === "slow_windows_mount") {
+      banners.push({ id: warning.code, message: slowMount });
+    } else if (environment.kind === "native") {
+      const { distro } = warning;
+      const already = enabled.some((name) => name.toLowerCase() === distro.toLowerCase());
+      banners.push(already
+        ? { id: warning.code, message: `${distro} is now enabled. Open this repository again to read it through its agent.` }
+        : {
+          id: warning.code, enable: distro,
+          message: `This repository is in the WSL distribution ${distro}, which is not enabled. EvolGit opens it with Windows Git over the network path, which is slow and can need a safe.directory exception.`,
+        });
+    }
+  }
+  return banners;
 }
