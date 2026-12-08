@@ -300,38 +300,44 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
     wsl -l -v
     ```
     (a) If `docker-desktop`, `docker-desktop-data`, `rancher-desktop` or `rancher-desktop-data` (any capitalisation) is already listed, it is the real tool's: use it as it is, **import nothing and unregister nothing**, and skip to the app part below.
-    (b) Only if none of those names is listed, import a stand-in (a copy of Debian under the tool's name). The block stops by itself if such a name exists, and writes a marker file only after the import worked; the cleanup below depends on that marker.
+    (b) Only if none of those names is listed, import a stand-in (a copy of Debian under the tool's name). The block uses a fresh, uniquely named folder and stops by itself if such a name, that folder, its tar file or an earlier state file exists; only after the import worked does it write a marker inside the folder (holding the folder's full path) and a state file recording the folder and the tar, which the cleanup reads.
     ```powershell
-    $stand = "$env:TEMP\docker-desktop-copy"
-    $marker = "$stand\.evolgit-standin"
+    $stand = Join-Path $env:TEMP "evolgit-standin-$([guid]::NewGuid())"
+    $tar = "$stand.tar"
+    $state = "$env:TEMP\evolgit-standin-state.txt"
     $old = [Console]::OutputEncoding; [Console]::OutputEncoding = [System.Text.Encoding]::Unicode
     $names = @(wsl -l -q) -replace "`0", '' | ForEach-Object { $_.Trim() }
     [Console]::OutputEncoding = $old
     if ($names -match '^(docker-desktop|rancher-desktop)') { throw "A tool-owned distribution already exists ($($names -match '^(docker-desktop|rancher-desktop)' -join ', ')): use it, import nothing." }
-    wsl --export Debian "$env:TEMP\debian-copy.tar"
+    if ((Test-Path -LiteralPath $stand) -or (Test-Path -LiteralPath $tar) -or (Test-Path -LiteralPath $state)) { throw "$stand, $tar or $state already exists: nothing imported (clean up the earlier stand-in first)." }
+    New-Item -ItemType Directory -Path $stand -ErrorAction Stop | Out-Null
+    wsl --export Debian $tar
     if ($LASTEXITCODE -ne 0) { throw "export failed ($LASTEXITCODE)" }
-    wsl --import docker-desktop $stand "$env:TEMP\debian-copy.tar" --version 2
+    wsl --import docker-desktop $stand $tar --version 2
     if ($LASTEXITCODE -ne 0) { throw "import failed ($LASTEXITCODE)" }
-    New-Item -ItemType File -Path $marker | Out-Null
+    Set-Content -LiteralPath "$stand\.evolgit-standin" -Value $stand
+    Set-Content -LiteralPath $state -Value @($stand, $tar)
     wsl -l -v
     ```
     In the app press **Rescan** with "Show tool-owned distributions" unchecked, then check it.
     Expected: unchecked, the tool-owned distribution is not listed and the status line counts it as hidden (with the stand-in and Debian: `Found 2 distributions · 1 hidden`); checked, its row appears with **`Managed by Docker Desktop`** (or `Managed by Rancher Desktop`), a **disabled** switch and **no Install agent or Reinstall agent button**; Rescan never runs anything inside it (`wsl -d docker-desktop --exec true` is the only thing that would start it, so check `wsl -l -v` says `Stopped` after Rescan if it was stopped). The app refuses it by name (`tool_owned_distribution`) before any listing or install. Do not enable it or use Install agent on a real one.
-    Cleanup, only for the stand-in of (b). It unregisters `docker-desktop` only if the marker this step created exists **and** the registered `docker-desktop` lives in the stand-in's folder; with a real Docker Desktop, or with no marker, it removes nothing and says so:
+    Cleanup, only for the stand-in of (b). It reads the recorded folder, requires the marker inside it and requires the registered `BasePath` of `docker-desktop` to equal that full path exactly (case-insensitive, an optional `\\?\` prefix ignored); it stops, deleting nothing, if any check fails or if `wsl --unregister` fails, and only then removes that exact folder, that exact tar and the state file:
     ```powershell
-    $stand = "$env:TEMP\docker-desktop-copy"
-    $marker = "$stand\.evolgit-standin"
-    $base = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
-      Get-ItemProperty | Where-Object { $_.DistributionName -eq 'docker-desktop' } | ForEach-Object { $_.BasePath }
-    if ((Test-Path -LiteralPath $marker) -and $base -and ($base -like "*\docker-desktop-copy")) {
-      wsl --unregister docker-desktop
-      Remove-Item -LiteralPath $stand -Recurse -Force
-      Remove-Item -LiteralPath "$env:TEMP\debian-copy.tar" -Force -ErrorAction SilentlyContinue
-    } else {
-      Write-Host "Nothing removed: no stand-in marker, or docker-desktop is not the stand-in (BasePath: $base)."
-    }
+    $state = "$env:TEMP\evolgit-standin-state.txt"
+    if (-not (Test-Path -LiteralPath $state)) { throw "No state file: nothing to clean up." }
+    $stand, $tar = Get-Content -LiteralPath $state
+    $marker = Join-Path $stand '.evolgit-standin'
+    if (-not ((Split-Path $stand -Leaf) -like 'evolgit-standin-*' -and (Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker) -eq $stand)) { throw "Marker missing or not for $stand: nothing removed." }
+    $bases = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | Get-ItemProperty |
+      Where-Object { $_.DistributionName -eq 'docker-desktop' } | ForEach-Object { $_.BasePath -replace '^\\\\\?\\', '' })
+    $full = { param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') }
+    if ($bases.Count -ne 1 -or (& $full $bases[0]) -ne (& $full $stand)) { throw "docker-desktop is not registered at $stand (found: $bases): nothing removed." }
+    wsl --unregister docker-desktop
+    if ($LASTEXITCODE -ne 0) { throw "unregister failed ($LASTEXITCODE): nothing deleted." }
+    Remove-Item -LiteralPath $stand -Recurse -Force
+    Remove-Item -LiteralPath $tar, $state -Force -ErrorAction SilentlyContinue
     ```
-    If the cleanup says nothing was removed although you imported the stand-in (the registry layout is unverified), remove it by hand with `wsl --unregister docker-desktop` only after checking with `wsl -l -v` that no real Docker Desktop exists. Verifies: "tool-owned distributions listed only on request" (S1, S3), "Managed by …", the hidden count, and the real owner names (the Rancher names are from memory).
+    If the cleanup stops although you imported the stand-in (the registry layout is unverified), unregister by hand only after the exact path check: `Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | Get-ItemProperty | Where-Object DistributionName -eq 'docker-desktop' | Select-Object BasePath` must print exactly the full folder in the state file (not just a similar name); if it prints anything else, it is a real tool's distribution, so do nothing. Verifies: "tool-owned distributions listed only on request" (S1, S3), "Managed by …", the hidden count, and the real owner names (the Rancher names are from memory).
 18. Agent missing and corrupted. Debian enabled, repository of step 11 open. Only the app's own directory is touched; removing it also removes any older versions left on disk, which the installer itself never removes ([D10](#d10)).
     ```powershell
     wsl -d Debian --exec rm -r /home/user/.local/share/evolgit/agent
