@@ -120,3 +120,32 @@ fn sweep_reaps_every_exited_child_but_never_waits_for_a_stuck_one() {
     (0..3).for_each(|_| process::sweep(&mut pending, poll));
     assert_eq!(pending, [u32::MAX - 3]);
 }
+
+#[test]
+fn missing_objects_only_from_git_own_diagnostic_lines() {
+    let kind = |stderr: &str| {
+        let failed = GitError::CommandFailed {
+            code: Some(128),
+            stderr: stderr.into(),
+        };
+        matches!(missing_objects(failed), GitError::MissingObjects { .. })
+    };
+    for positive in [
+        "error: bad tree object HEAD",
+        "fatal: lazy fetching disabled; some objects may not be available",
+        "error: could not fetch 0123abcd from promisor remote",
+        "warning: x\nerror: missing blob object 0123abcd\n",
+    ] {
+        assert!(kind(positive), "{positive}");
+    }
+    for negative in [
+        "fatal: cannot change to '/tmp/x/promisor-wt': No such file or directory",
+        "error: cannot stat 'promisor.txt'",
+        "fatal: tracked/promisor.bin: clean filter 'req' failed",
+        "fatal: tracked/bad tree object x: clean filter 'req' failed",
+        "error: could not fetch 0123abcd from promisor remote: x",
+        "error: tracked/lazy fetching disabled",
+    ] {
+        assert!(!kind(negative), "{negative}");
+    }
+}

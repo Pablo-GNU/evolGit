@@ -379,13 +379,28 @@ impl GitRunner {
 
 /// Maps stderr that means "objects absent locally" (lazy fetching disabled, a
 /// promisor remote, or Git 2.53's `bad tree object` in a treeless clone) from a
-/// failed command to [`GitError::MissingObjects`]. Matches the C-locale text.
+/// failed command to [`GitError::MissingObjects`]. Only Git's own C-locale
+/// diagnostic lines count (`error: `/`fatal: ` plus a fixed phrase at the line
+/// start): Git also echoes user-controlled names, which must never match.
 fn missing_objects(error: GitError) -> GitError {
-    const PATTERNS: [&str; 3] = ["lazy fetching disabled", "promisor", "bad tree object"];
+    const PHRASES: [&str; 4] = [
+        "lazy fetching disabled",
+        "bad tree object ",
+        "bad object ",
+        "missing blob object ",
+    ];
+    let is_git_diagnostic = |line: &str| {
+        let Some(text) = line
+            .strip_prefix("error: ")
+            .or_else(|| line.strip_prefix("fatal: "))
+        else {
+            return false;
+        };
+        PHRASES.iter().any(|phrase| text.starts_with(phrase))
+            || (text.starts_with("could not fetch ") && text.ends_with("from promisor remote"))
+    };
     match error {
-        GitError::CommandFailed { stderr, .. }
-            if PATTERNS.iter().any(|pattern| stderr.contains(pattern)) =>
-        {
+        GitError::CommandFailed { stderr, .. } if stderr.lines().any(is_git_diagnostic) => {
             GitError::MissingObjects { stderr }
         }
         error => error,

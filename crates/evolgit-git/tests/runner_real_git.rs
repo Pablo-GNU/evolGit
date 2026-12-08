@@ -217,6 +217,22 @@ fn non_existing_directory_returns_a_typed_error() {
 }
 
 #[test]
+fn deleted_worktree_named_promisor_keeps_the_original_failure() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    git(&repo, &["worktree", "add", "-b", "topic", "../promisor-wt"]);
+    let linked = repo.with_file_name("promisor-wt");
+    fs::remove_dir_all(&linked).unwrap_or_else(|error| panic!("remove worktree: {error}"));
+    assert!(matches!(
+        GitRunner::new().status(&linked),
+        Err(GitError::CommandFailed {
+            code: Some(128),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn empty_directory_is_not_passed_through_to_git() {
     // Git treats -C "" as if no directory had been passed.
     let result = GitRunner::new().status("");
@@ -642,7 +658,7 @@ done"#,
     fn maps_missing_objects_only_for_status_and_worktree_list() {
         for message in [
             "fatal: lazy fetching disabled",
-            "fatal: promisor remote",
+            "error: could not fetch 0123abcd from promisor remote",
             "error: bad tree object HEAD",
         ] {
             let (_temp, runner) = fake(&format!("echo '{message}' >&2; exit 128"));
