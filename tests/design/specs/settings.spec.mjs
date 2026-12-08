@@ -133,6 +133,40 @@ await inChrome(async ({open,size,ev,errors,call})=> {
   assert.ok(!sshNames.includes('Linux'),'SSH & Environments has no stand-alone Linux row on a Windows host');
   console.log('PASS inventory: all user distributions listed with state, version and default; tool-owned hidden; all opt-in');
 
+  // Agent repair (user decision 2026-12-08: keep the app's extra button and add it to the board)
+  const repair=name=>`[...document.querySelectorAll('#wsl-list li')].find(li=>li.querySelector('[data-wsl-name]').textContent==='${name}')?.querySelector('[data-wsl-repair]')`;
+  const repairInfo=name=>ev(`()=>{const b=${repair(name)};if(!b||!b.getClientRects().length)return null;const li=b.closest('li');return {text:b.textContent.trim(),name:b.getAttribute('aria-label'),disabled:b.disabled,tab:b.tabIndex,before:!!(b.compareDocumentPosition(li.querySelector('input'))&Node.DOCUMENT_POSITION_FOLLOWING),agent:li.querySelector('[data-wsl-agent]').textContent,state:li.querySelector('[data-wsl-state]').textContent,on:li.querySelector('input').checked};}`);
+  const ubuntu=await repairInfo('Ubuntu'),debian=await repairInfo('Debian'),alpine=await repairInfo('Alpine');
+  assert.ok(ubuntu&&debian&&alpine,'Install and Reinstall controls are rendered on the distribution rows');
+  assert.equal(ubuntu.text,'Install agent');assert.match(ubuntu.agent,/Not installed/);
+  assert.equal(debian.text,'Reinstall agent');assert.match(debian.agent,/Update available/);
+  assert.equal(alpine.text,'Reinstall agent');assert.match(alpine.agent,/^Failed/);
+  assert.equal(ubuntu.name,'Install agent (Ubuntu)','the control names its distribution');
+  assert.equal(debian.name,'Reinstall agent (Debian)');
+  for(const r of [ubuntu,debian,alpine]){assert.equal(r.disabled,false);assert.ok(r.tab>=0,'keyboard reachable');assert.ok(r.before,'reached before the switch in Tab order');}
+  assert.equal(await repairInfo('docker-desktop'),null,'a tool-owned distribution has no repair control');
+  // Escape leaves the row untouched and returns focus to the control
+  await ev(`()=>(${repair('Ubuntu')}).click()`);await wait(ev,80);
+  const rd=await dialog();console.log('repair dialog:',rd.text.slice(0,260));
+  assert.ok(rd.open&&/Install agent in Ubuntu/.test(rd.text)&&/start Ubuntu if it is stopped/.test(rd.text)&&/version 0\.1\.0/.test(rd.text)&&/~\/\.local\/share\/evolgit\/agent\/0\.1\.0\/evolgit-agent/.test(rd.text),'confirmation says what will happen');
+  await press(call,'Escape','Escape',27);await wait(ev,80);
+  assert.equal((await dialog()).open,false);
+  assert.match((await repairInfo('Ubuntu')).agent,/Not installed/,'Escape changes nothing');
+  assert.equal(await ev(()=>document.activeElement.textContent.trim()),'Install agent','focus returns to the control');
+  // Confirm installs without enabling; a stopped distribution is started
+  await ev(`()=>(${repair('Debian')}).click()`);await wait(ev,80);
+  assert.match((await dialog()).text,/Reinstall agent in Debian/);
+  await ev(()=>[...document.querySelectorAll('#fixture-confirm button')].find(b=>/confirm/i.test(b.textContent)).click());await wait(ev,120);
+  assert.equal(await repairInfo('Debian'),null,'the control disappears once the agent is current');
+  const debianRow=await ev(()=>{const li=[...document.querySelectorAll('#wsl-list li')].find(li=>li.querySelector('[data-wsl-name]').textContent==='Debian');return {agent:li.querySelector('[data-wsl-agent]').textContent,state:li.querySelector('[data-wsl-state]').textContent,on:li.querySelector('input').checked,focus:document.activeElement===li.querySelector('input')};});
+  assert.deepEqual(debianRow,{agent:'Installed · 0.1.0',state:'Running',on:false,focus:true},'agent installed, distribution started, not enabled, focus moved to the switch');
+  assert.match(await ev(()=>document.getElementById('wsl-scan-status').textContent),/Debian/,'the result is announced politely');
+  await ev(`()=>(${repair('Alpine')}).click()`);await wait(ev,80);
+  await ev(()=>[...document.querySelectorAll('#fixture-confirm button')].find(b=>/confirm/i.test(b.textContent)).click());await wait(ev,120);
+  assert.equal(await repairInfo('Alpine'),null);
+  assert.match(await text('ssh-environments'),/Alpine[^]*Installed · 0\.1\.0/);
+  console.log('PASS agent repair: Install/Reinstall on the right rows, labelled and keyboard reachable; Escape cancels; Confirm installs and starts without enabling');
+
   // Git section is derived from the same model
   await go('git');
   const gitNames=await environmentNames('#git-executables [data-git-environment]');

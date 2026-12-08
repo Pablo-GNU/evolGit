@@ -1020,7 +1020,10 @@
         <p class="help">Agent: <span data-wsl-agent></span></p>
         <p class="help">Git: <span data-wsl-git></span></p>
       </div>
-      <label class="inline-check"><input class="setting-check" type="checkbox" role="switch" aria-describedby="wsl-disable-help"> <span>Use with EvolGit<span class="sr-only" data-wsl-label></span></span></label>
+      <div class="row-controls">
+        <button class="action" type="button" data-wsl-repair data-write aria-haspopup="dialog" hidden></button>
+        <label class="inline-check"><input class="setting-check" type="checkbox" role="switch" aria-describedby="wsl-disable-help"> <span>Use with EvolGit<span class="sr-only" data-wsl-label></span></span></label>
+      </div>
     </li>
   </template>
 
@@ -2661,7 +2664,7 @@
     const distributions = [
       { name: 'Ubuntu', running: true, wsl: 2, isDefault: true, gitId: 'git-wsl', git: { path: '/usr/bin/git', version: '2.43.0' } },
       { name: 'Debian', running: false, wsl: 2, agentVersion: '0.0.9', gitId: 'git-wsl-debian', git: { path: '/usr/bin/git', version: '2.39.5' } },
-      { name: 'Alpine', running: false, wsl: 1, gitId: 'git-wsl-alpine' },
+      { name: 'Alpine', running: false, wsl: 1, agentFailed: true, gitId: 'git-wsl-alpine' },
       { name: 'docker-desktop', running: true, wsl: 2, owner: 'Docker Desktop' },
     ];
     const wslScenario = document.querySelector('#wsl-scenario');
@@ -2683,6 +2686,7 @@
       const stateIcon = row.querySelector('[data-wsl-icon]');
       const agent = row.querySelector('[data-wsl-agent]');
       const suggested = row.querySelector('[data-wsl-suggested]');
+      const repair = row.querySelector('[data-wsl-repair]');
       row.querySelector('[data-wsl-name]').textContent = distro.name;
       row.querySelector('[data-wsl-label]').textContent = ` for ${distro.name}`;
       row.querySelector('[data-wsl-version]').textContent = `WSL ${distro.wsl}`;
@@ -2718,9 +2722,29 @@
             apply: () => {
               distro.running = true;
               distro.agentVersion = currentAgentVersion;
+              distro.agentFailed = false;
               distro.enabled = true;
               refresh();
               showEnvironments();
+            },
+          });
+        });
+      }
+      if (!distro.owner) {
+        repair.addEventListener('click', () => {
+          const action = repair.textContent;
+          confirmFixture(repair, {
+            key: settingsKey(distro.name, 'wsl.agent'),
+            title: `${action} in ${distro.name}?`,
+            description: `EvolGit will start ${distro.name} if it is stopped and install its agent, version ${currentAgentVersion}, at ~/.local/share/evolgit/agent/${currentAgentVersion}/evolgit-agent (~ is your home folder in ${distro.name}). Confirm only updates this demo.`,
+            actionLabel: 'Confirm',
+            apply: () => {
+              distro.running = true;
+              distro.agentVersion = currentAgentVersion;
+              distro.agentFailed = false;
+              refresh();
+              wslScanStatus.textContent = `Agent installed in ${distro.name}.`;
+              toggle.focus();
             },
           });
         });
@@ -2729,8 +2753,14 @@
         toggle.checked = Boolean(distro.enabled);
         state.textContent = distro.running ? 'Running' : 'Stopped';
         stateIcon.textContent = distro.running ? '▶' : '■';
-        agent.textContent = !distro.agentVersion ? 'Not installed'
+        agent.textContent = distro.agentFailed ? 'Failed · The agent could not be installed'
+          : !distro.agentVersion ? 'Not installed'
           : distro.agentVersion === currentAgentVersion ? `Installed · ${distro.agentVersion}` : 'Update available';
+        if (!distro.owner) {
+          repair.hidden = !distro.agentFailed && distro.agentVersion === currentAgentVersion;
+          repair.textContent = !distro.agentFailed && !distro.agentVersion ? 'Install agent' : 'Reinstall agent';
+          repair.setAttribute('aria-label', `${repair.textContent} (${distro.name})`);
+        }
         suggested.hidden = !distro.isDefault || !!distro.enabled;
       }
       refresh();
