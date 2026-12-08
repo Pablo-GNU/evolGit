@@ -167,6 +167,23 @@ await inChrome(async ({open,size,ev,errors,call})=> {
   assert.match(await text('ssh-environments'),/Alpine[^]*Installed · 0\.1\.0/);
   console.log('PASS agent repair: Install/Reinstall on the right rows, labelled and keyboard reachable; Escape cancels; Confirm installs and starts without enabling');
 
+  // Agent not checked (user decision 2026-12-08: «Comprobarlo si está en marcha»)
+  const fedora=()=>ev(()=>{const li=[...document.querySelectorAll('#wsl-list li')].find(li=>li.querySelector('[data-wsl-name]').textContent==='Fedora');if(!li||!li.getClientRects().length)return null;const p=li.querySelector('[data-wsl-agent]').closest('p');const hint=p.querySelector('[data-wsl-agent-hint]');return {agent:li.querySelector('[data-wsl-agent]').textContent,line:p.textContent.replace(/\s+/g,' ').trim(),hint:!!hint&&hint.getClientRects().length>0,state:li.querySelector('[data-wsl-state]').textContent,on:li.querySelector('input').checked,repair:[...li.querySelectorAll('[data-wsl-repair]')].some(b=>b.getClientRects().length)};});
+  const unchecked=await fedora();
+  assert.ok(unchecked,'a stopped, not enabled distribution is listed');
+  assert.equal(unchecked.state,'Stopped');assert.equal(unchecked.on,false);
+  assert.equal(unchecked.agent,'Not checked');assert.match(unchecked.line,/^Agent: Not checked/);
+  assert.equal(unchecked.hint,true,'a hint is visible');assert.match(unchecked.line,/checked when the distribution is running or enabled/i);
+  assert.equal(unchecked.repair,false,'an unknown agent state offers no repair');
+  for(const name of ['Debian','Alpine','Ubuntu'])assert.doesNotMatch(await ev(`()=>[...document.querySelectorAll('#wsl-list li')].find(li=>li.querySelector('[data-wsl-name]').textContent==='${name}').textContent`),/Not checked|checked when/,`${name} has a checked agent state`);
+  // enabling starts the distribution and checks the agent
+  await ev(`()=>(${sw('Fedora')}).click()`);await wait(ev,80);
+  await ev(()=>[...document.querySelectorAll('#fixture-confirm button')].find(b=>/confirm/i.test(b.textContent)).click());await wait(ev,120);
+  const checked=await fedora();
+  assert.equal(checked.state,'Running');assert.doesNotMatch(checked.line,/Not checked|checked when/);assert.match(checked.agent,/^Installed/);
+  await ev(`()=>(${sw('Fedora')}).click()`);await wait(ev,80);assert.equal(await ev(`()=>(${sw('Fedora')}).checked`),false,'restore: Fedora is off again');
+  console.log('PASS agent not checked: a stopped, not enabled distribution shows "Agent: Not checked" with a hint, no repair; enabling checks it');
+
   // Git section is derived from the same model
   await go('git');
   const gitNames=await environmentNames('#git-executables [data-git-environment]');
@@ -230,6 +247,26 @@ await inChrome(async ({open,size,ev,errors,call})=> {
   await ev(()=>{const s=document.getElementById('wsl-scenario');s.selectedIndex=0;s.dispatchEvent(new Event('change',{bubbles:true}));});await wait(ev,80);
   assert.equal(await visible(sw('Ubuntu')),true,'normal scenario restores the list');
   console.log('PASS rescan and empty states');
+
+  // WSL present but listing failed (user decision 2026-12-08: «Distinguir los dos casos (recomendado)»)
+  const scenario=value=>ev(value=>{const s=document.getElementById('wsl-scenario');s.value=value;s.dispatchEvent(new Event('change',{bubbles:true}));},value);
+  const failedState=()=>ev(()=>{const f=document.getElementById('wsl-list-failed'),m=document.getElementById('wsl-missing');const vis=e=>!!e&&e.getClientRects().length>0;const r=document.getElementById('wsl-rescan');return {options:[...document.querySelectorAll('#wsl-scenario option')].map(o=>o.textContent),failed:vis(f),missing:vis(m),list:vis(document.getElementById('wsl-list')),text:f.innerText.replace(/\s+/g,' ').trim(),error:f.querySelector('[data-wsl-error]')?.textContent.replace(/\s+/g,' ').trim(),rescan:vis(r)&&!r.disabled&&!r.hasAttribute('aria-disabled'),install:[...f.querySelectorAll('button')].length,status:document.getElementById('wsl-scan-status').textContent};});
+  await scenario('list-failed');await wait(ev,80);
+  let failed=await failedState();
+  assert.ok(failed.options.some(o=>/couldn.t be listed/i.test(o)),'the demo selector offers the list-failed scenario');
+  assert.equal(failed.failed,true);assert.equal(failed.missing,false,'it is a different state from "WSL isn\'t installed"');assert.equal(failed.list,false);
+  assert.match(failed.text,/WSL couldn.t be listed/);assert.doesNotMatch(failed.text,/isn.t installed/);
+  assert.ok(failed.error&&failed.error.length>10&&failed.text.includes(failed.error),'the real error text is shown under the heading');
+  assert.equal(failed.rescan,true,'Rescan stays available');assert.equal(failed.install,0,'no Install WSL action: WSL exists');
+  assert.match(failed.status,/couldn.t list/i,'the status line says the listing failed');
+  await ev(()=>document.getElementById('wsl-rescan').click());await wait(ev,100);
+  assert.match((await failedState()).status,/Rescanning/);await wait(ev,1000);
+  failed=await failedState();assert.equal(failed.failed,true,'Rescan on a persistent failure shows it again');assert.equal(failed.rescan,true);
+  await scenario('missing-wsl');await wait(ev,80);
+  failed=await failedState();assert.equal(failed.failed,false);assert.equal(failed.missing,true,'wsl.exe missing keeps the install state');
+  await scenario('normal');await wait(ev,80);
+  failed=await failedState();assert.equal(failed.failed,false);assert.equal(failed.missing,false);assert.equal(failed.list,true);
+  console.log('PASS WSL list failed: separate from not installed, real error text, Rescan available, other scenarios unchanged');
 
   await go('git');
   assert.deepEqual(await ev(()=>[...document.querySelectorAll('#git > section > h3')]

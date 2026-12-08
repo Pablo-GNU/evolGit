@@ -188,6 +188,10 @@ export const settingsStates=[
   ['WSL including tool-owned distributions',async ev=>{
     await section(ev,'ssh-environments');await click(ev,'#wsl-show-tool');
   }],
+  ['WSL listing failed',async ev=>{
+    await section(ev,'ssh-environments');
+    await ev(()=>{const s=document.getElementById('wsl-scenario');s.value='list-failed';s.dispatchEvent(new Event('change',{bubbles:true}));});
+  }],
   openState(['Auto-refresh switched off','#refresh-off-reason',async ev=>{
     await section(ev,'git');await click(ev,'#auto-refresh');
   }]),
