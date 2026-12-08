@@ -190,13 +190,21 @@ it("lists without checking any agent and checks the running, not enabled ones on
   expect(named(value(await mock.listEnvironments(false)), "Fedora")?.agent).toEqual({ status: "not_enabled" });
 });
 
-it("installing on an enabled distribution whose agent is missing leaves it install_needed, as the backend does", async () => {
+it("installing on an enabled distribution whose agent is missing restarts its client: ready, still enabled, as the backend does", async () => {
   const mock = createMockEnvironments("windows", fast);
   const { confirmation } = installPlan(value(await mock.installAgent("kali-linux")));
   const done = value(await mock.installAgent("kali-linux", confirmation));
-  expect(done).toMatchObject({ outcome: "installed", environment: { enabled: true, agent: { status: "install_needed" } } });
-  expect(done.outcome === "installed" && done.environment).not.toHaveProperty("agentVersion");
+  expect(done).toMatchObject({ outcome: "installed", environment: { enabled: true, agent: { status: "ready" }, agentVersion: "0.1.0" } });
   expect(mock.isEnabled("kali-linux")).toBe(true);
+  expect(named(value(await mock.listEnvironments(false)), "kali-linux")).toMatchObject({ enabled: true, agent: { status: "ready" } });
+});
+
+it("installing on a distribution that is not enabled never restarts anything or enables it", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  const { confirmation } = installPlan(value(await mock.installAgent("Ubuntu-24.04")));
+  const done = value(await mock.installAgent("Ubuntu-24.04", confirmation));
+  expect(done).toMatchObject({ outcome: "installed", environment: { enabled: false, agent: { status: "not_enabled" } } });
+  expect(mock.isEnabled("Ubuntu-24.04")).toBe(false);
 });
 
 it("answers wsl_list_failed with the real message for a Windows whose WSL cannot be listed", async () => {

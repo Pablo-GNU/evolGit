@@ -40,7 +40,7 @@ export interface EnvironmentRow {
   // "Managed by <owner>" for a tool-owned distribution.
   owner?: string;
   agent: string;
-  // The board's hint after "Not checked": looking happens only when the distribution runs or is enabled.
+  // The board's hint after "Not checked": only Rescan checks, and only a running distribution.
   agentHint?: string;
   git?: string;
   enabled: boolean;
@@ -51,7 +51,7 @@ export interface EnvironmentRow {
   repairLabel?: string;
 }
 
-const notCheckedHint = " · Checked when the distribution is running or enabled.";
+const notCheckedHint = " · Press Rescan while it is running to check it.";
 
 const states = {
   running: { icon: "▶", text: "Running" },
@@ -115,17 +115,18 @@ export type ConfirmPurpose =
 
 export interface PlanView { title: string; description: string; actionLabel: "Confirm" }
 
-// Exactly what the plan says will happen, nothing the plan does not say. Install/Reinstall agent installs without
-// enabling the distribution, so only the enabling mentions nothing more than the agent and the start.
+// The board's sentences ("will start <distro> if it is stopped …"), filled with what the plan says will happen: the
+// start only when `willStart`, and the agent's version and path. Install/Reinstall agent installs without enabling.
 export function planView(plan: EnablePlan, purpose: ConfirmPurpose): PlanView {
   const { distro } = plan;
-  const install = `install its agent, version ${plan.agentVersion}, at ${plan.agentPath} (~ is your home folder in ${distro}).`;
-  const start = plan.willStart
-    ? `EvolGit will start ${distro}, which is stopped, and ${install}`
-    : `${distro} is running, so EvolGit will not start it. EvolGit will ${install}`;
+  const home = `~ is your home folder in ${distro}`;
+  const where = `version ${plan.agentVersion}, at ${plan.agentPath}`;
+  const description = purpose.kind === "repair"
+    ? `EvolGit will ${plan.willStart ? `start ${distro} if it is stopped and ` : ""}install its agent, ${where} (${home}).`
+    : `EvolGit will install its agent in ${distro} if needed (${where}; ${home})${plan.willStart ? " and start the distribution if it is stopped" : ""}.`;
   return {
     title: purpose.kind === "repair" ? `${purpose.action} in ${distro}?` : `Use ${distro} with EvolGit?`,
-    description: start,
+    description,
     actionLabel: "Confirm",
   };
 }

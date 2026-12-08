@@ -70,7 +70,7 @@ const scenarios = [
   }],
   ["Not checked with its hint (opening Settings only lists)", "", async (ev) => {
     await environments(ev);
-    await rowHas(ev, "Gentoo", "Agent: Not checked · Checked when the distribution is running or enabled.");
+    await rowHas(ev, "Gentoo", "Agent: Not checked · Press Rescan while it is running to check it.");
     await rowHas(ev, "Fedora", "Agent: Not checked");
     assert.equal(await ev(() => !!document.querySelector("[data-repair='Gentoo'], [data-repair='Fedora']")), false, "no agent button while not checked");
   }],
@@ -106,6 +106,8 @@ const scenarios = [
   ["Install agent on an enabled distribution whose agent is missing", "", async (ev) => {
     await environments(ev); await repair(ev, "kali-linux"); await dialog(ev); await accept(ev);
     await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("Agent installed in kali-linux"));
+    await rowHas(ev, "kali-linux", "Installed · 0.1.0");
+    assert.equal(await ev(() => document.querySelector('input[data-name="kali-linux"]').checked), true, "stays enabled");
   }],
   ["failed with reason", "", async (ev) => {
     await environments(ev);

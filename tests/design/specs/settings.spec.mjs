@@ -173,7 +173,7 @@ await inChrome(async ({open,size,ev,errors,call})=> {
   assert.ok(unchecked,'a stopped, not enabled distribution is listed');
   assert.equal(unchecked.state,'Stopped');assert.equal(unchecked.on,false);
   assert.equal(unchecked.agent,'Not checked');assert.match(unchecked.line,/^Agent: Not checked/);
-  assert.equal(unchecked.hint,true,'a hint is visible');assert.match(unchecked.line,/checked when the distribution is running or enabled/i);
+  assert.equal(unchecked.hint,true,'a hint is visible');assert.match(unchecked.line,/^Agent: Not checked · Press Rescan while it is running to check it\.$/);
   assert.equal(unchecked.repair,false,'an unknown agent state offers no repair');
   for(const name of ['Debian','Alpine','Ubuntu'])assert.doesNotMatch(await ev(`()=>[...document.querySelectorAll('#wsl-list li')].find(li=>li.querySelector('[data-wsl-name]').textContent==='${name}').textContent`),/Not checked|checked when/,`${name} has a checked agent state`);
   // enabling starts the distribution and checks the agent

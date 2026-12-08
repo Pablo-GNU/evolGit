@@ -142,7 +142,7 @@ describe("environment rows", () => {
   it("shows Not checked with the board's hint and no agent button for a distribution nobody checked", () => {
     const checked = environmentRows(Array.from(checkedFixtures, parseEnvironmentEntryDto), new Set());
     const gentoo = row("Gentoo", checked);
-    expect(gentoo).toMatchObject({ agent: "Not checked", agentHint: " · Checked when the distribution is running or enabled." });
+    expect(gentoo).toMatchObject({ agent: "Not checked", agentHint: " · Press Rescan while it is running to check it." });
     expect(gentoo.repair).toBeUndefined();
     expect(row("Debian", checked).agentHint).toBeUndefined();
     expect(row("Debian", checked)).toMatchObject({ agent: "Not installed", repair: "Install agent" });
@@ -202,20 +202,34 @@ describe("confirmation text", () => {
     expect(planView(plan(), { kind: "repair", action: "Reinstall agent" }).title).toBe("Reinstall agent in Ubuntu-24.04?");
   });
 
-  it("says the distribution will be started when the plan says so", () => {
-    const text = planView(plan({ willStart: true }), { kind: "enable" }).description;
-    expect(text).toMatch(/^EvolGit will start Ubuntu-24\.04, which is stopped, and install its agent/);
+  const installing = { kind: "repair", action: "Install agent" } as const;
+  const path = "~/.local/share/evolgit/agent/0.0.0/evolgit-agent";
+
+  it("follows the board's sentences, filled with the plan's own values", () => {
+    expect(planView(plan({ willStart: true }), installing).description).toBe(
+      `EvolGit will start Ubuntu-24.04 if it is stopped and install its agent, version 0.0.0, at ${path} (~ is your home folder in Ubuntu-24.04).`);
+    expect(planView(plan({ willStart: true }), { kind: "enable" }).description).toBe(
+      `EvolGit will install its agent in Ubuntu-24.04 if needed (version 0.0.0, at ${path}; ~ is your home folder in Ubuntu-24.04) and start the distribution if it is stopped.`);
   });
 
-  it("says it will not start a running distribution", () => {
-    const text = planView(plan({ willStart: false }), { kind: "enable" }).description;
-    expect(text).toMatch(/^Ubuntu-24\.04 is running, so EvolGit will not start it\./);
-    expect(text).not.toMatch(/will start/);
+  it("mentions starting only when the plan says the distribution will be started", () => {
+    for (const purpose of [installing, { kind: "enable" } as const]) {
+      const text = planView(plan({ willStart: false }), purpose).description;
+      expect(text).not.toMatch(/start|stopped|running/);
+      expect(text).toContain("install its agent");
+    }
+    expect(planView(plan({ willStart: false }), installing).description).toBe(
+      `EvolGit will install its agent, version 0.0.0, at ${path} (~ is your home folder in Ubuntu-24.04).`);
+    expect(planView(plan({ willStart: false }), { kind: "enable" }).description).toBe(
+      `EvolGit will install its agent in Ubuntu-24.04 if needed (version 0.0.0, at ${path}; ~ is your home folder in Ubuntu-24.04).`);
   });
 
   it("names the agent version and where it is installed", () => {
-    const text = planView(plan({ agentVersion: "1.2.3", agentPath: "~/.local/share/evolgit/agent/1.2.3/evolgit-agent" }), { kind: "enable" }).description;
-    expect(text).toContain("its agent, version 1.2.3, at ~/.local/share/evolgit/agent/1.2.3/evolgit-agent (~ is your home folder in Ubuntu-24.04).");
+    const agent = { agentVersion: "1.2.3", agentPath: "~/.local/share/evolgit/agent/1.2.3/evolgit-agent" };
+    expect(planView(plan(agent), installing).description).toContain(
+      "its agent, version 1.2.3, at ~/.local/share/evolgit/agent/1.2.3/evolgit-agent (~ is your home folder in Ubuntu-24.04).");
+    expect(planView(plan(agent), { kind: "enable" }).description).toContain(
+      "(version 1.2.3, at ~/.local/share/evolgit/agent/1.2.3/evolgit-agent; ~ is your home folder in Ubuntu-24.04)");
   });
 
   it("never says Install agent turns the distribution on: it installs without enabling", () => {

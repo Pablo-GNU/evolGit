@@ -158,9 +158,14 @@ export function createMockEnvironments(host: MockHost, timing = { delayMs: 50, e
       await wait(timing.enableMs);
       enabling.delete(name);
       if (name === "Arch") return fail(error("agent_failed", "The EvolGit agent did not answer within 30s"));
-      // Installed, never enabled: an enabled distribution keeps its status, one that was off stays off.
+      // Installed, never enabled: one that was off stays off. An enabled one whose agent was missing gets its client
+      // restarted, so it is ready; a healthy one keeps its status.
       const unknown = item.agent.status === "not_checked";
-      Object.assign(item, { state: "running", agentVersion: bundled, agentUpdateAvailable: false, ...(unknown && { agent: { status: "not_enabled" } }) });
+      const restarted = item.enabled && item.agent.status === "install_needed";
+      Object.assign(item, {
+        state: "running", agentVersion: bundled, agentUpdateAvailable: false,
+        ...(unknown && { agent: { status: "not_enabled" } }), ...(restarted && { agent: { status: "ready" } }),
+      });
       return ok(parseInstallAgentDto({ outcome: "installed", environment: entry(item) }));
     },
     async disableEnvironment(name) {
