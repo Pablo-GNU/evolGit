@@ -52,6 +52,19 @@ impl WslAgents {
         clients.push((distro.into(), Arc::new(client)));
     }
 
+    /// Puts `client` in the place of `old`, if `old` is still the client of
+    /// `distro`: a distribution disabled (or enabled again) meanwhile keeps
+    /// what it has. One critical section, like `disable`.
+    pub(super) fn restart(&self, distro: &str, old: &Arc<AgentClient>, client: AgentClient) {
+        let mut clients = self.clients();
+        if let Some((_, current)) = clients
+            .iter_mut()
+            .find(|(name, current)| name.eq_ignore_ascii_case(distro) && Arc::ptr_eq(current, old))
+        {
+            *current = Arc::new(client);
+        }
+    }
+
     /// Drops the client of `distro`, which ends its agent process once nothing
     /// else uses it. Returns whether the distribution was enabled.
     pub(super) fn disable(&self, distro: &str) -> bool {

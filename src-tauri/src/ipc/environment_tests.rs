@@ -1360,6 +1360,61 @@ fn installing_on_an_enabled_distribution_leaves_it_enabled_and_its_client_alone(
     assert!(list_worktrees(&state, open.id).is_ok());
 }
 
+/// An agent that is not there, as `wsl.exe --exec` reports it.
+const MISSING_AGENT: &str = "echo '<3>WSL (1 - Relay) ERROR: CreateProcessCommon:818: execvpe(/x) failed: No such file or directory' >&2\nexit 1\n";
+
+#[test]
+fn installing_on_an_enabled_distribution_whose_agent_was_missing_leaves_it_ready() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = with_client(&fake, "Debian", MISSING_AGENT);
+    let _ = open_repository(&state, unc("Debian", &main));
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(
+        entry(&entries, "Debian").agent,
+        Some(AgentStatusDto::InstallNeeded)
+    );
+
+    let installed = install(&state, "Debian");
+
+    // Usable at once, with no second enabling: the same registration, restarted.
+    assert!(installed.enabled);
+    assert_eq!(installed.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(installed.agent_version.as_deref(), Some(AGENT_VERSION));
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(entry(&entries, "Debian").agent, Some(AgentStatusDto::Ready));
+    assert_eq!(state.wsl.enabled(), ["Debian"]);
+    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    assert!(list_worktrees(&state, open.id).is_ok());
+    // Other distributions are not enabled by it.
+    assert!(state.wsl.get("Ubuntu-24.04").is_none());
+}
+
+#[test]
+fn a_disabling_during_an_install_does_not_bring_back_the_client_of_a_broken_agent() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = with_client(&fake, "Debian", MISSING_AGENT);
+    let _ = open_repository(&state, unc("Debian", &main));
+    let (token, _) = install_plan(&state, "Debian", None);
+    fs::write(fake.state().join("gate"), "").unwrap();
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let installing = scope.spawn(|| install_agent(&state, "Debian".into(), Some(token)));
+        wait_for(&fake.state().join("reached"));
+        disable_environment(&state, "Debian".into()).unwrap();
+        fs::write(fake.state().join("release"), "").unwrap();
+        assert!(installing.join().unwrap().is_ok());
+    });
+    assert!(fake.installed_agent().is_file());
+    assert!(state.wsl.get("Debian").is_none());
+    let entries = list_environments(&state, false).unwrap();
+    assert!(!entry(&entries, "Debian").enabled);
+    assert!(open_repository(&state, unc("Debian", &main)).is_err());
+}
+
 #[test]
 fn an_install_token_and_an_enable_token_do_not_work_for_each_other() {
     let fake = Fake::new(LISTING);

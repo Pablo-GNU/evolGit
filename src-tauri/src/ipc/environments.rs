@@ -4,7 +4,8 @@
 //!
 //! Installing the agent without enabling (`install_agent`) is the same two
 //! steps and the same rules, with its own confirmations (an enabling's does not
-//! confirm it, nor the other way round); it registers no client.
+//! confirm it, nor the other way round); it registers no client, and only
+//! restarts the one of an enabled distribution whose agent was not running.
 //!
 //! Enabling is two steps: a call without a valid confirmation returns the
 //! plan and does nothing; the confirmation the plan carries installs the agent
@@ -525,13 +526,37 @@ pub fn install_agent(
             agent_path: install_path_hint(AGENT_VERSION),
         });
     };
-    install(state, &mut enabling, &distro, &bundle)?;
+    let (installer, installed) = install(state, &mut enabling, &distro, &bundle)?;
     distro.state = DistributionState::Running;
+    restart_unusable_client(state, &distro.name, &installer, &installed);
     enabling.installed(generation);
     drop(enabling);
     Ok(InstallAgentDto::Installed {
         environment: entry(state, &distro),
     })
+}
+
+/// An enabled distribution whose agent was missing or broken has a client that
+/// is not running: now that the agent is installed it is restarted in place
+/// (the status becomes ready), as a registration of the same enablement. A
+/// running client is left alone, with its open repositories, and a distribution
+/// that is not enabled, or was disabled meanwhile, gets nothing.
+fn restart_unusable_client(
+    state: &AppState,
+    distro: &str,
+    installer: &Installer,
+    installed: &Installed,
+) {
+    let Some(old) = state.wsl.get(distro) else {
+        return;
+    };
+    if old.state() == AgentState::Ready {
+        return;
+    }
+    let client = AgentClient::new(installer.launcher(installed));
+    // As in an enabling: a failure shows up as the agent's status.
+    let _ = client.ensure_started();
+    state.wsl.restart(distro, &old, client);
 }
 
 /// Drops the client of the distribution and revokes the repositories it was
