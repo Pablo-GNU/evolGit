@@ -28,13 +28,16 @@ const open = async (ev, path) => {
   }, path);
   await until(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened") || document.querySelector(".banner.error"));
 };
+// Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
 const environments = async (ev) => {
-  await click(ev, "#open-environments");
-  await until(ev, () => document.querySelector("#wsl-list li, #wsl-missing:not([hidden]), #wsl-linux-note:not([hidden])"));
+  await click(ev, "#settings-link");
+  await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li, #wsl-missing:not([hidden]), #wsl-none:not([hidden]), #wsl-linux-note:not([hidden])"));
 };
 const toggle = (ev, name) => ev((n) => document.querySelector(`input[data-name="${n}"]`).click(), name);
+const repair = (ev, name) => click(ev, `[data-repair='${name}']`);
 const dialog = (ev) => until(ev, () => document.querySelector("#enable-confirm")?.open);
-const accept = (ev) => ev(() => [...document.querySelectorAll("#enable-confirm button")].find((b) => b.textContent === "Enable").click());
+const accept = (ev) => ev(() => [...document.querySelectorAll("#enable-confirm button")].find((b) => b.textContent === "Confirm").click());
+const settled = (ev) => until(ev, () => !document.querySelector("#enable-confirm").open);
 const rowHas = (ev, name, text) => until(ev, (n, t) =>
   [...document.querySelectorAll(".wsl-row")].find((r) => r.querySelector("h4")?.textContent === n)?.textContent.includes(t), name, text);
 
@@ -45,11 +48,19 @@ const scenarios = [
   ["repository conflicts", "", async (ev) => { await open(ev, "/demo/conflict"); }],
   ["error banner", "", async (ev) => { await open(ev, "/demo/errors/agent_failed"); }],
   ["repository served by the Debian agent (WSL · Debian)", "", async (ev) => { await open(ev, "/demo/wsl"); }],
-  ["WSL note with Enable action", "", async (ev) => { await open(ev, "/demo/wsl-unc"); }],
-  ["environments listed (Windows host)", "", async (ev) => { await environments(ev); }],
-  ["tool-owned distributions shown", "", async (ev) => {
+  ["WSL note with Enable in Settings", "", async (ev) => { await open(ev, "/demo/wsl-unc"); }],
+  ["Settings opened from the note", "", async (ev) => {
+    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+    await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li"));
+  }],
+  ["Settings, WSL distributions listed (Windows host)", "", async (ev) => { await environments(ev); }],
+  ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {
     await environments(ev); await click(ev, "#wsl-show-tool");
-    await rowHas(ev, "docker-desktop", "");
+    await rowHas(ev, "docker-desktop", "Managed by Docker Desktop");
+  }],
+  ["rescanning", "", async (ev) => {
+    await environments(ev); await click(ev, "#wsl-rescan");
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.startsWith("Rescanning"));
   }],
   ["confirmation, distribution stopped (willStart)", "", async (ev) => {
     await environments(ev); await toggle(ev, "Ubuntu-24.04"); await dialog(ev);
@@ -57,42 +68,52 @@ const scenarios = [
   ["confirmation, distribution running (no start)", "", async (ev) => {
     await environments(ev); await toggle(ev, "Fedora"); await dialog(ev);
   }],
+  ["confirmation of Install agent", "", async (ev) => {
+    await environments(ev); await repair(ev, "kali-linux"); await dialog(ev);
+  }],
+  ["confirmation of Reinstall agent on a disabled distribution", "", async (ev) => {
+    await environments(ev); await repair(ev, "Ubuntu-24.04"); await dialog(ev);
+  }],
   ["fresh plan after confirming", "", async (ev) => {
     await environments(ev); await toggle(ev, "Fedora"); await dialog(ev); await accept(ev);
-    await until(ev, () => !document.querySelector("#enable-confirm").open);
-    await dialog(ev);
-    await until(ev, () => document.querySelector("#enable-body").textContent.includes("is stopped"));
+    await settled(ev); await dialog(ev);
+    await until(ev, () => document.querySelector("#enable-description").textContent.includes("is stopped"));
   }],
   ["enabling, agent starting", "", async (ev) => {
     await environments(ev); await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev);
     await rowHas(ev, "Ubuntu-24.04", "Starting");
   }],
-  ["enabled, agent ready", "", async (ev) => {
+  ["enabled, agent installed with its Git", "", async (ev) => {
     await environments(ev); await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev);
-    await rowHas(ev, "Ubuntu-24.04", "Ready");
+    await rowHas(ev, "Ubuntu-24.04", "Git: Found");
   }],
-  ["install needed, then installed", "", async (ev) => {
-    await environments(ev);
-    await rowHas(ev, "kali-linux", "Install needed");
+  ["Install agent needed, then installed", "", async (ev) => {
+    await environments(ev); await repair(ev, "kali-linux"); await dialog(ev); await accept(ev);
+    await rowHas(ev, "kali-linux", "Installed · 0.1.0");
   }],
   ["failed with reason", "", async (ev) => {
     await environments(ev);
-    await rowHas(ev, "Arch", "agent_failed");
+    await rowHas(ev, "Arch", "Failed · The EvolGit agent did not answer");
   }],
   ["failed repair shows the error", "", async (ev) => {
-    await environments(ev); await click(ev, "[data-repair='Arch']"); await dialog(ev); await accept(ev);
-    await until(ev, () => document.querySelector(".banner.error"));
+    await environments(ev); await repair(ev, "Arch"); await dialog(ev); await accept(ev);
+    await until(ev, () => document.querySelector("#settings .banner.error"));
   }],
   ["disabled", "", async (ev) => {
     await environments(ev); await toggle(ev, "Debian");
-    await rowHas(ev, "Debian", "Not enabled");
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));
   }],
   ["note after enabling from the note", "", async (ev) => {
-    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action"); await dialog(ev); await accept(ev);
+    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+    await until(ev, () => document.querySelector("#wsl-list li"));
+    await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev); await settled(ev);
+    await rowHas(ev, "Ubuntu-24.04", "Git: Found");
+    await click(ev, "#close-settings");
     await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
   }],
   ["Linux host", "&host=linux", async (ev) => { await environments(ev); }],
-  ["Windows without WSL", "&host=nowsl", async (ev) => { await environments(ev); }],
+  ["Windows without WSL (Install WSL disabled)", "&host=nowsl", async (ev) => { await environments(ev); }],
+  ["Windows with no distributions (Install a distribution disabled)", "&host=nodistros", async (ev) => { await environments(ev); }],
 ];
 
 const rows = [];

@@ -1,16 +1,24 @@
 // Headless mock of the environment commands (build:mock / dev:mock only). `?host=linux` selects the Linux host,
-// `?host=nowsl` a Windows without WSL (the listing answers wsl_unavailable).
+// `?host=nowsl` a Windows without WSL (the listing answers wsl_unavailable), `?host=nodistros` a Windows with WSL
+// and no distribution.
 // The distributions cover every agent status and both plans; Fedora's confirmation answers a fresh plan once.
 import { parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseIpcError } from "./guards";
 import type { IpcClient, IpcResult } from "./client";
 import type { AgentStatusDto, EnableEnvironmentDto, EnvironmentEntryDto, GitDto, IpcError } from "./types";
 
-type Distro = Omit<EnvironmentEntryDto, "kind" | "agent" | "toolOwned"> & { agent: AgentStatusDto; toolOwned?: boolean; readyGit?: GitDto };
+// `knownGit` is what the simulated agent would report once ready; it is not part of the emitted row (see `entry`).
+type Distro = Omit<EnvironmentEntryDto, "kind" | "agent" | "toolOwned" | "git"> & { agent: AgentStatusDto; toolOwned?: boolean; knownGit?: GitDto };
 type Methods = Pick<IpcClient, "listEnvironments" | "rescanEnvironments" | "enableEnvironment" | "disableEnvironment">;
 export interface MockEnvironments extends Methods { isEnabled(name: string): boolean }
 
 // The version the mock app bundles (the plan's agentVersion).
 const bundled = "0.1.0";
+// The tool-owned names of the backend (`evolgit_core::wsl::tool_owner`), matched ignoring case.
+const toolOwners: readonly (readonly [string, string])[] = [
+  ["docker-desktop", "Docker Desktop"], ["docker-desktop-data", "Docker Desktop"],
+  ["rancher-desktop", "Rancher Desktop"], ["rancher-desktop-data", "Rancher Desktop"],
+];
+const toolOwner = (name: string) => toolOwners.find(([owned]) => owned === name.toLowerCase())?.[1];
 const git = (version: string): GitDto => ({ version: `git version ${version}`, supportsPathFormatAbsolute: true, supportsWorktreeListZ: true });
 
 const distro = (name: string, state: Distro["state"], wslVersion: number, agent: AgentStatusDto, enabled: boolean, extra: Partial<Distro> = {}): Distro =>
@@ -18,10 +26,10 @@ const distro = (name: string, state: Distro["state"], wslVersion: number, agent:
 
 const initial = (): Distro[] => [
   distro("Debian", "running", 2, { status: "ready" }, true,
-    { isDefault: true, git: git("2.47.3"), agentVersion: bundled, agentUpdateAvailable: false }),
+    { isDefault: true, knownGit: git("2.47.3"), agentVersion: bundled, agentUpdateAvailable: false }),
   // Disabled, with the agent this app installed earlier (older than the bundled one); its Git is only known once ready.
   distro("Ubuntu-24.04", "stopped", 2, { status: "not_enabled" }, false,
-    { agentVersion: "0.0.9", agentUpdateAvailable: true, readyGit: git("2.43.0") }),
+    { agentVersion: "0.0.9", agentUpdateAvailable: true, knownGit: git("2.43.0") }),
   distro("Fedora", "running", 2, { status: "not_enabled" }, false),
   distro("kali-linux", "stopped", 1, { status: "install_needed" }, true),
   distro("Alpine", "running", 2, { status: "starting" }, false),
@@ -33,17 +41,24 @@ const ok = <T>(value: T): IpcResult<T> => ({ ok: true, value });
 const fail = <T>(error: IpcError): IpcResult<T> => ({ ok: false, error });
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export function createMockEnvironments(host: "windows" | "linux" | "nowsl", timing = { delayMs: 50, enableMs: 1500 }): MockEnvironments {
-  const distros = initial();
+export function createMockEnvironments(host: "windows" | "linux" | "nowsl" | "nodistros", timing = { delayMs: 50, enableMs: 1500 }): MockEnvironments {
+  const distros = host === "nodistros" ? [] : initial();
   const tokens = new Map<string, string>();
   const enabling = new Set<string>();
   let counter = 0;
   let fedoraStopped = false;
   const hostEntry = (hiddenToolOwned: number): EnvironmentEntryDto => parseEnvironmentEntryDto(
     { name: host === "linux" ? "Linux" : "Windows", kind: "native", state: "running", isDefault: false, enabled: true, toolOwned: false, hiddenToolOwned });
+  // The Git and the installed version follow the effective agent status of the emitted row, as the backend does:
+  // Git only while that agent is ready, the version never while an install is needed.
   const entry = (item: Distro): EnvironmentEntryDto => {
-    const { toolOwned = false, readyGit: _readyGit, ...rest } = item;
-    return parseEnvironmentEntryDto({ ...rest, toolOwned, kind: "wsl", agent: enabling.has(item.name) ? { status: "starting" } : item.agent });
+    const { toolOwned = false, knownGit, agentVersion, agentUpdateAvailable, ...rest } = item;
+    const agent: AgentStatusDto = enabling.has(item.name) ? { status: "starting" } : item.agent;
+    return parseEnvironmentEntryDto({
+      ...rest, toolOwned, kind: "wsl", agent,
+      ...(agent.status === "ready" && knownGit && { git: knownGit }),
+      ...(agent.status !== "install_needed" && agentVersion !== undefined && { agentVersion, agentUpdateAvailable }),
+    });
   };
   const entries = (includeToolOwned: boolean) => {
     if (host === "linux") return [hostEntry(0)];
@@ -74,10 +89,13 @@ export function createMockEnvironments(host: "windows" | "linux" | "nowsl", timi
     },
     async enableEnvironment(name, confirmation) {
       await wait(timing.delayMs);
-      if (host !== "windows") return fail(error("wsl_unavailable", host === "linux" ? "WSL is not used on Linux" : "WSL launcher was not found: wsl.exe"));
+      if (host === "linux") return fail(error("wsl_unavailable", "WSL is not used on Linux"));
+      // Decided by the name alone, like the backend: before any listing or lookup, with or without a token.
+      const owner = toolOwner(name);
+      if (owner) return fail(error("tool_owned_distribution", `${name} is managed by ${owner} and cannot be used with EvolGit`));
+      if (host === "nowsl") return fail(error("wsl_unavailable", "WSL launcher was not found: wsl.exe"));
       const item = distros.find((candidate) => candidate.name === name);
       if (!item) return fail(error("distro_not_found", "There is no distribution with the supplied name."));
-      if (item.toolOwned) return fail(error("tool_owned_distribution", `${name} is managed by ${item.owner} and cannot be used with EvolGit`));
       if (confirmation === undefined || tokens.get(name) !== confirmation) return planFor(item);
       tokens.delete(name);
       if (name === "Fedora" && !fedoraStopped) {
@@ -91,7 +109,6 @@ export function createMockEnvironments(host: "windows" | "linux" | "nowsl", timi
       enabling.delete(name);
       if (name === "Arch") return fail(error("agent_failed", "The EvolGit agent did not answer within 30s"));
       Object.assign(item, { state: "running", enabled: true, agent: { status: "ready" }, agentVersion: bundled, agentUpdateAvailable: false });
-      if (item.readyGit) item.git = item.readyGit;
       return ok(parseEnableEnvironmentDto({ outcome: "enabled", environment: entry(item) }));
     },
     async disableEnvironment(name) {
@@ -99,7 +116,6 @@ export function createMockEnvironments(host: "windows" | "linux" | "nowsl", timi
       const item = distros.find((candidate) => candidate.name === name);
       if (item) {
         Object.assign(item, { enabled: false, agent: { status: "not_enabled" } });
-        delete item.git; // no agent is running to say
       }
       return ok(undefined);
     },

@@ -3,34 +3,48 @@ import type { EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto, IpcErro
 
 export type EnablePlan = Extract<EnableEnvironmentDto, { outcome: "plan" }>;
 
-// The agent line of a distribution, as words (never colour alone). The host has no agent.
-export function agentStatusText(entry: EnvironmentEntryDto): string | undefined {
+// "Git: …" of a distribution, as the board words it minus the path (the agent does not report one). Absent when the
+// IPC gave no Git: that means unknown, so no "Not found" is invented.
+export function gitText(entry: EnvironmentEntryDto): string | undefined {
+  if (!entry.git) return undefined;
+  return `Found · ${entry.git.version.replace(/^git version /, "")}`;
+}
+
+// "Agent: …" of a distribution, as the board words it, from what the IPC reports. The host has no agent.
+// A disabled distribution with no version known is "Not installed"; a ready agent always has its version.
+export function agentText(entry: EnvironmentEntryDto, pending: boolean): string | undefined {
   const agent = entry.agent;
   if (!agent) return undefined;
+  if (pending) return "Starting…";
   switch (agent.status) {
-    case "not_enabled": return "Not enabled";
-    case "install_needed": return "Install needed";
     case "starting": return "Starting…";
-    case "ready": return "Ready";
-    case "failed": return `Failed · ${agent.code}: ${agent.message}`;
+    case "failed": return `Failed · ${agent.message}`;
+    case "install_needed": return "Not installed";
+    case "ready":
+    case "not_enabled": {
+      if (entry.agentVersion === undefined) return agent.status === "ready" ? "Installed" : "Not installed";
+      return entry.agentUpdateAvailable ? "Update available" : `Installed · ${entry.agentVersion}`;
+    }
   }
 }
 
 export interface EnvironmentRow {
   name: string;
-  host: boolean;
   stateIcon: string;
   stateText: string;
   version?: string;
   isDefault: boolean;
   suggested: boolean;
-  agent?: string;
+  // "Managed by <owner>" for a tool-owned distribution.
+  owner?: string;
+  agent: string;
+  git?: string;
   enabled: boolean;
   busy: boolean;
   switchDisabled: boolean;
   switchLabel: string;
   repair?: "Install agent" | "Reinstall agent";
-  note?: string;
+  repairLabel?: string;
 }
 
 const states = {
@@ -39,53 +53,73 @@ const states = {
   other: { icon: "◆", text: "Other state" },
 } as const;
 
-// `pending` holds the distributions this window is enabling right now.
+// The board shows Install agent where there is no agent and Reinstall agent where it failed or is out of date.
+function repairFor(entry: EnvironmentEntryDto, agent: string): EnvironmentRow["repair"] {
+  if (entry.toolOwned || agent === "Starting…") return undefined;
+  if (agent === "Not installed") return "Install agent";
+  return entry.agent?.status === "failed" || agent === "Update available" ? "Reinstall agent" : undefined;
+}
+
+// One row per WSL distribution; the host has no row. `pending` holds the distributions this window is enabling right now.
 export function environmentRows(entries: readonly EnvironmentEntryDto[], pending: ReadonlySet<string>): EnvironmentRow[] {
-  return entries.map((entry) => {
-    const host = entry.kind === "native";
+  return entries.filter((entry) => entry.kind === "wsl").map((entry) => {
     const state = states[entry.state];
-    const status = entry.agent?.status;
-    const busy = !host && (pending.has(entry.name) || status === "starting");
-    const agent = pending.has(entry.name) ? "Starting…" : agentStatusText(entry);
+    const busy = pending.has(entry.name) || entry.agent?.status === "starting";
+    const agent = agentText(entry, pending.has(entry.name)) ?? "Not installed";
+    const git = gitText(entry);
+    const repair = repairFor(entry, agent);
     return {
       name: entry.name,
-      host,
       stateIcon: state.icon,
       stateText: state.text,
       ...(entry.wslVersion !== undefined && { version: `WSL ${entry.wslVersion}` }),
       isDefault: entry.isDefault,
-      suggested: !host && entry.isDefault && !entry.enabled,
-      ...(agent !== undefined && { agent }),
+      suggested: entry.isDefault && !entry.enabled,
+      ...(entry.toolOwned && entry.owner !== undefined && { owner: `Managed by ${entry.owner}` }),
+      agent,
+      ...(git !== undefined && { git }),
       enabled: entry.enabled,
       busy,
-      switchDisabled: host || busy,
+      switchDisabled: entry.toolOwned || busy,
       switchLabel: ` for ${entry.name}`,
-      ...(!busy && status === "install_needed" && { repair: "Install agent" as const }),
-      ...(!busy && status === "failed" && { repair: "Reinstall agent" as const }),
-      ...(host && { note: "Always available" }),
+      ...(repair && { repair, repairLabel: `${repair} (${entry.name})` }),
     };
   });
 }
 
-export function scanStatus(count: number, scanning: boolean): string {
-  if (scanning) return "Rescanning WSL distributions…";
-  if (count === 0) return "No distributions found";
-  return `Found ${count} ${count === 1 ? "distribution" : "distributions"}`;
+export interface HostInfo { name: string; linux: boolean; hidden: number }
+
+// The host entry says which computer this is and how many tool-owned distributions the list left out.
+export function hostOf(entries: readonly EnvironmentEntryDto[]): HostInfo | undefined {
+  const host = entries.find((entry) => entry.kind === "native");
+  return host && { name: host.name, linux: host.name === "Linux", hidden: host.hiddenToolOwned ?? 0 };
 }
 
-export interface PlanView { title: string; lines: string[]; actionLabel: "Enable" }
+// `found` counts every distribution detected, the hidden tool-owned ones included.
+export function scanStatus(found: number, hidden: number, scanning: boolean): string {
+  if (scanning) return "Rescanning WSL distributions…";
+  return `Found ${found} ${found === 1 ? "distribution" : "distributions"}${hidden ? ` · ${hidden} hidden` : ""}`;
+}
 
-// Exactly what the plan says will happen, nothing the plan does not say.
-export function planView(plan: EnablePlan): PlanView {
+export type ConfirmPurpose =
+  | { kind: "enable" }
+  | { kind: "repair"; action: "Install agent" | "Reinstall agent"; enabled: boolean };
+
+export interface PlanView { title: string; description: string; actionLabel: "Confirm" }
+
+// Exactly what the plan says will happen, nothing the plan does not say. The IPC has no install-only call, so
+// Install/Reinstall agent on a distribution that is off also turns it on, and the text says so.
+export function planView(plan: EnablePlan, purpose: ConfirmPurpose): PlanView {
   const { distro } = plan;
+  const install = `install its agent, version ${plan.agentVersion}, at ${plan.agentPath} (~ is your home folder in ${distro}).`;
+  const start = plan.willStart
+    ? `EvolGit will start ${distro}, which is stopped, and ${install}`
+    : `${distro} is running, so EvolGit will not start it. EvolGit will ${install}`;
+  const turnsOn = purpose.kind === "repair" && !purpose.enabled ? ` ${distro} will also be turned on for EvolGit.` : "";
   return {
-    title: `Use ${distro} with EvolGit?`,
-    lines: [
-      plan.willStart ? `${distro} is stopped. EvolGit will start it.` : `${distro} is running. EvolGit will not start it.`,
-      `EvolGit will install its agent, version ${plan.agentVersion}, at ${plan.agentPath} (~ is your home folder in ${distro}).`,
-      "Turning the distribution off later leaves the agent installed.",
-    ],
-    actionLabel: "Enable",
+    title: purpose.kind === "repair" ? `${purpose.action} in ${distro}?` : `Use ${distro} with EvolGit?`,
+    description: start + turnsOn,
+    actionLabel: "Confirm",
   };
 }
 

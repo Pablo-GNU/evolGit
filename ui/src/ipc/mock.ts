@@ -1,7 +1,8 @@
 // Headless mock IPC (build:mock / dev:mock only). The typed repository path selects the scenario:
 // /demo/main, /demo/clean, /demo/conflict, /demo/many, /demo/errors/<code>, C:\demo\main (Windows indicator),
 // /demo/wsl (served by the Debian agent) and /demo/wsl-unc (\\wsl.localhost\Ubuntu-24.04\..., Windows Git until
-// that distribution is enabled in the environments view). `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL.
+// that distribution is enabled in the environments view). `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
+// `?host=nodistros` a Windows with WSL and no distribution.
 import errorFixtures from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import linkedFixture from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import repositoryFixture from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
@@ -77,7 +78,7 @@ function manyStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
 let mockEnvironments: MockEnvironments | undefined;
 function environments(): MockEnvironments {
   const host = typeof location === "undefined" ? null : new URLSearchParams(location.search).get("host");
-  mockEnvironments ??= createMockEnvironments(host === "linux" || host === "nowsl" ? host : "windows");
+  mockEnvironments ??= createMockEnvironments(host === "linux" || host === "nowsl" || host === "nodistros" ? host : "windows");
   return mockEnvironments;
 }
 

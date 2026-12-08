@@ -53,6 +53,67 @@ it("reports the Git and version of a ready agent and only the installed version 
   expect(disabled).not.toHaveProperty("git");
 });
 
+it("ties the Git of a distribution to its effective agent status, on both transitions (R2-002/R3-003)", async () => {
+  const mock = createMockEnvironments("windows", fast);
+  const debian = async () => named(value(await mock.listEnvironments(false)), "Debian");
+  expect(await debian()).toMatchObject({ agent: { status: "ready" }, git: { version: "git version 2.47.3" } });
+  // ready -> starting: enabling it again keeps the row but the agent is not ready, so no Git is reported.
+  const { confirmation } = plan(value(await mock.enableEnvironment("Debian")));
+  const pending = mock.enableEnvironment("Debian", confirmation);
+  const starting = await debian();
+  expect(starting?.agent).toEqual({ status: "starting" });
+  expect(starting).not.toHaveProperty("git");
+  value(await pending);
+  expect(await debian()).toMatchObject({ agent: { status: "ready" }, git: { version: "git version 2.47.3" } });
+  // ready -> not enabled: the agent is gone, and so is the Git, until the agent is ready again.
+  value(await mock.disableEnvironment("Debian"));
+  const off = await debian();
+  expect(off?.agent).toEqual({ status: "not_enabled" });
+  expect(off).not.toHaveProperty("git");
+  const again = plan(value(await mock.enableEnvironment("Debian")));
+  value(await mock.enableEnvironment("Debian", again.confirmation));
+  expect(await debian()).toMatchObject({ agent: { status: "ready" }, git: { version: "git version 2.47.3" } });
+});
+
+it("never reports a Git or a version for a row whose effective status is not ready or not enabled", async () => {
+  const shown = value(await createMockEnvironments("windows", fast).listEnvironments(false));
+  for (const entry of shown) {
+    const status = entry.agent?.status;
+    if (status !== "ready") expect(entry, entry.name).not.toHaveProperty("git");
+    if (status === "install_needed") expect(entry, entry.name).not.toHaveProperty("agentVersion");
+  }
+});
+
+it("refuses a tool-owned name before looking the distribution up, for any spelling, with or without a token (R2-004/R3-004)", async () => {
+  for (const host of ["windows", "nowsl"] as const) {
+    const mock = createMockEnvironments(host, fast);
+    for (const name of ["docker-desktop", "Docker-Desktop", "DOCKER-DESKTOP-DATA", "rancher-desktop", "Rancher-Desktop-Data"]) {
+      for (const confirmation of [undefined, "mock-token-1", ""]) {
+        expect(await mock.enableEnvironment(name, confirmation), `${host} ${name} ${confirmation}`)
+          .toMatchObject({ ok: false, error: { code: "tool_owned_distribution" } });
+      }
+    }
+    const refused = await mock.enableEnvironment("rancher-desktop");
+    expect(refused).toMatchObject({ ok: false, error: { message: "rancher-desktop is managed by Rancher Desktop and cannot be used with EvolGit" } });
+  }
+  // A user distribution that merely looks alike is not tool-owned, and a missing one is still not found.
+  const mock = createMockEnvironments("windows", fast);
+  expect(await mock.enableEnvironment("docker-desktop-2")).toMatchObject({ ok: false, error: { code: "distro_not_found" } });
+  expect(await mock.enableEnvironment("Gone")).toMatchObject({ ok: false, error: { code: "distro_not_found" } });
+});
+
+it("keeps wsl_unavailable first on a Linux host, even for a tool-owned name", async () => {
+  const mock = createMockEnvironments("linux", fast);
+  expect(await mock.enableEnvironment("docker-desktop")).toMatchObject({ ok: false, error: { code: "wsl_unavailable" } });
+});
+
+it("lists no distributions on a Windows that has none, with nothing hidden", async () => {
+  const mock = createMockEnvironments("nodistros", fast);
+  expect(value(await mock.listEnvironments(false))).toEqual([
+    { name: "Windows", kind: "native", state: "running", isDefault: false, enabled: true, toolOwned: false, hiddenToolOwned: 0 },
+  ]);
+});
+
 it("lists only Linux on a Linux host and refuses to enable anything", async () => {
   const mock = createMockEnvironments("linux", fast);
   expect(value(await mock.listEnvironments(true))).toEqual([

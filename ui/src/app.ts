@@ -1,5 +1,6 @@
 import { createEnableDialog } from "./components/enable-dialog";
 import { createEnvironmentsView } from "./components/environments";
+import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
 import { createMainPanel } from "./components/main-panel";
 import { createSidebar } from "./components/sidebar";
@@ -28,7 +29,7 @@ export function startApp(root: HTMLElement) {
     onPick: () => void pick(),
     onOpenPath: (path) => void open(path),
     onRefresh: () => void refresh(),
-    onEnvironments: () => void showEnvironments(),
+    onSettings: () => settings.toggle(header.settingsButton),
   });
   const sidebar = createSidebar((key) => void select(key));
   const panel = createMainPanel();
@@ -37,35 +38,24 @@ export function startApp(root: HTMLElement) {
   const dialog = createEnableDialog();
   const environments = createEnvironmentsView({
     api: ipc,
-    ask: (plan, opener) => dialog.ask(plan, opener),
+    ask: (plan, purpose, opener) => dialog.ask(plan, purpose, opener),
     onEntries: (entries) => {
       enabledDistros = entries.filter((entry) => entry.kind === "wsl" && entry.enabled).map((entry) => entry.name);
       renderNotes();
     },
-    onError: (error) => showError(error),
-    announce: (text) => { live.textContent = text; },
-    onBack: () => showWorkspace(),
   });
+  const settings = createSettings({ section: environments.element, onOpen: () => void environments.refresh() });
   const workspace = h("div", { class: "workspace" }, sidebar.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(
-    header.element, locations, errors, workspace, environments.element, live, dialog.element);
+    header.element, locations, errors, workspace, live, settings.element, dialog.element);
 
   const announce = (text: string) => { live.textContent = text; };
-  function showWorkspace() {
-    environments.hide();
-    workspace.hidden = false;
-    header.environmentsButton.focus();
-  }
-  async function showEnvironments() {
-    workspace.hidden = true;
-    await environments.show();
-  }
   const renderNotes = () => {
     renderLocationBanners(
       locations,
       repository ? locationBanners(repository.warnings, repository.environment, enabledDistros) : [],
-      (distro, opener) => void environments.enable(distro, opener));
+      (opener) => settings.open(opener, true));
   };
   const dismissError = () => renderError(errors, undefined, dismissError);
   function showError(error: IpcError, path?: string) {
@@ -122,8 +112,6 @@ export function startApp(root: HTMLElement) {
     const previous = repository;
     repository = opened.value;
     if (previous && previous.id !== repository.id) void ipc.closeRepository(previous.id);
-    environments.hide();
-    workspace.hidden = false;
     header.setRepository(directoryName(repository.root.display));
     header.setEnvironment(environmentLabel(repository.environment, repository.root.display));
     renderNotes();
@@ -181,7 +169,11 @@ export function startApp(root: HTMLElement) {
   }
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "F5") {
+    if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.key === ",") {
+      // Ctrl+, opens and closes Settings, as on the board.
+      event.preventDefault();
+      if (!event.repeat) settings.toggle(header.settingsButton);
+    } else if (event.key === "F5") {
       event.preventDefault();
       void refresh();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {

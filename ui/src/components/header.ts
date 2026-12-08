@@ -1,10 +1,10 @@
-import { h, terminalIcon } from "../dom";
+import { h, settingsIcon, terminalIcon } from "../dom";
 
 export interface HeaderHandlers {
   onPick: () => void;
   onOpenPath: (path: string) => void;
   onRefresh: () => void;
-  onEnvironments: () => void;
+  onSettings: () => void;
 }
 
 export function createHeader(handlers: HeaderHandlers) {
@@ -15,9 +15,11 @@ export function createHeader(handlers: HeaderHandlers) {
   });
   const environment = h("span", { class: "environment", id: "title-environment", hidden: true },
     terminalIcon(), h("span", { id: "repo-env" }));
-  const environments = h("button", {
-    type: "button", id: "open-environments", class: "control outline", onclick: handlers.onEnvironments,
-  }, "Environments");
+  // The board's title-bar Settings control (#settings-link): it opens the Settings overlay, also with Ctrl+,.
+  const settings = h("button", {
+    type: "button", id: "settings-link", class: "control", "aria-haspopup": "dialog", "aria-controls": "settings",
+    "aria-label": "Settings", "aria-keyshortcuts": "Control+,", title: "Settings (Ctrl+,)", onclick: handlers.onSettings,
+  }, settingsIcon(), h("span", { class: "global-label" }, "Settings"));
   const form = h("form", { class: "path-form" }, input,
     h("button", { type: "submit", class: "control primary", "aria-label": "Open path" }, "Open"));
   form.addEventListener("submit", (event) => {
@@ -30,7 +32,7 @@ export function createHeader(handlers: HeaderHandlers) {
       h("button", { type: "button", class: "control outline", onclick: handlers.onPick }, "Open… ", h("kbd", {}, "Ctrl+O")),
       form,
       h("button", { type: "button", class: "control outline", onclick: handlers.onRefresh }, "Refresh ", h("kbd", {}, "F5")),
-      environments));
+      settings));
   return {
     element,
     setRepository(name: string | undefined) { repoName.textContent = name ?? "No repository open"; },
@@ -40,7 +42,7 @@ export function createHeader(handlers: HeaderHandlers) {
       const text = environment.querySelector("#repo-env");
       if (text) text.textContent = label ?? "";
     },
-    environmentsButton: environments,
+    settingsButton: settings,
     setPath(path: string) { input.value = path; },
   };
 }

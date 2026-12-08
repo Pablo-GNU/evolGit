@@ -69,9 +69,9 @@ it("explains each WSL agent transport failure with its own title and next step",
   const expected = {
     wsl_unavailable: ["WSL is not available", /install or enable wsl.*restart evolgit/i],
     distro_not_found: ["The WSL distribution was not found", /enable.*distribution|check.*name/i],
-    agent_not_installed: ["The EvolGit agent is not installed", /install agent.*environments.*open the repository again/i],
+    agent_not_installed: ["The EvolGit agent is not installed", /install agent.*settings › ssh & environments.*open the repository again/i],
     agent_failed: ["The EvolGit agent stopped working", /open the repository again/i],
-    protocol_mismatch: ["The EvolGit agent is out of date", /reinstall agent.*environments.*open the repository again/i],
+    protocol_mismatch: ["The EvolGit agent is out of date", /reinstall agent.*settings › ssh & environments.*open the repository again/i],
     tool_owned_distribution: ["This distribution belongs to another tool", /docker desktop.*rancher desktop.*own distribution/i],
   } as const;
   for (const [code, [title, hint]] of Object.entries(expected)) {

@@ -69,7 +69,7 @@ const messages: Record<string, Entry> = {
   }),
   agent_not_installed: () => ({
     title: "The EvolGit agent is not installed",
-    hint: "Use Install agent for this distribution in Environments, then open the repository again.",
+    hint: "Use Install agent for this distribution in Settings › SSH & Environments, then open the repository again.",
   }),
   agent_failed: () => ({
     title: "The EvolGit agent stopped working",
@@ -81,7 +81,7 @@ const messages: Record<string, Entry> = {
   }),
   protocol_mismatch: () => ({
     title: "The EvolGit agent is out of date",
-    hint: "Use Reinstall agent for this distribution in Environments, then open the repository again.",
+    hint: "Use Reinstall agent for this distribution in Settings › SSH & Environments, then open the repository again.",
   }),
   tool_owned_distribution: () => ({
     title: "This distribution belongs to another tool",

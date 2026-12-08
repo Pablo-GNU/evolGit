@@ -23,17 +23,25 @@ export function fill(parent: Element, ...children: Child[]): void {
   parent.replaceChildren(...children.filter((child): child is Node | string => Boolean(child)));
 }
 
-// The board's terminal glyph (design/evolgit-desktop/01-workbench.html, #i-terminal); createElementNS, never markup strings.
-export function terminalIcon(): SVGSVGElement {
+// The board's 16x16 line icons (design/evolgit-desktop/*.html); createElementNS, never markup strings.
+export function icon(path: string, rect?: Record<string, string>): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("class", "icon");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("aria-hidden", "true");
-  const rect = document.createElementNS(ns, "rect");
-  for (const [name, value] of [["x", "1.5"], ["y", "2.5"], ["width", "13"], ["height", "11"], ["rx", "1"]]) rect.setAttribute(name ?? "", value ?? "");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", "m4 6 2 2-2 2m4 0h3");
-  svg.append(rect, path);
+  if (rect) {
+    const shape = document.createElementNS(ns, "rect");
+    for (const [name, value] of Object.entries(rect)) shape.setAttribute(name, value);
+    svg.append(shape);
+  }
+  const line = document.createElementNS(ns, "path");
+  line.setAttribute("d", path);
+  svg.append(line);
   return svg;
 }
+
+const box = { x: "1.5", y: "2.5", width: "13", height: "11", rx: "1" };
+export const terminalIcon = () => icon("m4 6 2 2-2 2m4 0h3", box);
+export const settingsIcon = () => icon("M2 4h12M2 8h12M2 12h12M5 2.5v3m6 1v3m-5 1v3");
+export const closeIcon = () => icon("m4 4 8 8m0-8-8 8");
