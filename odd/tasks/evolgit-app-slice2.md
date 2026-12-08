@@ -158,13 +158,14 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
    Verified: UTF-16LE decoding, `WSL_UTF8` behaviour, and that listing does not start a stopped distribution. What step 8 adds is the same claim for the app: opening Settings and pressing Rescan on a stopped distribution do not start it either.
 5. Baseline of the slice 1 path, then remove the earlier `safe.directory` exception so the agent has to work without it.
    ```powershell
-   $env:EVOLGIT_SMOKE_REPO='\\wsl.localhost\Debian\home\user\dev\sample-repo'; cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture
+   $env:EVOLGIT_SMOKE_REPO='\\wsl.localhost\Debian\home\user\dev\sample-repo'
+   1..3 | ForEach-Object { cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture 2>&1 | Tee-Object -FilePath "$env:TEMP\evolgit-timings-A-$_.txt" }
    git config --global --get-all safe.directory
    git config --global --fixed-value --unset-all safe.directory '%(prefix)///wsl.localhost/Debian/home/user/dev/sample-repo'
    git config --global --get-all safe.directory
    git -C '\\wsl.localhost\Debian\home\user\dev\sample-repo' status --short
    ```
-   Expected: the first run ends with `READ-ONLY CHECK: OK` and prints the slice 1 timings, one line per call: **keep them for step 12**; the second `--get-all` no longer lists the `%(prefix)///wsl.localhost/...` entry; the final `git status` fails with `detected dubious ownership` (this proves the exception was what made slice 1 work). The `--fixed-value` flag is used because the plain form treats the value as a regular expression, where the parentheses in `%(prefix)` would not match literally; if `--fixed-value` is rejected, remove the line with `git config --global --edit`. Do not re-add the exception for the rest of the run. Verifies: the baseline timings of the `\\wsl.localhost` path (open item T9.5 of slice 1) and that the agent, not a Git setting, is what makes the repository readable.
+   All three samples of timing A are taken here, **before** the exception is removed, because afterwards Windows Git over this path fails and A cannot be run again. Expected: each of the three runs ends with `READ-ONLY CHECK: OK` and prints the slice 1 timings, one line per call; they are saved in `$env:TEMP\evolgit-timings-A-1.txt`, `-2.txt` and `-3.txt`: **keep those files for step 12**; the second `--get-all` no longer lists the `%(prefix)///wsl.localhost/...` entry; the final `git status` fails with `detected dubious ownership` (this proves the exception was what made slice 1 work). The `--fixed-value` flag is used because the plain form treats the value as a regular expression, where the parentheses in `%(prefix)` would not match literally; if `--fixed-value` is rejected, remove the line with `git config --global --edit`. Do not re-add the exception for the rest of the run. Verifies: the baseline timings of the `\\wsl.localhost` path (open item T9.5 of slice 1) and that the agent, not a Git setting, is what makes the repository readable.
 6. Build the agent, and define `$v` and `$agent`. The binary must be built from the commit under test: an agent built before T6a speaks protocol 1 and has no `git` in its `hello`, and the app refuses it (`protocol_mismatch`, step 19).
    ```powershell
    rustup target add x86_64-unknown-linux-musl
@@ -230,6 +231,7 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
    In the app: **Settings** → **SSH & Environments** → **WSL distributions**. Then, in another PowerShell window, `wsl -l -v` right away and again after 30 s. Press **Rescan**, wait for the status line, and run `wsl -l -v` once more.
    Expected: the status line reads `Found 1 distribution` (plus `· N hidden` if tool-owned ones exist, step 17); the Debian row shows `■ Stopped`, `WSL 2`, `Default` and `Suggested`, a Git line only if the app knows it (it does not yet), **`Agent: Not checked · Press Rescan while it is running to check it.`**, no Install agent button, and the "Use with EvolGit" switch off. `wsl -l -v` says `Stopped` all three times: opening Settings and Rescan never start a distribution, and nothing runs inside it. Verifies: S3 and T6e's rule that listing runs only `wsl.exe --list --verbose` and that Rescan skips a stopped distribution, on the real shell (the claim of step 4, now for the app); the Settings overlay and its category on the real WebView.
 9. Rescan checks running distributions only; Install agent installs without enabling. Debian must be running and not enabled.
+   Starting state: this step tests Install agent, so it expects no installed agent. On a first run, do nothing. On a repeat run, the `ls` below shows `$v` already installed; then either (reset, recommended) remove the app's own directory, which also removes any older versions ([D10](#d10)), and Rescan so the row reads `Not installed`: `wsl -d Debian --exec rm -r /home/user/.local/share/evolgit/agent`; or (skip) leave it: the row reads `Installed · $v` with no Install or Reinstall button, so skip the two **Install agent** bullets below and do only the checks after them.
    ```powershell
    wsl -d Debian --exec true
    wsl -l -v
@@ -247,6 +249,7 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
    wsl -d Debian --exec pgrep -a evolgit-agent
    wsl -d Debian --exec printenv HOME
    ```
+   Then record the modification-time baseline that step 10 compares with (in the same PowerShell window; in a new one, run it again before step 10): `$mtime = wsl -d Debian --exec stat -c %y $agent; $mtime`.
    Expected: the agent directory contains `$v` (the installer never removes other versions, [D10](#d10), so directories of earlier versions stay), which contains exactly `evolgit-agent` with mode `-rwxr-xr-x` and `.evolgit-installed` (a regular file holding the agent's SHA-256), and no `.evolgit-agent.*` temporary file; the `sha256sum` equals the `Get-FileHash`; `pgrep` prints nothing (no agent process runs: installing starts none, apart from the installer's own handshake, which has ended); `printenv HOME` prints `/home/user`. Then, in the app, open `\\wsl.localhost\Debian\home\user\dev\sample-repo`: Debian is not enabled, so it is still the slice 1 path (Windows Git over the network path, with the note that Debian is not enabled and an **Enable in Settings** button; with the exception removed in step 5 you may see `dubious ownership` instead, report which). Verifies: the read-only check on Rescan only (T6e, [L22](#log)), explicit opt-in per action (D5), installing without enabling (T6e), the install location, checksum, permissions and marker (D3), the real `printenv HOME` under `--exec` (L9, unverified until now), and D8(2).
 10. Enable Debian with the switch and read the confirmation. Start stopped, so the start disclosure shows.
     ```powershell
@@ -259,9 +262,9 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
     ```powershell
     wsl -l -v
     wsl -d Debian --exec pgrep -a evolgit-agent
-    wsl -d Debian --exec ls -la --time-style=full-iso /home/user/.local/share/evolgit/agent/$v
+    $after = wsl -d Debian --exec stat -c %y $agent; $after; $after -eq $mtime
     ```
-    Expected: Debian is `Running`; `pgrep` prints one process, `<pid> /home/user/.local/share/evolgit/agent/$v/evolgit-agent --stdio`; the agent file's modification time is the one from step 9 (nothing was copied again: the installed file already had the bundled checksum). Now run step 7 (`hello`). Verifies: explicit opt-in with the start disclosed (D5), that a plan runs nothing in the distribution, the first-start latency (Risks), the starting → ready status, the Git line from `hello`, and the no-op reinstall (D3).
+    Expected: Debian is `Running`; `pgrep` prints one process, `<pid> /home/user/.local/share/evolgit/agent/$v/evolgit-agent --stdio`; the last command prints `True`: the agent file's modification time equals `$mtime` from step 9 (nothing was copied again: the installed file already had the bundled checksum). Now run step 7 (`hello`). Verifies: explicit opt-in with the start disclosed (D5), that a plan runs nothing in the distribution, the first-start latency (Risks), the starting → ready status, the Git line from `hello`, and the no-op reinstall (D3).
 11. Open the WSL repository through the agent; the bare Linux path is refused. Debian enabled (step 10). In the "Repository path" field open `\\wsl.localhost\Debian\home\user\dev\sample-repo`, then `/home/user/dev/sample-repo`. Compare with Debian itself:
     ```powershell
     wsl -d Debian --exec git -C /home/user/dev/sample-repo status --porcelain=v2 --branch
@@ -269,20 +272,34 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
     wsl -d Debian --exec pgrep -a evolgit-agent
     ```
     Expected: the `\\wsl.localhost` path opens with **no `safe.directory` exception and no `dubious ownership` error**; the title bar shows the environment indicator **`WSL · Debian`**; there is no banner about the slow network path (D8(3)); the worktrees and the changes equal Debian's own Git output. The bare `/home/user/dev/sample-repo` opens nothing and shows the error **"Linux paths need their WSL location"**, whose hint says to write `\\wsl.localhost\<distribution>\home\...` (code `linux_path_on_windows`, [D9](#d9)); no second agent process starts. Also try `\\wsl$\Debian\home\user\dev\sample-repo`: same result as the `\\wsl.localhost` form. Press Refresh (F5) and confirm the list updates. Verifies: routing of both UNC forms to the agent (D4), the refusal of the bare form (D9), the removal of the ownership problem, the indicator, and that the read-only results equal Debian's own.
-12. Timings against the slice 1 path. Three numbers for the same repository (the first two use the real `wsl.exe`; the app has no timer, so the agent is driven directly with the same two requests the app sends first):
+12. Timings against the slice 1 path. Three numbers for the same repository. A was taken in step 5, before the `safe.directory` exception was removed (afterwards Windows Git over this path fails, so A is not run again): read the lines of `$env:TEMP\evolgit-timings-A-1.txt`, `-2.txt` and `-3.txt`. B and C run now with the real `wsl.exe`; the app has no timer, so the agent is driven directly with the same two requests the app sends first. B shows both JSON-RPC replies and stops if either is missing or an error, so a failed request is never timed:
     ```powershell
-    # A. slice 1 path (Windows Git over the network path), the same command as step 5: compare with the lines you kept there.
-    $env:EVOLGIT_SMOKE_REPO='\\wsl.localhost\Debian\home\user\dev\sample-repo'; cargo test -p evolgit-core --test smoke_real_repository -- --ignored --nocapture
-    # B. the agent: open the repository and list its worktrees in one agent session.
+    # B. the agent: open the repository and list its worktrees in one agent session, three runs.
     $requests = @(
       '{"jsonrpc":"2.0","id":1,"method":"open_repository","params":{"path":"/home/user/dev/sample-repo"}}',
       '{"jsonrpc":"2.0","id":2,"method":"list_worktrees","params":{"repositoryId":"r1"}}'
     )
-    Measure-Command { $requests | wsl -d Debian --exec $agent --stdio } | Select-Object TotalSeconds
-    # C. Debian's own Git, for the floor.
-    Measure-Command { wsl -d Debian --exec git -C /home/user/dev/sample-repo worktree list } | Select-Object TotalSeconds
+    foreach ($i in 1..3) {
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      $replies = @($requests | wsl -d Debian --exec $agent --stdio)
+      $sw.Stop()
+      if ($LASTEXITCODE -ne 0) { throw "run ${i}: agent exited with $LASTEXITCODE" }
+      $parsed = @($replies | ForEach-Object { $_ | ConvertFrom-Json })
+      $bad = @($parsed | Where-Object { $_.PSObject.Properties.Name -contains 'error' -or $_.PSObject.Properties.Name -notcontains 'result' })
+      if ($parsed.Count -ne 2 -or $bad.Count -ne 0 -or $parsed[0].id -ne 1 -or $parsed[1].id -ne 2) { throw "run ${i}: bad replies, not timed: $replies" }
+      "B run ${i}: $($sw.Elapsed.TotalSeconds) s"
+    }
+    $replies
+    # C. Debian's own Git, for the floor, three runs.
+    foreach ($i in 1..3) {
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      wsl -d Debian --exec git -C /home/user/dev/sample-repo worktree list | Out-Null
+      $sw.Stop()
+      if ($LASTEXITCODE -ne 0) { throw "run ${i}: git exited with $LASTEXITCODE" }
+      "C run ${i}: $($sw.Elapsed.TotalSeconds) s"
+    }
     ```
-    Run B and C three times each and report all numbers. Then, in the app, press F5 on the repository opened in step 11 and say whether Refresh feels faster than it did on the slice 1 path (before step 10 it was the same repository over `\\wsl.localhost` with Windows Git). Expected: B is clearly below the sum of A's `open` and `worktrees` lines, and close to C plus the `wsl.exe` start; the numbers settle the slow-path question of slice 1 (open item T9.5), nothing here is a pass/fail threshold. Verifies: the plan's reason for the agent (Git runs next to the files); the first-start latency is step 10, not this.
+    The final `$replies` prints the replies of the last B run: both must be `"result"` lines (the first the repository, the second its worktrees). Report A, B and C, three numbers each, with the replies of B. Then, in the app, press F5 on the repository opened in step 11 and say whether Refresh feels faster than it did on the slice 1 path (before step 10 it was the same repository over `\\wsl.localhost` with Windows Git). Expected: B is clearly below the sum of A's `open` and `worktrees` lines, and close to C plus the `wsl.exe` start; the numbers settle the slow-path question of slice 1 (open item T9.5), nothing here is a pass/fail threshold. Verifies: the plan's reason for the agent (Git runs next to the files); the first-start latency is step 10, not this.
 13. Windows repository stays native. Open `C:\Users\user\evolGit`. Expected: indicator **`Windows`**, no agent involved (`wsl -d Debian --exec pgrep -a evolgit-agent` shows the same single process as before, none new), same result as slice 1. Verifies: "each selects the expected executor".
 14. `/mnt/c` repository from inside Debian. With Debian enabled, open `\\wsl.localhost\Debian\mnt\c\Users\user\evolGit` (the bare `/mnt/c/Users/user/evolGit` gives the same error as in step 11). Expected: it is served by the Debian agent (indicator `WSL · Debian`) with the slow-mount note ("This repository is on a Windows drive mounted in WSL. Git may be slow here."); it works, slowly, and the note does not block it. Verifies: the `/mnt/c` case (S2) separately from the other cases.
 15. Stopped distribution under an enabled agent. Debian enabled and the repository of step 11 open.
@@ -300,7 +317,7 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
     wsl -l -v
     ```
     (a) If `docker-desktop`, `docker-desktop-data`, `rancher-desktop` or `rancher-desktop-data` (any capitalisation) is already listed, it is the real tool's: use it as it is, **import nothing and unregister nothing**, and skip to the app part below.
-    (b) Only if none of those names is listed, import a stand-in (a copy of Debian under the tool's name). The block uses a fresh, uniquely named folder and stops by itself if such a name, that folder, its tar file or an earlier state file exists; only after the import worked does it write a marker inside the folder (holding the folder's full path) and a state file recording the folder and the tar, which the cleanup reads.
+    (b) Only if none of those names is listed, import a stand-in (a copy of Debian under the tool's name). The block uses a fresh, uniquely named folder and stops by itself if such a name, that folder, its tar file or an earlier state file exists; only after the import worked does it write a marker inside the folder (holding the folder's full path) and a state file recording the folder, which the cleanup reads (the tar is always `<folder>.tar`, derived from the verified folder, never read from a file).
     ```powershell
     $stand = Join-Path $env:TEMP "evolgit-standin-$([guid]::NewGuid())"
     $tar = "$stand.tar"
@@ -316,18 +333,19 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
     wsl --import docker-desktop $stand $tar --version 2
     if ($LASTEXITCODE -ne 0) { throw "import failed ($LASTEXITCODE)" }
     Set-Content -LiteralPath "$stand\.evolgit-standin" -Value $stand
-    Set-Content -LiteralPath $state -Value @($stand, $tar)
+    Set-Content -LiteralPath $state -Value $stand
     wsl -l -v
     ```
     In the app press **Rescan** with "Show tool-owned distributions" unchecked, then check it.
     Expected: unchecked, the tool-owned distribution is not listed and the status line counts it as hidden (with the stand-in and Debian: `Found 2 distributions · 1 hidden`); checked, its row appears with **`Managed by Docker Desktop`** (or `Managed by Rancher Desktop`), a **disabled** switch and **no Install agent or Reinstall agent button**; Rescan never runs anything inside it (`wsl -d docker-desktop --exec true` is the only thing that would start it, so check `wsl -l -v` says `Stopped` after Rescan if it was stopped). The app refuses it by name (`tool_owned_distribution`) before any listing or install. Do not enable it or use Install agent on a real one.
-    Cleanup, only for the stand-in of (b). It reads the recorded folder, requires the marker inside it and requires the registered `BasePath` of `docker-desktop` to equal that full path exactly (case-insensitive, an optional `\\?\` prefix ignored); it stops, deleting nothing, if any check fails or if `wsl --unregister` fails, and only then removes that exact folder, that exact tar and the state file:
+    Cleanup, only for the stand-in of (b). It reads the recorded folder, requires the marker inside it and requires the registered `BasePath` of `docker-desktop` to equal that full path exactly (case-insensitive, an optional `\\?\` prefix ignored); it stops, deleting nothing, if any check fails or if `wsl --unregister` fails, and only then removes that exact folder, its `<folder>.tar` and the state file:
     ```powershell
     $state = "$env:TEMP\evolgit-standin-state.txt"
     if (-not (Test-Path -LiteralPath $state)) { throw "No state file: nothing to clean up." }
-    $stand, $tar = Get-Content -LiteralPath $state
+    $stand = Get-Content -LiteralPath $state | Select-Object -First 1
     $marker = Join-Path $stand '.evolgit-standin'
     if (-not ((Split-Path $stand -Leaf) -like 'evolgit-standin-*' -and (Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker) -eq $stand)) { throw "Marker missing or not for $stand: nothing removed." }
+    $tar = "$stand.tar"
     $bases = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | Get-ItemProperty |
       Where-Object { $_.DistributionName -eq 'docker-desktop' } | ForEach-Object { $_.BasePath -replace '^\\\\\?\\', '' })
     $full = { param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') }
@@ -364,4 +382,4 @@ Where things are in the app: **Settings** is the title-bar button "Settings" (or
     wsl -d Debian --exec ls -la --time-style=full-iso /home/user/.local/share/evolgit/agent/$v
     ```
     Expected: the status line says `Debian is turned off. Its agent stays installed.`; the row reads `Agent: Installed · $v`, with the switch off and no repair button; `pgrep` prints nothing within a few seconds (the agent ends when its stdin closes; report it if one stays); the agent file is still there with the same modification time; the open repository answers "Repository is no longer open" on F5; opening `\\wsl.localhost\Debian\home\user\dev\sample-repo` again is the slice 1 path with the note that Debian is not enabled and **Enable in Settings** (D8(2)), and starts no agent. Enabling again later does not copy the file (step 10's no-op). Verifies: opt-in and disable (D5, S3).
-21. If something fails, copy back: the exact error text and the status shown in the UI (the Agent line, the status line, any banner), a screenshot of the WSL distributions block if it looks wrong, the output of `wsl -l -v` and `wsl --status`, `git --version` and `rustc --version`, the stderr of the agent (run `wsl -d Debian --exec $agent --stdio` by hand and paste what it prints), the Windows version (`winver` or `[System.Environment]::OSVersion`), whether the path was native, `\\wsl.localhost`, `\\wsl$`, a Linux path, or `/mnt/c`, and the timings of step 12 (A, B and C, three runs each) with the step 5 baseline. For every step you could not run, say which and why. A WSL 1 distribution is not available on this machine, so WSL 1 stays unverified unless one is created with `wsl --set-version <name> 1`.
+21. If something fails, copy back: the exact error text and the status shown in the UI (the Agent line, the status line, any banner), a screenshot of the WSL distributions block if it looks wrong, the output of `wsl -l -v` and `wsl --status`, `git --version` and `rustc --version`, the stderr of the agent (run `wsl -d Debian --exec $agent --stdio` by hand and paste what it prints), the Windows version (`winver` or `[System.Environment]::OSVersion`), whether the path was native, `\\wsl.localhost`, `\\wsl$`, a Linux path, or `/mnt/c`, and the timings of step 12 (A from the files saved in step 5, B and C, three runs each, with the replies of B). For every step you could not run, say which and why. A WSL 1 distribution is not available on this machine, so WSL 1 stays unverified unless one is created with `wsl --set-version <name> 1`.
