@@ -109,14 +109,9 @@ impl RepositoryService {
             return Err(CoreError::NotARepository);
         };
         let common_dir = self.rev_parse_path(dir, RevParseQuery::GitCommonDir)?;
-        let is_linked_worktree = toplevel.as_ref().is_some_and(|root| {
-            let mut main_git_dir = root.as_bytes().to_vec();
-            if !main_git_dir.ends_with(b"/") {
-                main_git_dir.push(b'/');
-            }
-            main_git_dir.extend_from_slice(b".git");
-            common_dir.as_bytes() != main_git_dir
-        });
+        // A primary checkout's git dir is the common dir, wherever it lives.
+        let git_dir = self.rev_parse_path(dir, RevParseQuery::GitDir)?;
+        let is_linked_worktree = !same_dir(&git_dir, &common_dir);
         let location = classify_location(input.as_str());
         Ok(Repository {
             root: toplevel.unwrap_or_else(|| common_dir.clone()),
@@ -156,10 +151,10 @@ impl RepositoryService {
             .into_iter()
             .map(|mut worktree| {
                 worktree.path = normalize_git_path(worktree.path.as_bytes());
-                // A directory only counts if it still belongs to this repository.
+                // A directory only counts if it is this registered worktree.
                 let exists_on_disk = native_git_path(&worktree.path).is_ok_and(|path| {
                     fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
-                        && self.shares_common_dir(repo, &path)
+                        && self.is_registered_checkout(repo, &worktree, &path)
                 });
                 WorktreeEntry {
                     is_selected_root: worktree.path == repo.root,
@@ -170,20 +165,34 @@ impl RepositoryService {
             .collect())
     }
 
-    fn shares_common_dir(&self, repo: &Repository, dir: &Path) -> bool {
-        let Ok(output) = self.runner.rev_parse(dir, RevParseQuery::GitCommonDir) else {
+    /// Checks that `dir` is the checkout Git registered at the listed path,
+    /// not another worktree or repository reached through a symlink.
+    fn is_registered_checkout(&self, repo: &Repository, worktree: &Worktree, dir: &Path) -> bool {
+        let Ok(git_dir) = self.rev_parse_path(dir, RevParseQuery::GitDir) else {
             return false;
         };
-        let found = normalize_git_path(without_line_ending(&output.stdout));
-        let canonical = |path: &GitPath| {
-            path.to_path_buf()
-                .ok()
-                .and_then(|p| fs::canonicalize(p).ok())
-        };
-        match (canonical(&found), canonical(&repo.common_dir)) {
-            (Some(found), Some(expected)) => found == expected,
-            _ => found == repo.common_dir,
+        if worktree.kind != WorktreeKind::Linked {
+            return same_dir(&git_dir, &repo.common_dir);
         }
+        let linked_git_dir = canonical(&git_dir);
+        let registry = canonical(&repo.common_dir).and_then(|common| {
+            let registry = common.join("worktrees");
+            fs::canonicalize(registry).ok()
+        });
+        let (Some(linked_git_dir), Some(registry)) = (linked_git_dir, registry) else {
+            return false;
+        };
+        if linked_git_dir.parent() != Some(registry.as_path()) {
+            return false;
+        }
+        // Git records the worktree's `.git` file path here.
+        let Ok(recorded) = fs::read(linked_git_dir.join("gitdir")) else {
+            return false;
+        };
+        let recorded = normalize_git_path(without_line_ending(&recorded));
+        let mut expected = trim_trailing_slashes(worktree.path.as_bytes()).to_vec();
+        expected.extend_from_slice(b"/.git");
+        trim_trailing_slashes(recorded.as_bytes()) == expected
     }
 
     /// Reads status only for an available, non-bare worktree in the current listing.
@@ -216,6 +225,26 @@ impl RepositoryService {
             entry,
         })
     }
+}
+
+fn canonical(path: &GitPath) -> Option<PathBuf> {
+    path.to_path_buf()
+        .ok()
+        .and_then(|path| fs::canonicalize(path).ok())
+}
+
+fn same_dir(left: &GitPath, right: &GitPath) -> bool {
+    match (canonical(left), canonical(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn trim_trailing_slashes(mut bytes: &[u8]) -> &[u8] {
+    while let Some(rest) = bytes.strip_suffix(b"/") {
+        bytes = rest;
+    }
+    bytes
 }
 
 fn native_git_path(path: &GitPath) -> Result<PathBuf, CoreError> {

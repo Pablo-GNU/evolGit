@@ -180,6 +180,14 @@ fn rev_parse_distinguishes_main_linked_and_bare_repositories() {
         absolute(worktree, ShowToplevel, worktree);
         absolute(worktree, GitCommonDir, &repo.join(".git"));
     }
+    absolute(&repo, GitDir, &repo.join(".git"));
+    let linked_git_dir = PathBuf::from(value(&linked, GitDir));
+    assert!(linked_git_dir.is_absolute(), "{linked_git_dir:?}");
+    assert_eq!(
+        linked_git_dir.parent().unwrap().canonicalize().unwrap(),
+        repo.join(".git/worktrees").canonicalize().unwrap()
+    );
+    absolute(&bare, GitDir, &bare);
     assert_eq!(value(&bare, IsBareRepository), "true");
     assert_eq!(value(&bare, IsInsideWorkTree), "false");
     absolute(&bare, GitCommonDir, &bare);
@@ -639,6 +647,7 @@ done"#,
             for (query, option) in [
                 (RevParseQuery::ShowToplevel, "--show-toplevel"),
                 (RevParseQuery::GitCommonDir, "--git-common-dir"),
+                (RevParseQuery::GitDir, "--git-dir"),
             ] {
                 let expected = if minor >= 31 {
                     "--path-format=absolute"

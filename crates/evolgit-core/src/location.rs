@@ -54,10 +54,14 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
     Err(invalid("expected an absolute Unix, drive, or UNC path"))
 }
 
-/// Classifies paths without consulting the filesystem or the host OS.
+/// Classifies paths without consulting the filesystem. Only Windows treats
+/// `//host/share` as UNC; elsewhere it is an ordinary local path.
 pub fn classify_location(path: &str) -> LocationKind {
     if let Some((host, distro)) = unc_share(path) {
-        if host.eq_ignore_ascii_case("wsl$") || host.eq_ignore_ascii_case("wsl.localhost") {
+        let is_unc = cfg!(windows) || path.starts_with(r"\\");
+        if is_unc
+            && (host.eq_ignore_ascii_case("wsl$") || host.eq_ignore_ascii_case("wsl.localhost"))
+        {
             return LocationKind::WslUnc {
                 distro: distro.into(),
             };

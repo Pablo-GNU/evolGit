@@ -211,6 +211,78 @@ fn rejects_an_unrelated_checkout_created_at_a_deleted_worktree_path() {
     assert_eq!(file_snapshot(&topic), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn rejects_a_symlink_to_another_worktree_at_a_deleted_worktree_path() {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let first = linked(&main, "first");
+    let second = linked(&main, "second");
+    fs::write(second.join("tracked.txt"), "changed in second\n").unwrap();
+    let service = RepositoryService::new();
+    let repo = service.open_repository(text(&main)).unwrap();
+    let listed = service.list_worktrees(&repo).unwrap();
+    let path_of = |branch: &str| {
+        let reference = format!("refs/heads/{branch}");
+        let entry = listed
+            .iter()
+            .find(|entry| entry.worktree.branch.as_deref() == Some(reference.as_str()))
+            .unwrap();
+        entry.worktree.path.clone()
+    };
+    let (first_path, second_path) = (path_of("first"), path_of("second"));
+
+    fs::remove_dir_all(&first).unwrap();
+    std::os::unix::fs::symlink(&second, &first).unwrap();
+
+    assert_eq!(
+        service.worktree_status(&repo, &first_path).unwrap_err(),
+        CoreError::WorktreeMissing {
+            path: first_path.clone()
+        }
+    );
+    let after = service.list_worktrees(&repo).unwrap();
+    let exists = |path: &GitPath| {
+        after
+            .iter()
+            .find(|entry| &entry.worktree.path == path)
+            .unwrap()
+            .exists_on_disk
+    };
+    assert!(!exists(&first_path));
+    assert!(exists(&second_path));
+    assert!(after
+        .iter()
+        .filter(|entry| entry.worktree.path != first_path)
+        .all(|entry| entry.exists_on_disk));
+    let status = service.worktree_status(&repo, &second_path).unwrap();
+    assert_eq!(status.groups.unstaged.len(), 1);
+}
+
+#[test]
+fn separate_git_dir_primary_checkout_is_not_a_linked_worktree() {
+    let temp = TempDir::new();
+    let work = temp.path().join("separate work");
+    let git_dir = temp.path().join("separate.git");
+    git(
+        temp.path(),
+        &[
+            "init",
+            "--template=",
+            "-b",
+            "main",
+            "--separate-git-dir",
+            text(&git_dir),
+            text(&work),
+        ],
+    );
+    let service = RepositoryService::new();
+    let repo = service.open_repository(text(&work)).unwrap();
+    assert_eq!(repo.kind, RepositoryKind::Normal);
+    assert!(!repo.is_linked_worktree);
+    assert_git_path(&repo.common_dir, &git_dir);
+}
+
 #[test]
 fn rejects_a_former_worktree_after_it_moves() {
     let temp = TempDir::new();

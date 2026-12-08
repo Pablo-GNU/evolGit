@@ -149,6 +149,7 @@ impl From<io::Error> for GitError {
 pub enum RevParseQuery {
     ShowToplevel,
     GitCommonDir,
+    GitDir,
     IsBareRepository,
     IsInsideWorkTree,
 }
@@ -247,13 +248,14 @@ impl GitRunner {
         let option = match query {
             RevParseQuery::ShowToplevel => "--show-toplevel",
             RevParseQuery::GitCommonDir => "--git-common-dir",
+            RevParseQuery::GitDir => "--git-dir",
             RevParseQuery::IsBareRepository => "--is-bare-repository",
             RevParseQuery::IsInsideWorkTree => "--is-inside-work-tree",
         };
         // Git older than 2.31 echoes the unknown option as a revision; don't send it.
         if matches!(
             query,
-            RevParseQuery::ShowToplevel | RevParseQuery::GitCommonDir
+            RevParseQuery::ShowToplevel | RevParseQuery::GitCommonDir | RevParseQuery::GitDir
         ) && parse_version(&self.version()?.stdout)?.numbers() >= PATH_FORMAT_VERSION
         {
             return self.execute(dir, &["rev-parse", "--path-format=absolute", option]);

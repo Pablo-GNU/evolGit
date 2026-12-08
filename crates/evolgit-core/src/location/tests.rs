@@ -79,13 +79,15 @@ fn classifies_native_unc_wsl_and_windows_mounts() {
         "//wsl$/Debian/home/u/repo",
         "//WSL.localhost/Debian/home/u/repo",
     ] {
-        assert_eq!(
-            classify_location(path),
+        // Forward slashes are a valid local path anywhere but Windows.
+        let expected = if cfg!(windows) {
             LocationKind::WslUnc {
-                distro: "Debian".into()
-            },
-            "{path:?}"
-        );
+                distro: "Debian".into(),
+            }
+        } else {
+            LocationKind::Native
+        };
+        assert_eq!(classify_location(path), expected, "{path:?}");
     }
     assert_eq!(
         classify_location("//server/share/repo"),
