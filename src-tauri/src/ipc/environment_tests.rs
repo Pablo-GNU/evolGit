@@ -483,6 +483,22 @@ fn an_enabled_distribution_that_stopped_being_detected_stays_listed_so_it_can_be
 }
 
 #[test]
+fn an_enabled_tool_owned_distribution_that_is_no_longer_detected_is_listed_only_on_request() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    enable(&state, "docker-desktop");
+    fake.list(
+        "  NAME              STATE           VERSION\r\n* Debian            Running         2\r\n",
+    );
+
+    assert!(!names(&rescan_environments(&state, false).unwrap()).contains(&"docker-desktop"));
+    let entries = rescan_environments(&state, true).unwrap();
+    assert!(entry(&entries, "docker-desktop").enabled);
+    disable_environment(&state, "docker-desktop".into()).unwrap();
+    assert!(!names(&rescan_environments(&state, true).unwrap()).contains(&"docker-desktop"));
+}
+
+#[test]
 fn tool_owned_distributions_are_listed_only_on_request_even_when_enabled() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
@@ -548,13 +564,11 @@ fn a_distribution_being_enabled_is_starting_and_cannot_be_enabled_twice_at_once(
         panic!("expected a plan");
     };
 
-    let _release = Release(fake.state().join("release"));
     thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
         let enabling =
             scope.spawn(|| enable_environment(&state, "Debian".into(), Some(confirmation)));
-        while !fake.state().join("reached").exists() {
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_for(&fake.state().join("reached"));
 
         let entries = list_environments(&state, false).unwrap();
         assert_eq!(
@@ -646,14 +660,12 @@ fn disabling_while_the_agent_is_being_installed_wins() {
     else {
         panic!("expected a plan");
     };
-    let _release = Release(fake.state().join("release"));
 
     thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
         let enabling =
             scope.spawn(|| enable_environment(&state, "Debian".into(), Some(confirmation)));
-        while !fake.state().join("reached").exists() {
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_for(&fake.state().join("reached"));
 
         disable_environment(&state, "debian".into()).unwrap();
         fs::write(fake.state().join("release"), "").unwrap();
@@ -770,14 +782,12 @@ fn a_repository_that_finishes_opening_after_its_distribution_was_disabled_is_ref
             .with_timeouts(Duration::from_secs(10), Duration::from_secs(10)),
     );
     let state = fake.app().with_wsl_agents(agents);
-    let _release = Release(release.clone());
 
     thread::scope(|scope| {
+        let _release = Release(release.clone());
         let opening =
             scope.spawn(|| open_repository(&state, r"\\wsl.localhost\Debian\home\u\repo".into()));
-        while !reached.exists() {
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_for(&reached);
         disable_environment(&state, "Debian".into()).unwrap();
         fs::write(&release, "").unwrap();
 

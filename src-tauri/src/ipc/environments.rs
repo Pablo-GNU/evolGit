@@ -413,7 +413,7 @@ fn entries(
             .map(|distro| entry(state, distro)),
     );
     // Enabled, yet no longer listed (unregistered meanwhile): keep it visible,
-    // so that it can be disabled.
+    // so that it can be disabled; a tool-owned one only on request, as above.
     entries.extend(
         enabled
             .iter()
@@ -421,6 +421,7 @@ fn entries(
                 !detected
                     .iter()
                     .any(|distro| distro.name.eq_ignore_ascii_case(name))
+                    && (include_tool_owned || !is_tool_owned(name))
             })
             .map(|name| EnvironmentEntryDto {
                 name: name.clone(),
@@ -433,6 +434,18 @@ fn entries(
             }),
     );
     entries
+}
+
+/// Asks the core's list of tool-owned names about a name that was not detected.
+fn is_tool_owned(name: &str) -> bool {
+    Distribution {
+        name: name.into(),
+        state: DistributionState::Other(String::new()),
+        state_raw: String::new(),
+        wsl_version: 0,
+        is_default: false,
+    }
+    .is_tool_owned()
 }
 
 fn entry(state: &AppState, distro: &Distribution) -> EnvironmentEntryDto {
