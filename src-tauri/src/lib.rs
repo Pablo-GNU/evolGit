@@ -26,7 +26,11 @@ pub fn run() -> tauri::Result<()> {
             commands::rescan_environments,
             commands::enable_environment,
             commands::install_agent,
-            commands::disable_environment
+            commands::disable_environment,
+            commands::commit_context,
+            commands::commit_preview,
+            commands::commit,
+            commands::cancel_commit
         ])
         .run(tauri::generate_context!())
 }

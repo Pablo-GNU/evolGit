@@ -1,0 +1,258 @@
+//! The commit editor's operations over IPC, native route. Everything the UI
+//! sends is checked again here; the core owns Git and the write guard.
+//!
+//! A snapshot token names the HEAD and staged set `commit_context` read; it
+//! lives only here, so an unknown, forged or foreign token is refused before
+//! anything runs. A commit runs on its own thread, one per repository, and
+//! reports through a sink (a Tauri channel in the app, a queue in tests):
+//! output events in order, then `Finished` last. The repository is free again
+//! before `Finished` is sent, so the UI may start the next commit from it.
+
+use std::{
+    collections::HashMap,
+    sync::{atomic::AtomicU64, atomic::Ordering, Arc, Mutex, MutexGuard},
+    thread,
+};
+
+use evolgit_core::{Repository, WriteSnapshot};
+use evolgit_git::{path::GitPath, CancelToken};
+use evolgit_wire::input::decode_worktree_path;
+
+use super::{
+    dto::{
+        CommitContextDto, CommitEventDto, CommitFinalDto, CommitPlanDto, CommitPreviewDto,
+        CommitStartedDto, OutputRelay,
+    },
+    error::IpcError,
+    handlers::{AppState, Entry},
+};
+
+struct Snapshot {
+    repository_id: String,
+    worktree: GitPath,
+    snapshot: WriteSnapshot,
+}
+
+struct Operation {
+    repository_id: String,
+    cancel: CancelToken,
+}
+
+#[derive(Default)]
+struct Registry {
+    /// By token. A new review of a worktree replaces its older token.
+    snapshots: HashMap<String, Snapshot>,
+    operations: HashMap<String, Operation>,
+}
+
+#[derive(Default)]
+pub struct CommitState {
+    registry: Mutex<Registry>,
+    next_operation: AtomicU64,
+}
+
+impl CommitState {
+    fn registry(&self) -> Result<MutexGuard<'_, Registry>, IpcError> {
+        self.registry
+            .lock()
+            .map_err(|_| IpcError::new("internal_error", "Commit state is unavailable"))
+    }
+
+    fn remember(
+        &self,
+        repository_id: &str,
+        worktree: GitPath,
+        snapshot: WriteSnapshot,
+    ) -> Result<String, IpcError> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|error| {
+            IpcError::new(
+                "internal_error",
+                format!("Could not create a snapshot token: {error}"),
+            )
+        })?;
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut registry = self.registry()?;
+        registry
+            .snapshots
+            .retain(|_, known| known.repository_id != repository_id || known.worktree != worktree);
+        registry.snapshots.insert(
+            token.clone(),
+            Snapshot {
+                repository_id: repository_id.into(),
+                worktree,
+                snapshot,
+            },
+        );
+        Ok(token)
+    }
+
+    /// The snapshot `token` names, only for the repository and worktree it was read for.
+    fn snapshot(
+        &self,
+        token: &str,
+        repository_id: &str,
+        worktree: &GitPath,
+    ) -> Result<WriteSnapshot, IpcError> {
+        self.registry()?
+            .snapshots
+            .get(token)
+            .filter(|known| known.repository_id == repository_id && known.worktree == *worktree)
+            .map(|known| known.snapshot.clone())
+            .ok_or_else(IpcError::unknown_snapshot)
+    }
+
+    /// Registers a commit unless the repository already has one running.
+    fn begin(&self, repository_id: &str) -> Result<(String, CancelToken), IpcError> {
+        let mut registry = self.registry()?;
+        if registry
+            .operations
+            .values()
+            .any(|operation| operation.repository_id == repository_id)
+        {
+            return Err(IpcError::commit_busy());
+        }
+        let id = format!(
+            "op{}",
+            self.next_operation.fetch_add(1, Ordering::Relaxed) + 1
+        );
+        let cancel = CancelToken::new();
+        registry.operations.insert(
+            id.clone(),
+            Operation {
+                repository_id: repository_id.into(),
+                cancel: cancel.clone(),
+            },
+        );
+        Ok((id, cancel))
+    }
+
+    fn finish(&self, operation_id: &str) {
+        // Poisoning cannot leave a plain map half-updated; free the repository regardless.
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registry.operations.remove(operation_id);
+    }
+
+    pub(super) fn forget_repository(&self, repository_id: &str) -> Result<(), IpcError> {
+        self.registry()?
+            .snapshots
+            .retain(|_, known| known.repository_id != repository_id);
+        Ok(())
+    }
+}
+
+/// Frees the repository when the commit's thread ends, whatever way it ends.
+struct Running {
+    state: Arc<AppState>,
+    operation_id: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.state.commits.finish(&self.operation_id);
+    }
+}
+
+/// Commits are served by the native service only: a WSL repository is refused
+/// rather than run with Windows Git on a WSL path.
+fn native(state: &AppState, repository_id: &str) -> Result<Repository, IpcError> {
+    match state.repository(repository_id)? {
+        Entry::Native(repository) => Ok(repository),
+        Entry::Wsl { .. } => Err(IpcError::wsl_commit_unavailable()),
+    }
+}
+
+pub fn commit_context(
+    state: &AppState,
+    repository_id: String,
+    worktree_path_raw: String,
+) -> Result<CommitContextDto, IpcError> {
+    let path = decode_worktree_path(&worktree_path_raw)?;
+    let repository = native(state, &repository_id)?;
+    let context = state.service.commit_context(&repository, &path)?;
+    let token = state
+        .commits
+        .remember(&repository_id, path, context.snapshot.clone())?;
+    Ok(CommitContextDto::new(context, token))
+}
+
+pub fn commit_preview(
+    state: &AppState,
+    repository_id: String,
+    worktree_path_raw: String,
+    plan: CommitPlanDto,
+) -> Result<CommitPreviewDto, IpcError> {
+    let path = decode_worktree_path(&worktree_path_raw)?;
+    let repository = native(state, &repository_id)?;
+    let plan = plan.to_plan()?;
+    Ok(state
+        .service
+        .commit_preview(&repository, &path, &plan)?
+        .into())
+}
+
+/// Starts the commit and returns at once. Refused here, before anything runs:
+/// a plan that is not valid, a token that does not name a review of this
+/// worktree, and a repository that already has a commit running. What the
+/// write guard finds (identity, lock, drift) arrives as the final event.
+pub fn commit(
+    state: &Arc<AppState>,
+    repository_id: String,
+    worktree_path_raw: String,
+    plan: CommitPlanDto,
+    snapshot_token: String,
+    sink: impl Fn(CommitEventDto) + Send + 'static,
+) -> Result<CommitStartedDto, IpcError> {
+    let path = decode_worktree_path(&worktree_path_raw)?;
+    let repository = native(state, &repository_id)?;
+    let plan = plan.to_plan()?;
+    let snapshot = state
+        .commits
+        .snapshot(&snapshot_token, &repository_id, &path)?;
+    let (operation_id, cancel) = state.commits.begin(&repository_id)?;
+    let running = Running {
+        state: Arc::clone(state),
+        operation_id: operation_id.clone(),
+    };
+    thread::Builder::new()
+        .name(format!("evolgit-commit-{operation_id}"))
+        .spawn(move || {
+            let mut relay = OutputRelay::new();
+            let result = running.state.service.commit_with_events(
+                &repository,
+                &path,
+                &plan,
+                &snapshot,
+                &cancel,
+                |event| relay.event(event).into_iter().for_each(&sink),
+            );
+            relay.finish().into_iter().for_each(&sink);
+            let result = match result {
+                Ok(report) => CommitFinalDto::from_report(report),
+                Err(error) => CommitFinalDto::from_error(error),
+            };
+            drop(running);
+            sink(CommitEventDto::Finished { result });
+        })
+        .map_err(|error| {
+            IpcError::new(
+                "internal_error",
+                format!("Could not start the commit: {error}"),
+            )
+        })?;
+    Ok(CommitStartedDto { operation_id })
+}
+
+/// Asks the running commit to stop; its outcome arrives as its final event.
+pub fn cancel_commit(state: &AppState, operation_id: String) -> Result<(), IpcError> {
+    state
+        .commits
+        .registry()?
+        .operations
+        .get(&operation_id)
+        .map(|operation| operation.cancel.cancel())
+        .ok_or_else(IpcError::unknown_operation)
+}

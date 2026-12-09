@@ -1,0 +1,4 @@
+{
+  "command": "git -c color.ui=false --no-pager -C '/repo/main' commit -F - --amend --only -s",
+  "message": "Reword\n\nCo-authored-by: Example User <user@example.invalid>\n"
+}

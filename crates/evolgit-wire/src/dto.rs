@@ -5,7 +5,9 @@ use evolgit_core::{
 };
 use evolgit_git::{
     path::GitPath,
-    status::{BranchHead, ChangeKind, Conflict, ConflictKind, FileChange, StatusGroups},
+    status::{
+        BranchHead, BranchInfo, ChangeKind, Conflict, ConflictKind, FileChange, StatusGroups,
+    },
     worktree::WorktreeKind,
     GitCapabilities,
 };
@@ -119,7 +121,7 @@ pub struct BranchDto {
     pub ahead_behind: Option<AheadBehindDto>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BranchHeadDto {
     Named { name: String },
@@ -219,21 +221,33 @@ impl From<WorktreeEntry> for WorktreeDto {
 impl From<WorktreeStatus> for WorktreeStatusDto {
     fn from(status: WorktreeStatus) -> Self {
         Self {
-            branch: BranchDto {
-                oid: status.branch.oid,
-                head: match status.branch.head {
-                    BranchHead::Named(name) => BranchHeadDto::Named { name },
-                    BranchHead::Detached => BranchHeadDto::Detached,
-                    BranchHead::Unknown => BranchHeadDto::Unknown,
-                },
-                upstream: status.branch.upstream,
-                ahead_behind: status.branch.ahead_behind.map(|counts| AheadBehindDto {
-                    ahead: counts.ahead,
-                    behind: counts.behind,
-                }),
-            },
+            branch: status.branch.into(),
             groups: status.groups.into(),
             worktree: status.entry.into(),
+        }
+    }
+}
+
+impl From<BranchInfo> for BranchDto {
+    fn from(branch: BranchInfo) -> Self {
+        Self {
+            oid: branch.oid,
+            head: branch.head.into(),
+            upstream: branch.upstream,
+            ahead_behind: branch.ahead_behind.map(|counts| AheadBehindDto {
+                ahead: counts.ahead,
+                behind: counts.behind,
+            }),
+        }
+    }
+}
+
+impl From<BranchHead> for BranchHeadDto {
+    fn from(head: BranchHead) -> Self {
+        match head {
+            BranchHead::Named(name) => Self::Named { name },
+            BranchHead::Detached => Self::Detached,
+            BranchHead::Unknown => Self::Unknown,
         }
     }
 }

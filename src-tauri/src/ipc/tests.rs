@@ -86,11 +86,11 @@ fn git_command(cwd: &Path) -> Command {
     command
 }
 
-fn git_output(cwd: &Path, args: &[&str]) -> Output {
+pub(super) fn git_output(cwd: &Path, args: &[&str]) -> Output {
     git_command(cwd).args(args).output().unwrap()
 }
 
-fn git(cwd: &Path, args: &[&str]) {
+pub(super) fn git(cwd: &Path, args: &[&str]) {
     let output = git_output(cwd, args);
     assert!(
         output.status.success(),
@@ -350,6 +350,10 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-enable-environment",
             "allow-install-agent",
             "allow-disable-environment",
+            "allow-commit-context",
+            "allow-commit-preview",
+            "allow-commit",
+            "allow-cancel-commit",
             "dialog:allow-open",
         ])
     );
@@ -413,7 +417,7 @@ pub(super) mod wsl {
         AgentClient::new(launcher).with_timeouts(Duration::from_secs(10), Duration::from_secs(10))
     }
 
-    fn real_agent() -> AgentClient {
+    pub(in crate::ipc) fn real_agent() -> AgentClient {
         client(Launcher::new(agent_binary(), ["--stdio"]))
     }
 
@@ -425,11 +429,11 @@ pub(super) mod wsl {
         client(Launcher::new("/bin/sh", [path]))
     }
 
-    fn unc(host: &str, distro: &str, path: &Path) -> String {
+    pub(in crate::ipc) fn unc(host: &str, distro: &str, path: &Path) -> String {
         format!(r"\\{host}\{distro}{}", path_string(path).replace('/', r"\"))
     }
 
-    fn debian(client: AgentClient) -> AppState {
+    pub(in crate::ipc) fn debian(client: AgentClient) -> AppState {
         let agents = WslAgents::default();
         agents.enable("Debian", client);
         AppState::default().with_wsl_agents(agents)

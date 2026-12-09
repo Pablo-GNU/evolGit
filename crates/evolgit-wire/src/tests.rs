@@ -76,6 +76,9 @@ fn ipc_errors_carry_the_core_code_and_message() {
 #[test]
 fn dtos_round_trip_through_the_ipc_fixtures() {
     use crate::{
+        commit::{
+            CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto,
+        },
         dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
         environments::{EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto},
     };
@@ -105,6 +108,11 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
     round_trip::<Vec<InstallAgentDto>>("install-agent.json");
     round_trip::<Vec<WorktreeDto>>("worktrees.json");
     round_trip::<WorktreeStatusDto>("status.json");
+    round_trip::<Vec<CommitPlanDto>>("commit-plan.json");
+    round_trip::<Vec<CommitContextDto>>("commit-context.json");
+    round_trip::<CommitPreviewDto>("commit-preview.json");
+    round_trip::<CommitStartedDto>("commit-started.json");
+    round_trip::<Vec<CommitEventDto>>("commit-events.json");
 }
 
 #[test]

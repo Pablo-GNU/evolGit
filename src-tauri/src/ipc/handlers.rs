@@ -24,6 +24,7 @@ use evolgit_core::{
 use evolgit_wire::input::{check_repository_path, decode_worktree_path};
 
 use super::{
+    commit::CommitState,
     dto::{EnvironmentDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     environments::{Environments, DEFAULT_SCAN_BUDGET},
     error::IpcError,
@@ -99,7 +100,7 @@ pub(super) struct WslProgram {
 
 /// Who serves an open repository.
 #[derive(Clone)]
-enum Entry {
+pub(super) enum Entry {
     Native(Repository),
     /// The handle names the agent's id and the agent process that issued it.
     Wsl {
@@ -110,7 +111,9 @@ enum Entry {
 }
 
 pub struct AppState {
-    service: RepositoryService,
+    pub(super) service: RepositoryService,
+    /// Reviewed snapshots and running commits.
+    pub(super) commits: CommitState,
     pub(super) wsl: WslAgents,
     pub(super) host: Host,
     pub(super) wsl_program: WslProgram,
@@ -140,6 +143,7 @@ impl AppState {
     pub fn with_service(service: RepositoryService) -> Self {
         Self {
             service,
+            commits: CommitState::default(),
             wsl: WslAgents::default(),
             host: Host::current(),
             wsl_program: WslProgram {
@@ -225,7 +229,7 @@ impl AppState {
     }
 
     // Do not hold the map lock while performing blocking Git operations.
-    fn repository(&self, id: &str) -> Result<Entry, IpcError> {
+    pub(super) fn repository(&self, id: &str) -> Result<Entry, IpcError> {
         self.repos()?
             .get(id)
             .cloned()
@@ -324,6 +328,7 @@ pub fn close_repository(state: &AppState, repository_id: String) -> Result<(), I
         .repos()?
         .remove(&repository_id)
         .ok_or_else(IpcError::unknown_repository)?;
+    state.commits.forget_repository(&repository_id)?;
     if let Entry::Wsl { client, remote, .. } = entry {
         // Best effort: if the agent is gone, so is its handle on the repository,
         // and a handle of an earlier agent process never reaches the new one.

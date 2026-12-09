@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Read-only repository inspection and the choice of environments, from the main window.",
+  "description": "Repository inspection, the choice of environments and the commit editor's commands, from the main window.",
   "windows": ["main"],
   "permissions": [
     "allow-open-repository",
@@ -13,6 +13,10 @@
     "allow-enable-environment",
     "allow-install-agent",
     "allow-disable-environment",
+    "allow-commit-context",
+    "allow-commit-preview",
+    "allow-commit",
+    "allow-cancel-commit",
     "dialog:allow-open"
   ]
 }

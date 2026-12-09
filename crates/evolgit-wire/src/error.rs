@@ -19,6 +19,43 @@ impl IpcError {
         Self::new("unknown_repository", "Repository is not open")
     }
 
+    /// A commit plan over a limit of the IPC boundary; plans Git's rules refuse
+    /// come from `CoreError::InvalidCommitPlan` with the same code.
+    pub fn invalid_commit_plan(message: impl Into<String>) -> Self {
+        Self::new("invalid_commit_plan", message)
+    }
+
+    /// Another commit of this repository is still running.
+    pub fn commit_busy() -> Self {
+        Self::new(
+            "commit_busy",
+            "Another commit of this repository is still running",
+        )
+    }
+
+    /// Commits through a WSL distribution's agent do not exist yet; Windows
+    /// Git is never run on a WSL path instead.
+    pub fn wsl_commit_unavailable() -> Self {
+        Self::new(
+            "wsl_commit_unavailable",
+            "Committing in a repository served by a WSL distribution is not available yet",
+        )
+    }
+
+    /// The operation finished, never existed or belongs to another session.
+    pub fn unknown_operation() -> Self {
+        Self::new("unknown_operation", "No commit with this id is running")
+    }
+
+    /// The snapshot token is unknown, forged, for another repository or
+    /// worktree, or replaced by a newer one: review the staged changes again.
+    pub fn unknown_snapshot() -> Self {
+        Self::new(
+            "stale_snapshot",
+            "The staged changes were not reviewed in this session or have been replaced; review them again before committing",
+        )
+    }
+
     // Transport codes of the WSL agent client. Stable: the UI keys its messages on them.
 
     /// The launcher (`wsl.exe`) is missing or WSL is not installed.

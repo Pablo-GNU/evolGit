@@ -157,6 +157,23 @@ export const mockIpcClient: IpcClient = {
   enableEnvironment: (name, confirmation) => environments().enableEnvironment(name, confirmation),
   installAgent: (name, confirmation) => environments().installAgent(name, confirmation),
   disableEnvironment: (name) => environments().disableEnvironment(name),
+  // No commit scenarios yet: the mock answers like a build whose commit editor is not wired.
+  async commitContext() {
+    await delay();
+    return fail(errorFor("wsl_commit_unavailable"));
+  },
+  async commitPreview() {
+    await delay();
+    return fail(errorFor("wsl_commit_unavailable"));
+  },
+  async commit() {
+    await delay();
+    return fail(errorFor("wsl_commit_unavailable"));
+  },
+  async cancelCommit() {
+    await delay();
+    return fail(errorFor("unknown_operation"));
+  },
   async pickFolder() {
     await delay();
     return "/demo/main";

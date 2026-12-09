@@ -3,25 +3,30 @@
 use std::{env, fs, path::Path, time::Duration};
 
 use evolgit_core::{
-    CoreError, LocationKind, LocationWarning, Repository, RepositoryKind, WorktreeEntry,
-    WorktreeStatus,
+    commit_context::{CommitContext, IdentityUnset, StagedCounts, StagedSummary},
+    CommitEvent, CommitPreview, CommitReport, CommitResult, CoreError, HeadChange, HeadSnapshot,
+    LocationKind, LocationWarning, Repository, RepositoryKind, SnapshotDrift, WorktreeEntry,
+    WorktreeStatus, WriteSnapshot,
 };
 use evolgit_git::{
     path::GitPath,
+    runner::{GpgFormat, SigningConfig, TipCommit},
     status::{
         AheadBehind, BranchHead, BranchInfo, ChangeKind, Conflict, ConflictKind, FileChange,
-        StatusGroups,
+        StatusGroups, StatusReport,
     },
     worktree::{Lock, Prunable, Worktree, WorktreeKind, WorktreeParseError},
-    GitCapabilities, GitVersion,
+    GitCapabilities, GitVersion, PlanError, RetainedOutput,
 };
 use serde::Serialize;
 
 use super::{
     dto::{
-        AgentStatusDto, BranchDto, BranchHeadDto, EnableEnvironmentDto, EnvironmentDto,
-        EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto, InstallAgentDto,
-        RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto, WslProblemDto,
+        AgentStatusDto, BranchDto, BranchHeadDto, CommitContextDto, CommitEventDto, CommitFinalDto,
+        CommitModeDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto,
+        EnvironmentDto, EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto,
+        InstallAgentDto, OutputRelay, OutputStreamDto, RepositoryDto, SigningDto, WarningDto,
+        WorktreeDto, WorktreeStatusDto, WslProblemDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -257,6 +262,28 @@ fn error_fixture() {
         IpcError::response_too_large(
             "The response is larger than the 33554432 byte limit of one line",
         ),
+    ]);
+    // The commit editor's codes.
+    errors.extend([
+        IpcError::from(CoreError::IdentityUnset {
+            missing_name: true,
+            missing_email: true,
+        }),
+        IpcError::from(CoreError::InvalidCommitPlan(PlanError::EmptyMessage)),
+        IpcError::from(CoreError::StaleSnapshot {
+            drift: Box::new(SnapshotDrift {
+                head: None,
+                staged_added: vec![path(b"new.txt")],
+                staged_removed: vec![],
+                staged_changed: vec![],
+            }),
+        }),
+        IpcError::from(CoreError::IndexLocked {
+            lock_path: "/repo/.git/index.lock".into(),
+        }),
+        IpcError::commit_busy(),
+        IpcError::wsl_commit_unavailable(),
+        IpcError::unknown_operation(),
     ]);
     assert_fixture("errors.json", errors);
 }
@@ -499,4 +526,288 @@ fn branch_without_upstream_and_mount_warning_wire_shapes() {
         serde_json::to_value(WarningDto::SlowWindowsMount).unwrap(),
         serde_json::json!({ "code": "slow_windows_mount" })
     );
+}
+
+fn plan(message: &str) -> CommitPlanDto {
+    CommitPlanDto {
+        message: message.into(),
+        mode: CommitModeDto::New,
+        reset_author: false,
+        skip_hooks: false,
+        sign_off: false,
+        signing: SigningDto::FollowConfig,
+        allow_empty: false,
+        co_authors: vec![],
+    }
+}
+
+#[test]
+fn commit_plan_fixture() {
+    assert_fixture(
+        "commit-plan.json",
+        [
+            plan("Add the parser"),
+            CommitPlanDto {
+                mode: CommitModeDto::Reword,
+                reset_author: true,
+                skip_hooks: true,
+                sign_off: true,
+                signing: SigningDto::Sign,
+                allow_empty: true,
+                co_authors: vec!["Example User <user@example.invalid>".into()],
+                ..plan("Reword the parser\n\nWith a body.\n")
+            },
+            CommitPlanDto {
+                mode: CommitModeDto::Amend,
+                signing: SigningDto::NoSign,
+                ..plan("Amend the parser")
+            },
+        ],
+    );
+}
+
+fn staged(files: Vec<FileChange>) -> StagedSummary {
+    let count = |kind| files.iter().filter(|file| file.kind == kind).count();
+    StagedSummary {
+        counts: StagedCounts {
+            total: files.len(),
+            added: count(ChangeKind::Added),
+            modified: count(ChangeKind::Modified),
+            deleted: count(ChangeKind::Deleted),
+            renamed: count(ChangeKind::Renamed),
+            copied: count(ChangeKind::Copied),
+            type_changed: count(ChangeKind::TypeChanged),
+        },
+        files,
+    }
+}
+
+fn context(branch: BranchInfo, files: Vec<FileChange>) -> CommitContext {
+    CommitContext {
+        snapshot: WriteSnapshot::from_status(&StatusReport {
+            branch: branch.clone(),
+            ..StatusReport::default()
+        }),
+        branch,
+        staged: staged(files),
+        tip: None,
+        identity: Err(IdentityUnset {
+            missing_name: false,
+            missing_email: false,
+        }),
+        signing: SigningConfig {
+            gpgsign: false,
+            format: GpgFormat::OpenPgp,
+            has_signing_key: false,
+        },
+    }
+}
+
+#[test]
+fn commit_context_fixture() {
+    let change = |name: &[u8], kind| FileChange {
+        path: path(name),
+        kind,
+        original_path: None,
+    };
+    let branch = BranchInfo {
+        oid: Some("0123456789abcdef0123456789abcdef01234567".into()),
+        head: BranchHead::Named("topic".into()),
+        upstream: Some("origin/topic".into()),
+        ahead_behind: Some(AheadBehind {
+            ahead: 0,
+            behind: 0,
+        }),
+    };
+    let ready = CommitContext {
+        tip: Some(TipCommit {
+            sha: "0123456789abcdef0123456789abcdef01234567".into(),
+            subject: "Add the parser".into(),
+            body: "It reads the input.\n\nSigned-off-by: Example User <user@example.invalid>".into(),
+            published: true,
+        }),
+        identity: Ok(evolgit_core::commit_context::AuthorIdentity {
+            name: "Example User".into(),
+            email: "user@example.invalid".into(),
+        }),
+        signing: SigningConfig {
+            gpgsign: true,
+            format: GpgFormat::Ssh,
+            has_signing_key: true,
+        },
+        ..context(
+            branch,
+            vec![
+                change(b"src/parser.rs", ChangeKind::Added),
+                change(b"README.md", ChangeKind::Modified),
+                change(b"old.txt", ChangeKind::Deleted),
+            ],
+        )
+    };
+    // An unborn branch with no identity and an unknown signing format.
+    let unborn = CommitContext {
+        signing: SigningConfig {
+            gpgsign: false,
+            format: GpgFormat::Other("sm2".into()),
+            has_signing_key: false,
+        },
+        identity: Err(IdentityUnset {
+            missing_name: true,
+            missing_email: false,
+        }),
+        ..context(
+            BranchInfo {
+                oid: None,
+                head: BranchHead::Named("main".into()),
+                upstream: None,
+                ahead_behind: None,
+            },
+            vec![],
+        )
+    };
+    assert_fixture(
+        "commit-context.json",
+        [
+            CommitContextDto::new(ready, "3f9c1e7a52b84d06a1e5c7d2b9f40836".into()),
+            CommitContextDto::new(unborn, "8d2b6f41c07e93a5b1d4e6f208c5a739".into()),
+        ],
+    );
+}
+
+#[test]
+fn commit_preview_and_started_fixtures() {
+    assert_fixture(
+        "commit-preview.json",
+        CommitPreviewDto::from(CommitPreview {
+            argv: vec![],
+            command:
+                "git -c color.ui=false --no-pager -C '/repo/main' commit -F - --amend --only -s"
+                    .into(),
+            message: "Reword\n\nCo-authored-by: Example User <user@example.invalid>\n".into(),
+        }),
+    );
+    assert_fixture(
+        "commit-started.json",
+        CommitStartedDto {
+            operation_id: "op1".into(),
+        },
+    );
+}
+
+#[test]
+fn commit_event_fixture() {
+    use evolgit_git::{OutputChunk, OutputStream};
+    let chunk = |stream, text: &str| OutputChunk {
+        stream,
+        bytes: text.as_bytes().to_vec(),
+    };
+    let mut relay = OutputRelay::with_cap(40);
+    let mut events = Vec::new();
+    events.extend(relay.event(CommitEvent::WaitingForLock {
+        attempt: 1,
+        max: 5,
+        path: "/repo/.git/index.lock".into(),
+    }));
+    events.extend(relay.push(chunk(OutputStream::Stdout, "running pre-commit\n")));
+    events.extend(relay.push(chunk(OutputStream::Stderr, "lint: 2 problems\n")));
+    events.extend(relay.push(chunk(OutputStream::Stdout, "never shown\n")));
+    events.extend(relay.finish());
+    let head = |oid: &str| Ok(Some(oid.to_owned()));
+    let oid = "0123456789abcdef0123456789abcdef01234567";
+    let report = |result| {
+        CommitFinalDto::from_report(CommitReport {
+            result,
+            output: RetainedOutput {
+                stdout: b"running pre-commit\n".to_vec(),
+                stderr: b"lint: 2 problems\n".to_vec(),
+                truncated: false,
+            },
+            index_changed: None,
+            tree_check_failed: false,
+        })
+    };
+    // A hook staged files before Cancel stopped it; a reword whose tree could not be compared.
+    let staged_by_hook = CommitFinalDto::from_report(CommitReport {
+        result: CommitResult::Cancelled {
+            head: head(oid),
+            head_moved: Some(false),
+        },
+        output: RetainedOutput::default(),
+        index_changed: Some(true),
+        tree_check_failed: false,
+    });
+    let unchecked_reword = CommitFinalDto::from_report(CommitReport {
+        result: CommitResult::Committed {
+            head: head(oid),
+            cancel_incomplete: false,
+        },
+        output: RetainedOutput::default(),
+        index_changed: None,
+        tree_check_failed: true,
+    });
+    let finals = [
+        staged_by_hook,
+        unchecked_reword,
+        report(CommitResult::Committed {
+            head: head(oid),
+            cancel_incomplete: false,
+        }),
+        report(CommitResult::Committed {
+            head: Err(CoreError::NotARepository),
+            cancel_incomplete: true,
+        }),
+        report(CommitResult::Failed { code: Some(1) }),
+        report(CommitResult::Failed { code: None }),
+        report(CommitResult::Cancelled {
+            head: head(oid),
+            head_moved: Some(false),
+        }),
+        report(CommitResult::CancelIncomplete {
+            head: Ok(None),
+            head_moved: None,
+        }),
+        report(CommitResult::RewordChangedTree {
+            new_head: oid.into(),
+        }),
+        CommitFinalDto::from_error(CoreError::IdentityUnset {
+            missing_name: false,
+            missing_email: true,
+        }),
+        CommitFinalDto::from_error(CoreError::IndexLocked {
+            lock_path: "/repo/.git/index.lock".into(),
+        }),
+        CommitFinalDto::from_error(CoreError::StaleSnapshot {
+            drift: Box::new(SnapshotDrift {
+                head: Some(HeadChange {
+                    before: HeadSnapshot {
+                        head: BranchHead::Named("main".into()),
+                        oid: Some(oid.into()),
+                    },
+                    after: HeadSnapshot {
+                        head: BranchHead::Detached,
+                        oid: None,
+                    },
+                }),
+                staged_added: vec![path(b"new.txt")],
+                staged_removed: vec![path(b"gone.txt")],
+                staged_changed: vec![path(b"changed.txt")],
+            }),
+        }),
+    ];
+    events.extend(
+        finals
+            .into_iter()
+            .map(|result| CommitEventDto::Finished { result }),
+    );
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, CommitEventDto::OutputCapped { .. })));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CommitEventDto::Output {
+            stream: OutputStreamDto::Stderr,
+            ..
+        }
+    )));
+    assert_fixture("commit-events.json", events);
 }

@@ -1,0 +1,105 @@
+[
+  {
+    "branch": {
+      "aheadBehind": {
+        "ahead": 0,
+        "behind": 0
+      },
+      "head": {
+        "kind": "named",
+        "name": "topic"
+      },
+      "oid": "0123456789abcdef0123456789abcdef01234567",
+      "upstream": "origin/topic"
+    },
+    "identity": {
+      "email": "user@example.invalid",
+      "name": "Example User",
+      "status": "ok"
+    },
+    "signing": {
+      "format": {
+        "kind": "ssh"
+      },
+      "gpgsign": true,
+      "hasSigningKey": true
+    },
+    "snapshotToken": "3f9c1e7a52b84d06a1e5c7d2b9f40836",
+    "staged": {
+      "counts": {
+        "added": 1,
+        "copied": 0,
+        "deleted": 1,
+        "modified": 1,
+        "renamed": 0,
+        "total": 3,
+        "typeChanged": 0
+      },
+      "files": [
+        {
+          "kind": "added",
+          "path": {
+            "display": "src/parser.rs",
+            "raw": "c3JjL3BhcnNlci5ycw=="
+          }
+        },
+        {
+          "kind": "modified",
+          "path": {
+            "display": "README.md",
+            "raw": "UkVBRE1FLm1k"
+          }
+        },
+        {
+          "kind": "deleted",
+          "path": {
+            "display": "old.txt",
+            "raw": "b2xkLnR4dA=="
+          }
+        }
+      ]
+    },
+    "tip": {
+      "body": "It reads the input.\n\nSigned-off-by: Example User <user@example.invalid>",
+      "published": true,
+      "sha": "0123456789abcdef0123456789abcdef01234567",
+      "subject": "Add the parser"
+    }
+  },
+  {
+    "branch": {
+      "head": {
+        "kind": "named",
+        "name": "main"
+      }
+    },
+    "identity": {
+      "code": "identity_unset",
+      "message": "Git has no user.name configured in the repository's environment, so it cannot record an author. Configure it there, for example: git config --global user.name \"Your Name\"",
+      "missingEmail": false,
+      "missingName": true,
+      "status": "unset"
+    },
+    "signing": {
+      "format": {
+        "kind": "other",
+        "value": "sm2"
+      },
+      "gpgsign": false,
+      "hasSigningKey": false
+    },
+    "snapshotToken": "8d2b6f41c07e93a5b1d4e6f208c5a739",
+    "staged": {
+      "counts": {
+        "added": 0,
+        "copied": 0,
+        "deleted": 0,
+        "modified": 0,
+        "renamed": 0,
+        "total": 0,
+        "typeChanged": 0
+      },
+      "files": []
+    }
+  }
+]
