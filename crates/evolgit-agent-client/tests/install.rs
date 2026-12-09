@@ -107,8 +107,7 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
             "sync",    // the data is on disk before the rename can make it the agent
             "<agent>", // the handshake with the staged file, before it is promoted
             "mv",
-            "find", // is the marker that says this directory is ours a regular file...
-            "head", // ...then its first bytes
+            "find", // is there a marker, as a regular file? (none yet: nothing is read)
             "mktemp",
             "dd",
             "mv", // and no other `find`: install never looks at other versions
@@ -1174,9 +1173,42 @@ fn the_marker_is_read_with_a_bound_and_an_oversized_one_is_not_ours() {
         assert_eq!(words.next(), Some("head"), "{line}");
         assert_eq!(words.next(), Some("-c"), "{line}");
         let bytes: u64 = words.next().unwrap().parse().unwrap();
-        assert!((65..=1024).contains(&bytes), "{line}");
+        // One byte past what a marker can be: a read that fills it is malformed.
+        assert_eq!(bytes, 129, "{line}");
     }
     assert_eq!(Fixture::entries(&dir), MARKED);
+}
+
+#[test]
+fn a_marker_padded_with_blanks_up_to_the_cap_is_malformed_and_rewritten() {
+    let fixture = Fixture::new();
+    let bundle = fixture.bundle("agent", 2, "a", 0);
+    let installer = fixture.installer("Debian", "0.1.0");
+    installer.install(&bundle, None).unwrap();
+    let (marker, digest) = marker_of(&fixture.agents().join("0.1.0"));
+    // The digest, blanks through byte 128, then something else.
+    fs::write(&marker, format!("{digest}{}x", " ".repeat(64))).unwrap();
+    assert_eq!(installer.installed_version().unwrap(), None);
+
+    let again = installer.install(&bundle, None).unwrap();
+
+    assert!(!again.copied && again.marker_written);
+    assert_eq!(fs::read_to_string(marker).unwrap(), format!("{digest}\n"));
+}
+
+#[test]
+fn a_failing_regular_file_check_stops_before_the_marker_is_read() {
+    let fixture = Fixture::new();
+    fixture.switch("fail-find");
+
+    let installed = fixture
+        .installer("Debian", "0.1.0")
+        .install(&fixture.bundle("agent", 2, "a", 0), None)
+        .unwrap();
+
+    // Not knowing what is at the marker path, it is written and never read.
+    assert!(installed.marker_written);
+    assert!(!fixture.calls().contains(&"head".to_owned()));
 }
 
 /// Replaces the marker of `dir` with something that is not a regular file.
@@ -1306,6 +1338,9 @@ fn the_sweep_only_removes_old_regular_files_with_the_installers_temporary_names(
         ".evolgit-agent.",
         ".evolgit-agent.abc",
         ".evolgit-agent.abcdefg",
+        // Six characters, but not what `mktemp` generates.
+        ".evolgit-agent.bak_01",
+        ".evolgit-agent.ab-cd1",
         "notes.txt",
     ] {
         fs::write(dir.join(name), "keep").unwrap();
@@ -1324,8 +1359,10 @@ fn the_sweep_only_removes_old_regular_files_with_the_installers_temporary_names(
         Fixture::entries(&dir),
         [
             ".evolgit-agent.",
+            ".evolgit-agent.ab-cd1",
             ".evolgit-agent.abc",
             ".evolgit-agent.abcdefg",
+            ".evolgit-agent.bak_01",
             ".evolgit-agent.dirdir",
             ".evolgit-agent.linkln",
             ".evolgit-installed",
