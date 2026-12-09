@@ -87,6 +87,10 @@ const messages: Record<string, Entry> = {
     title: "The EvolGit agent is out of date",
     hint: "Use Reinstall agent for this distribution in Settings › SSH & Environments, then open the repository again.",
   }),
+  response_too_large: () => ({
+    title: "The result is too large to show",
+    hint: "This worktree has too many changes for EvolGit to show at once. The other repositories of this distribution are still open and keep working.",
+  }),
   tool_owned_distribution: () => ({
     title: "This distribution belongs to another tool",
     hint: "Docker Desktop and Rancher Desktop keep their distributions for themselves, so EvolGit cannot use them. Enable one of your own distributions instead.",

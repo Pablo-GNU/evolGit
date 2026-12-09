@@ -7,7 +7,7 @@ use evolgit_wire::dto::GitDto;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::framing::{self, Frame, MAX_LINE_BYTES};
+use crate::framing::{self, Frame, MAX_LINE_BYTES, MAX_RESPONSE_BYTES};
 use crate::methods::RepositoryMethods;
 use crate::protocol::{Request, Response, RpcError};
 
@@ -72,9 +72,20 @@ fn has_arguments(params: Option<&Value>) -> bool {
 /// Serves requests until the input reaches EOF. Only I/O errors on the
 /// transport are returned; everything else is answered in-band.
 pub fn serve<R: BufRead, W: Write, H: Handler>(
+    reader: R,
+    writer: W,
+    handler: &mut H,
+) -> io::Result<()> {
+    serve_limited(reader, writer, handler, MAX_RESPONSE_BYTES)
+}
+
+/// [`serve`] with the response line limit as a parameter, so tests need not
+/// build 32 MiB of data.
+fn serve_limited<R: BufRead, W: Write, H: Handler>(
     mut reader: R,
     mut writer: W,
     handler: &mut H,
+    max_response: usize,
 ) -> io::Result<()> {
     loop {
         let response = match framing::read_frame(&mut reader)? {
@@ -90,7 +101,7 @@ pub fn serve<R: BufRead, W: Write, H: Handler>(
             )),
         };
         if let Some(response) = response {
-            framing::write_response(&mut writer, &response)?;
+            framing::write_response(&mut writer, &response, max_response)?;
         }
     }
 }
@@ -245,6 +256,43 @@ mod tests {
         assert_eq!(out[0]["error"]["code"], -32700);
         assert_eq!(out[0]["id"], Value::Null);
         assert_eq!(out[1]["result"], hello_result());
+    }
+
+    /// Answers `big` with a result of `size` bytes and `hello` as usual.
+    struct Sized;
+    impl Handler for Sized {
+        fn handle(&mut self, method: &str, _params: Option<Value>) -> Result<Value, RpcError> {
+            match method {
+                "big" => Ok(json!("x".repeat(5000))),
+                "hello" => Ok(json!({"ok": true})),
+                other => Err(RpcError::method_not_found(other)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_over_the_limit_is_an_error_for_that_request_and_the_session_serves_on() {
+        let mut output = Vec::new();
+        serve_limited(
+            &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\"}\n\
+               {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"big\"}\n\
+               {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"hello\"}\n"[..],
+            &mut output,
+            &mut Sized,
+            1000,
+        )
+        .unwrap();
+        let out: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["result"], json!({"ok": true}));
+        assert_eq!(out[1]["id"], 2);
+        assert_eq!(out[1]["error"]["code"], -32000);
+        assert_eq!(out[1]["error"]["data"]["code"], "response_too_large");
+        assert_eq!(out[2]["result"], json!({"ok": true}));
     }
 
     #[test]

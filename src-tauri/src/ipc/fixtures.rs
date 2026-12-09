@@ -254,6 +254,9 @@ fn error_fixture() {
             "docker-desktop is managed by Docker Desktop and cannot be used with EvolGit",
         ),
         IpcError::wsl_list_failed("wsl.exe --list --verbose: failed: the service is not running"),
+        IpcError::response_too_large(
+            "The response is larger than the 33554432 byte limit of one line",
+        ),
     ]);
     assert_fixture("errors.json", errors);
 }

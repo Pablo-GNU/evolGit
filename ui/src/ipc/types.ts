@@ -190,6 +190,8 @@ export const ipcErrorCodes = [
   "tool_owned_distribution",
   // wsl.exe exists but listing the distributions failed (wsl_unavailable means it does not exist).
   "wsl_list_failed",
+  // The result of one request does not fit in a response line; only that request fails.
+  "response_too_large",
 ] as const;
 
 export type IpcErrorCode = (typeof ipcErrorCodes)[number];

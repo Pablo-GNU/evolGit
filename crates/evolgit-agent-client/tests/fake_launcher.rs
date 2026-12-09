@@ -581,6 +581,57 @@ done"#,
 }
 
 #[test]
+fn a_response_too_large_error_fails_only_that_request_and_keeps_the_session() {
+    let dir = TempDir::new();
+    // What the real agent answers for a reply over its line limit: a core-shaped
+    // error for that request, then it serves on.
+    let launcher = fake(
+        &dir,
+        r#"hello
+while read -r line; do
+  case "$line" in
+    *'"r1"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"The response is larger than the 33554432 byte limit of one line","data":{"code":"response_too_large"}}}\n' "$(rid "$line")" ;;
+    *) reply "$(rid "$line")" '[]' ;;
+  esac
+done"#,
+        &[],
+    );
+    let client = quick(launcher);
+    client.ensure_started().unwrap();
+    for _ in 0..2 {
+        let error = client.worktree_status(&h("r1", 1), "L3g=").unwrap_err();
+        assert_eq!(error.code, "response_too_large");
+        assert!(error.message.contains("larger than"), "{}", error.message);
+        assert_eq!(client.state(), AgentState::Ready);
+        // Another handle of the same session still works.
+        assert!(client.list_worktrees(&h("r2", 1)).unwrap().is_empty());
+        assert_eq!(client.state(), AgentState::Ready);
+    }
+    assert_eq!(client.snapshot().last_error, None);
+}
+
+#[test]
+fn a_line_over_the_limit_from_a_misbehaving_agent_is_still_a_protocol_violation() {
+    let dir = TempDir::new();
+    let pid = dir.path("pid");
+    // 32 MiB + 16 bytes of one unterminated-looking line: the client must stop
+    // reading at its limit, not buffer it.
+    let launcher = fake(
+        &dir,
+        "echo $$ > \"$1\"\nhello\nread -r _\nhead -c 33554448 /dev/zero | tr '\\0' 'x'\necho\nread -r _",
+        &[&pid],
+    );
+    let client =
+        AgentClient::new(launcher).with_timeouts(Duration::from_secs(10), Duration::from_secs(10));
+    client.ensure_started().unwrap();
+    let error = client.list_worktrees(&h("r1", 1)).unwrap_err();
+    assert_eq!(error.code, "agent_failed");
+    assert!(error.message.contains("larger than"), "{}", error.message);
+    assert_eq!(client.state(), AgentState::Dead);
+    wait_until_gone(&pid);
+}
+
+#[test]
 fn eof_mid_session_then_the_next_call_restarts_the_agent() {
     let dir = TempDir::new();
     let marker = dir.path("started-once");

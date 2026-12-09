@@ -5,7 +5,10 @@ use evolgit_core::CoreError;
 use crate::{
     base64,
     error::IpcError,
-    input::{check_repository_path, decode_worktree_path, MAX_PATH_BYTES, MAX_RAW_BYTES},
+    input::{
+        check_repository_path, decode_worktree_path, MAX_PATH_BYTES, MAX_RAW_BYTES,
+        MAX_RESPONSE_LINE_BYTES,
+    },
 };
 
 fn code<T: std::fmt::Debug>(result: Result<T, IpcError>) -> String {
@@ -100,4 +103,14 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
     round_trip::<Vec<InstallAgentDto>>("install-agent.json");
     round_trip::<Vec<WorktreeDto>>("worktrees.json");
     round_trip::<WorktreeStatusDto>("status.json");
+}
+
+#[test]
+fn the_response_line_limit_is_32_mib_and_has_a_stable_error_code() {
+    assert_eq!(MAX_RESPONSE_LINE_BYTES, 32 * 1024 * 1024);
+    let error = IpcError::response_too_large("too big");
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        ("response_too_large", "too big")
+    );
 }

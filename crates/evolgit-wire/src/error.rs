@@ -51,6 +51,12 @@ impl IpcError {
 
     /// The distribution belongs to another tool (Docker Desktop...) and is
     /// never enabled for EvolGit.
+    /// The result of this request does not fit in one response line. Only this
+    /// request fails; the agent session and the other repositories are intact.
+    pub fn response_too_large(message: impl Into<String>) -> Self {
+        Self::new("response_too_large", message)
+    }
+
     pub fn tool_owned_distribution(message: impl Into<String>) -> Self {
         Self::new("tool_owned_distribution", message)
     }

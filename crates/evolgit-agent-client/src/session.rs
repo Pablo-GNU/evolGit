@@ -19,9 +19,10 @@ use crate::{
     Launcher,
 };
 
-/// Largest response line accepted from the agent. The agent accepts 1 MiB
-/// requests; a status with many files is the large response.
-pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Largest response line accepted from the agent. The agent refuses to write a
+/// longer one and answers `response_too_large` instead, so a longer line comes
+/// from a misbehaving agent and ends the session.
+pub use evolgit_wire::input::MAX_RESPONSE_LINE_BYTES as MAX_RESPONSE_BYTES;
 
 /// How long to wait for the stderr reader to see the end of the stream once
 /// stdout has closed, so the exit diagnostics are complete.

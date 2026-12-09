@@ -2,11 +2,17 @@
 
 use std::io::{self, BufRead, Write};
 
-use crate::protocol::Response;
+use evolgit_wire::error::IpcError;
+
+use crate::protocol::{Response, RpcError};
 
 /// Maximum length of one request line in bytes, excluding the line
 /// terminator (`\n` or `\r\n`).
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+/// Maximum length of one response line in bytes, excluding the `\n`; the
+/// client's limit.
+pub use evolgit_wire::input::MAX_RESPONSE_LINE_BYTES as MAX_RESPONSE_BYTES;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Frame {
@@ -83,9 +89,26 @@ fn finish(line: &[u8], oversize: bool, terminated: bool) -> Option<Frame> {
     })
 }
 
-/// Writes the response as one line and flushes.
-pub fn write_response<W: Write>(writer: &mut W, response: &Response) -> io::Result<()> {
+/// Writes the response as one line and flushes. A line longer than `max_line`
+/// bytes (terminator excluded) is never written: that request is answered with
+/// the stable `response_too_large` error instead, so the client keeps the
+/// session.
+pub fn write_response<W: Write>(
+    writer: &mut W,
+    response: &Response,
+    max_line: usize,
+) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
+    if bytes.len() > max_line {
+        let error = IpcError::response_too_large(format!(
+            "The response is larger than the {max_line} byte limit of one line"
+        ));
+        bytes = serde_json::to_vec(&Response::failure(
+            response.id().cloned(),
+            RpcError::from_ipc(&error),
+        ))
+        .map_err(io::Error::other)?;
+    }
     bytes.push(b'\n');
     writer.write_all(&bytes)?;
     writer.flush()
@@ -264,11 +287,13 @@ mod tests {
         write_response(
             &mut spy,
             &Response::success(Id::Number(1), json!({"ok": true})),
+            MAX_RESPONSE_BYTES,
         )
         .unwrap();
         write_response(
             &mut spy,
             &Response::failure(None, RpcError::parse_error("x")),
+            MAX_RESPONSE_BYTES,
         )
         .unwrap();
         assert_eq!(
@@ -277,5 +302,33 @@ mod tests {
              {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"x\"}}\n"
         );
         assert_eq!(spy.flushes, 2);
+    }
+
+    fn written(response: &Response, limit: usize) -> String {
+        let mut bytes = Vec::new();
+        write_response(&mut bytes, response, limit).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_response_of_exactly_the_limit_is_written_as_is() {
+        let response = Response::success(Id::Number(1), json!("x".repeat(20)));
+        let line = serde_json::to_string(&response).unwrap();
+        assert_eq!(written(&response, line.len()), format!("{line}\n"));
+    }
+
+    #[test]
+    fn a_response_over_the_limit_becomes_a_stable_error_with_the_same_id() {
+        for id in [Id::Number(7), Id::String("a".into())] {
+            let response = Response::success(id.clone(), json!("x".repeat(1000)));
+            let out = written(&response, 999);
+            assert!(out.ends_with('\n') && out.len() < 400, "{out}");
+            let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(value["id"], serde_json::to_value(&id).unwrap());
+            assert_eq!(value["error"]["code"], -32000);
+            assert_eq!(value["error"]["data"]["code"], "response_too_large");
+            assert!(value["error"]["message"].as_str().unwrap().contains("999"));
+            assert!(value.get("result").is_none());
+        }
     }
 }

@@ -161,6 +161,10 @@ impl Response {
             outcome: Outcome::Error(error),
         }
     }
+
+    pub fn id(&self) -> Option<&Id> {
+        self.id.as_ref()
+    }
 }
 
 #[cfg(test)]

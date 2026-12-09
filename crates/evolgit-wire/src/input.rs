@@ -6,6 +6,10 @@ use crate::{base64, error::IpcError};
 
 pub const MAX_PATH_BYTES: usize = 4096;
 pub const MAX_RAW_BYTES: usize = 16 * 1024;
+/// Longest response line (terminator excluded) the agent writes and the client
+/// accepts. The agent answers `response_too_large` instead of exceeding it, so
+/// a line over it is a protocol violation.
+pub const MAX_RESPONSE_LINE_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn check_repository_path(path: &str) -> Result<(), IpcError> {
     if path.len() > MAX_PATH_BYTES {

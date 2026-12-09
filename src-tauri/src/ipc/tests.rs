@@ -668,4 +668,46 @@ pub(super) mod wsl {
             "distro_not_found",
         );
     }
+
+    #[test]
+    fn a_response_too_large_fails_only_that_request_and_keeps_the_other_repositories() {
+        let temp = TempDir::new();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ipc/repository-wsl.json");
+        // The agent opens repositories, lists worktrees, and refuses a status
+        // whose reply would not fit in a line, as the real agent does.
+        let script_body = format!(
+            r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
+reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
+while read -r line; do
+  id="$(rid "$line")"
+  case "$line" in
+    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":2}}' ;;
+    *open_repository*) reply "$id" "$(tr -d '\n' < '{}')" ;;
+    *worktree_status*) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"The response is larger than the 33554432 byte limit of one line","data":{{"code":"response_too_large"}}}}}}\n' "$id" ;;
+    *) reply "$id" '[]' ;;
+  esac
+done
+"#,
+            fixture.display()
+        );
+        let state = debian(script(&temp, &script_body));
+        let first = open_repository(&state, unc("wsl.localhost", "Debian", &temp.0)).unwrap();
+        let second = open_repository(&state, unc("wsl.localhost", "Debian", &temp.0)).unwrap();
+
+        assert_code(
+            worktree_status(&state, first.id.clone(), first.root.raw.clone()),
+            "response_too_large",
+        );
+        // The session and every handle survived.
+        assert!(list_worktrees(&state, first.id).unwrap().is_empty());
+        assert!(list_worktrees(&state, second.id.clone())
+            .unwrap()
+            .is_empty());
+        assert_code(
+            worktree_status(&state, second.id.clone(), second.root.raw.clone()),
+            "response_too_large",
+        );
+        assert!(list_worktrees(&state, second.id).unwrap().is_empty());
+    }
 }
