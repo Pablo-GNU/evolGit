@@ -809,10 +809,11 @@ done"#,
                     scope.spawn(|| {
                         // Under load the timeout can kill the shell before its first
                         // command, so there is no pid to check: that attempt is repeated
-                        // with a longer timeout, and a pid is still needed from each worker.
+                        // with a longer timeout (100 ms up to 6.4 s), and a pid is still
+                        // needed from each worker. The fake outlives the longest timeout.
                         let mut timeout = Duration::from_millis(100);
                         loop {
-                            let (temp, runner) = fake(r#"echo $$ > "$0.pid"; sleep 5"#);
+                            let (temp, runner) = fake(r#"echo $$ > "$0.pid"; sleep 10"#);
                             let runner = runner.with_timeout(timeout);
                             let start = Instant::now();
                             assert_eq!(

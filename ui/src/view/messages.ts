@@ -89,7 +89,7 @@ const messages: Record<string, Entry> = {
   }),
   response_too_large: () => ({
     title: "The result is too large to show",
-    hint: "This worktree has too many changes for EvolGit to show at once. The other repositories of this distribution are still open and keep working.",
+    hint: "This request returned too much data for EvolGit to show at once. The other repositories of this distribution are still open and keep working.",
   }),
   tool_owned_distribution: () => ({
     title: "This distribution belongs to another tool",

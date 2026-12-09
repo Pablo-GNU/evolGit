@@ -92,7 +92,8 @@ fn finish(line: &[u8], oversize: bool, terminated: bool) -> Option<Frame> {
 /// Writes the response as one line and flushes. A line longer than `max_line`
 /// bytes (terminator excluded) is never written: that request is answered with
 /// the stable `response_too_large` error instead, so the client keeps the
-/// session.
+/// session. A limit too small for that error line (about 200 bytes, more with
+/// a long string id) is rejected with `InvalidInput` and nothing is written.
 pub fn write_response<W: Write>(
     writer: &mut W,
     response: &Response,
@@ -108,6 +109,14 @@ pub fn write_response<W: Write>(
             RpcError::from_ipc(&error),
         ))
         .map_err(io::Error::other)?;
+        if bytes.len() > max_line {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the {max_line} byte response limit cannot hold the response_too_large error"
+                ),
+            ));
+        }
     }
     bytes.push(b'\n');
     writer.write_all(&bytes)?;
@@ -330,5 +339,14 @@ mod tests {
             assert!(value["error"]["message"].as_str().unwrap().contains("999"));
             assert!(value.get("result").is_none());
         }
+    }
+
+    #[test]
+    fn a_limit_too_small_for_the_error_line_writes_nothing_and_fails() {
+        let response = Response::success(Id::Number(1), json!("x".repeat(1000)));
+        let mut bytes = Vec::new();
+        let error = write_response(&mut bytes, &response, 10).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(bytes.is_empty(), "{bytes:?}");
     }
 }

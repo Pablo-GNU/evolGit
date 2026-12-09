@@ -809,35 +809,63 @@ fn an_agent_that_exits_while_idle_is_replaced_at_once_not_reported_ready() {
     );
 }
 
-/// T4 R4-003: the deadline of a request is end to end. The second request waits
-/// for the first one to finish (the client answers one thing at a time), and
-/// that wait is part of its own time, so two slow requests cannot add up to
-/// more than the request timeout (400 ms here; each answer takes 300 ms).
+/// Creates the file a gated fake agent waits for when dropped, so that a
+/// failing test never leaves the agent (or a scoped thread) waiting.
+struct Release<'a>(&'a Path);
+
+impl Release<'_> {
+    fn now(&self) {
+        fs::write(self.0, "").unwrap();
+    }
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0, "");
+    }
+}
+
+/// T4 R4-003: the deadline of a request is end to end, and the wait for the
+/// client counts against it. The client is held by a start whose handshake
+/// reply is gated (start timeout 5 s); a request queued behind it fails after
+/// the request timeout (400 ms) while the gate is still closed, so the wait for
+/// the client is itself bounded and does not depend on the scheduler.
 #[test]
 fn the_wait_for_another_request_counts_against_the_request_timeout() {
     let dir = TempDir::new();
+    let received = dir.path("received");
+    let gate = dir.path("gate");
+    // The fake acknowledges the hello, then waits (at most 10 s) for the gate.
     let launcher = fake(
         &dir,
-        "hello\nwhile read -r line; do sleep 0.3; reply \"$(rid \"$line\")\" '[]'; done",
-        &[],
+        "read -r line\n: > \"$1\"\nn=0\nwhile [ ! -e \"$2\" ] && [ \"$n\" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done\n\
+         reply \"$(rid \"$line\")\" \"$HELLO\"\nwhile read -r line; do reply \"$(rid \"$line\")\" '[]'; done",
+        &[&received, &gate],
     );
-    let client = quick(launcher);
-    client.ensure_started().unwrap();
+    let client = AgentClient::new(launcher)
+        .with_timeouts(Duration::from_millis(400), Duration::from_secs(5))
+        .with_backoff(Duration::from_millis(20), Duration::from_millis(100));
 
     thread::scope(|scope| {
-        let first = scope.spawn(|| client.list_worktrees(&h("r1", 1)));
-        // The first request is in flight and holds the client.
-        thread::sleep(Duration::from_millis(50));
-        let started = Instant::now();
-        let second = client.list_worktrees(&h("r1", 1));
+        let release = Release(&gate);
+        let starting = scope.spawn(|| client.ensure_started());
+        // The start is in flight and holds the client.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !received.exists() {
+            assert!(Instant::now() < deadline, "the fake agent never got hello");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let error = client.list_worktrees(&h("r1", 1)).unwrap_err();
         assert!(
-            started.elapsed() < Duration::from_millis(400 + 1000),
-            "{:?}",
-            started.elapsed()
+            !gate.exists(),
+            "the request failed only after the gate opened"
         );
-        let error = second.unwrap_err();
         assert_eq!(error.code, "agent_failed");
         assert!(error.message.contains("timed out"), "{}", error.message);
-        assert!(first.join().unwrap().unwrap().is_empty());
+
+        release.now();
+        starting.join().unwrap().unwrap();
     });
+    assert_eq!(client.state(), AgentState::Ready);
 }

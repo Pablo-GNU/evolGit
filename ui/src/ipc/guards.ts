@@ -133,7 +133,7 @@ const u8: Guard<number> = (value): value is number =>
 
 const isWslProblem = object<WslProblemDto>({ code: oneOf("wsl_unavailable", "wsl_list_failed"), message: string });
 
-const isEnvironmentEntry = object<EnvironmentEntryDto>({
+const isEnvironmentShape = object<EnvironmentEntryDto>({
   name: string,
   kind: oneOf("native", "wsl"),
   state: oneOf("running", "stopped", "other"),
@@ -149,6 +149,11 @@ const isEnvironmentEntry = object<EnvironmentEntryDto>({
   hiddenToolOwned: { optional: u32 },
   wslProblem: { optional: isWslProblem },
 });
+
+// `wslProblem` exists only on the host entry of a Windows (never on a distribution or on Linux).
+const isEnvironmentEntry: Guard<EnvironmentEntryDto> = (value): value is EnvironmentEntryDto =>
+  isEnvironmentShape(value) &&
+  (value.wslProblem === undefined || (value.kind === "native" && value.name === "Windows"));
 
 const isPlan = object<Extract<EnableEnvironmentDto, { outcome: "plan" }>>({
   outcome: oneOf("plan"),

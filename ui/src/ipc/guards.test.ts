@@ -82,6 +82,15 @@ describe("Rust IPC fixtures", () => {
     expect(() => parseEnvironmentEntryDto({ ...host, wslProblem: "wsl_list_failed" })).toThrow();
   });
 
+  it("accepts the WSL problem only on the Windows host entry", () => {
+    const host = environmentsWslProblem.find((entry) => entry.name === "Windows");
+    const debian = environmentsWslProblem.find((entry) => entry.name === "Debian");
+    if (!host || !debian) throw new Error("the fixture lacks the host or the distribution");
+    expect(() => parseEnvironmentEntryDto({ ...debian, wslProblem: host.wslProblem })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...host, name: "Linux" })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...host, kind: "wsl" })).toThrow();
+  });
+
   it.each(environmentsChecked)("accepts checked environment $name", (fixture) => {
     expect(parseEnvironmentEntryDto(fixture)).toEqual(fixture);
   });

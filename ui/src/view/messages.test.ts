@@ -74,7 +74,7 @@ it("explains each WSL agent transport failure with its own title and next step",
     protocol_mismatch: ["The EvolGit agent is out of date", /reinstall agent.*settings › ssh & environments.*open the repository again/i],
     tool_owned_distribution: ["This distribution belongs to another tool", /docker desktop.*rancher desktop.*own distribution/i],
     wsl_list_failed: ["WSL could not list your distributions", /wsl --list --verbose.*rescan/i],
-    response_too_large: ["The result is too large to show", /too many changes.*other repositories.*still/i],
+    response_too_large: ["The result is too large to show", /too much data.*other repositories.*still/i],
   } as const;
   for (const [code, [title, hint]] of Object.entries(expected)) {
     const message = errorMessage(forCode(code as IpcError["code"]));
