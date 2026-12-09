@@ -16,6 +16,7 @@ use std::{
     fs,
     os::unix::{ffi::OsStringExt, fs::PermissionsExt},
     path::{Path, PathBuf},
+    process::Command,
     sync::Once,
     thread,
     time::Duration,
@@ -40,6 +41,33 @@ fn isolate_git_config() {
         env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
     });
+}
+
+/// Writes an executable shell script and returns only once the kernel accepts
+/// exec'ing it. A fork in another test thread can hold the write fd open until
+/// its own exec, and exec then fails with ETXTBSY. The script exits at once when
+/// `EVOLGIT_WARMUP` is set; it is run that way until the exec succeeds, which
+/// proves no writer is left, and nothing opens it for writing afterwards.
+fn write_executable(path: &Path, body: &str) {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".staging");
+    let staging = PathBuf::from(staging);
+    let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
+    fs::write(&staging, script).unwrap();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&staging, path).unwrap();
+    for _ in 0..400 {
+        let mut command = Command::new(path);
+        Command::env(&mut command, "EVOLGIT_WARMUP", "1");
+        match command.status() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(_) => return,
+            Err(error) => panic!("run {path:?}: {error}"),
+        }
+    }
+    panic!("{path:?} is still busy for writing after 10 s");
 }
 
 fn text(path: &Path) -> &str {
@@ -87,15 +115,13 @@ impl Fixture {
         }
         let argv_log = temp.path().join("commit-argv");
         let wrapper = temp.path().join("git-wrapper");
-        fs::write(
+        write_executable(
             &wrapper,
-            format!(
-                "#!/bin/sh\ncase \" $* \" in *\" commit \"*) printf '%s\\0' \"$@\" > '{log}';; *\" status \"*) [ -e '{log}' ] && [ -e '{log}.fail-status' ] && exit 1;; esac\nexec git \"$@\"\n",
+            &format!(
+                "case \" $* \" in *\" commit \"*) printf '%s\\0' \"$@\" > '{log}';; *\" status \"*) [ -e '{log}' ] && [ -e '{log}.fail-status' ] && exit 1;; esac\nexec git \"$@\"",
                 log = argv_log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
         let repository = service.open_repository(text(&repo)).unwrap();
         let root = repository.root.clone();
@@ -154,6 +180,11 @@ impl Fixture {
                 .trim(),
         )
         .join("index.lock")
+    }
+
+    /// A file next to the fixture's other scratch files, for hooks to signal through.
+    fn marker(&self, name: &str) -> PathBuf {
+        self.argv_log.with_file_name(name)
     }
 
     fn logged_argv(&self) -> Vec<OsString> {
@@ -231,13 +262,13 @@ fn the_preview_is_the_executed_argv_for_every_plan_variant() {
         // Signing may fail without a key; the argv is recorded before Git runs.
         fixture.commit(variant, &snapshot).unwrap();
         assert_eq!(preview.argv, fixture.logged_argv(), "variant {index}");
-        assert_eq!(preview.message, variant.message);
+        assert_eq!(Some(preview.message), variant.final_message().ok());
         assert!(preview.command.starts_with("git "));
     }
 }
 
 #[test]
-fn the_preview_shows_the_forced_trailer_policy_and_keeps_the_message_apart() {
+fn the_preview_shows_the_final_message_with_co_authors_and_no_trailer_arguments() {
     let fixture = Fixture::new();
     let mut with_authors = plan("secret subject\n\nsecret body");
     with_authors.co_authors = vec![co_author("Example User", "user@example.invalid")];
@@ -245,20 +276,30 @@ fn the_preview_shows_the_forced_trailer_policy_and_keeps_the_message_apart() {
         .service
         .commit_preview(&fixture.repository, &fixture.root, &with_authors)
         .unwrap();
-    assert!(preview.command.contains("trailer.ifexists=add"));
-    assert!(preview
-        .command
-        .contains("trailer.Co-authored-by.ifmissing=add"));
-    assert!(preview
-        .command
-        .contains("'Co-authored-by: Example User <user@example.invalid>'"));
-    assert!(preview.command.contains(" commit -F - "));
+    assert_eq!(
+        preview.message,
+        "secret subject\n\nsecret body\n\nCo-authored-by: Example User <user@example.invalid>\n"
+    );
+    assert_eq!(
+        Some(preview.message.clone()),
+        with_authors.final_message().ok()
+    );
+    // The shown message is the one Git records.
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    fixture.commit(&with_authors, &snapshot).unwrap();
+    let recorded = git(&fixture.repo, &["log", "-1", "--format=%B"]);
+    assert_eq!(
+        String::from_utf8(recorded).unwrap().trim_end(),
+        preview.message.trim_end()
+    );
+    assert!(preview.command.ends_with(" commit -F -"));
+    assert!(!preview.command.contains("trailer"));
     assert!(!preview.command.contains("secret"));
     assert!(preview
         .argv
         .iter()
         .all(|arg| !arg.to_string_lossy().contains("secret")));
-    assert_eq!(preview.message, "secret subject\n\nsecret body");
 }
 
 #[test]
@@ -337,7 +378,14 @@ fn a_successful_commit_returns_the_new_head_and_records_the_message() {
     let after = fixture.head();
     assert_ne!(before, after);
     let head = Ok(Some(after));
-    assert_eq!(report.result, CommitResult::Committed { head });
+    let cancel_incomplete = false;
+    assert_eq!(
+        report.result,
+        CommitResult::Committed {
+            head,
+            cancel_incomplete
+        }
+    );
     assert_eq!(
         String::from_utf8(git(&fixture.repo, &["log", "-1", "--format=%an <%ae>%n%B"])).unwrap(),
         "Example User <user@example.invalid>\nadded new\n\nwith a body\n\n"
@@ -353,7 +401,8 @@ fn a_commit_on_an_unborn_branch_works() {
     assert_eq!(
         report.result,
         CommitResult::Committed {
-            head: Ok(Some(fixture.head()))
+            head: Ok(Some(fixture.head())),
+            cancel_incomplete: false
         }
     );
 }
@@ -430,7 +479,8 @@ fn a_lock_released_during_the_retries_lets_the_commit_through() {
     assert_eq!(
         report.result,
         CommitResult::Committed {
-            head: Ok(Some(fixture.head()))
+            head: Ok(Some(fixture.head())),
+            cancel_incomplete: false
         }
     );
 }
@@ -538,35 +588,56 @@ fn git_refusing_the_commit_is_a_failed_result_with_the_retained_output() {
     assert_eq!(fixture.head(), before);
 }
 
+/// Cancels once the hook has created `marker` (waiting at most 20 s); the
+/// returned handle yields whether it did.
+fn cancel_when_exists(marker: PathBuf, cancel: &CancelToken) -> thread::JoinHandle<bool> {
+    let cancel = cancel.clone();
+    thread::spawn(move || {
+        for _ in 0..1000 {
+            if marker.exists() {
+                cancel.cancel();
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        cancel.cancel();
+        false
+    })
+}
+
+fn install_hook(fixture: &Fixture, body: &str) {
+    let hook = fixture.repo.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    write_executable(&hook, body);
+}
+
 #[test]
 fn cancel_during_a_hook_reports_that_no_commit_was_created() {
     let fixture = Fixture::new();
-    let hooks = fixture.repo.join(".git/hooks");
-    fs::create_dir_all(&hooks).unwrap();
-    let hook = hooks.join("pre-commit");
-    fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let (started, finished) = (
+        fixture.marker("hook-started"),
+        fixture.marker("hook-finished"),
+    );
+    install_hook(
+        &fixture,
+        &format!(
+            "touch '{}'\nsleep 30\ntouch '{}'",
+            started.display(),
+            finished.display()
+        ),
+    );
     fixture.stage("a.txt", "a\n");
     let snapshot = fixture.snapshot();
     let before = fixture.head();
     let cancel = CancelToken::new();
-    let canceller = cancel.clone();
-    let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(500));
-        canceller.cancel();
-    });
+    let stopper = cancel_when_exists(started, &cancel);
+    let (repo, root) = (&fixture.repository, &fixture.root);
     let report = fixture
         .service
-        .commit(
-            &fixture.repository,
-            &fixture.root,
-            &plan("slow hook"),
-            &snapshot,
-            &cancel,
-            |_| {},
-        )
+        .commit(repo, root, &plan("slow hook"), &snapshot, &cancel, |_| {})
         .unwrap();
-    stopper.join().unwrap();
+    assert!(stopper.join().unwrap(), "the hook never started");
+    assert!(!finished.exists(), "the hook ran to the end");
     assert_eq!(
         report.result,
         CommitResult::Cancelled {
@@ -586,7 +657,7 @@ fn a_head_read_failing_after_the_commit_keeps_the_committed_outcome_and_output()
     let report = fixture.commit(&plan("kept"), &snapshot).unwrap();
     assert!(matches!(
         report.result,
-        CommitResult::Committed { head: Err(_) }
+        CommitResult::Committed { head: Err(_), .. }
     ));
     assert!(!report.output.stdout.is_empty() || !report.output.stderr.is_empty());
 }
@@ -595,26 +666,57 @@ fn a_head_read_failing_after_the_commit_keeps_the_committed_outcome_and_output()
 fn cancel_after_a_soft_reset_by_another_process_reports_movement_only() {
     let fixture = Fixture::new();
     git(&fixture.repo, &["commit", "--allow-empty", "-m", "second"]);
-    let hook = fixture.repo.join(".git/hooks/pre-commit");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\ngit reset --soft HEAD^\nsleep 30\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let (reset, finished) = (
+        fixture.marker("hook-reset"),
+        fixture.marker("hook-finished"),
+    );
+    install_hook(
+        &fixture,
+        &format!(
+            "git reset --soft HEAD^\ntouch '{}'\nsleep 30\ntouch '{}'",
+            reset.display(),
+            finished.display()
+        ),
+    );
     fixture.stage("a.txt", "a\n");
     let snapshot = fixture.snapshot();
     let cancel = CancelToken::new();
-    let canceller = cancel.clone();
-    let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(1000));
-        canceller.cancel();
-    });
+    let stopper = cancel_when_exists(reset, &cancel);
     let (repo, root) = (&fixture.repository, &fixture.root);
     let report = fixture
         .service
-        .commit(repo, root, &plan("mine"), &snapshot, &cancel, |_| {});
-    stopper.join().unwrap();
-    let result = report.unwrap().result;
-    let CommitResult::Cancelled { head_moved, .. } = result else {
+        .commit(repo, root, &plan("mine"), &snapshot, &cancel, |_| {})
+        .unwrap();
+    assert!(stopper.join().unwrap(), "the hook never reset HEAD");
+    assert!(!finished.exists(), "the hook ran to the end");
+    let CommitResult::Cancelled { head, head_moved } = report.result else {
         panic!("expected a cancelled commit");
     };
-    assert_eq!(head_moved, Some(true));
+    assert_eq!((head, head_moved), (Ok(Some(fixture.head())), Some(true)));
+}
+
+#[test]
+fn cancel_while_waiting_for_the_lock_reads_head_instead_of_assuming_it() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    git(
+        &fixture.repo,
+        &["commit", "--allow-empty", "-m", "from the terminal"],
+    );
+    fs::write(fixture.lock(), "").unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let (repo, root) = (&fixture.repository, &fixture.root);
+    let report = fixture
+        .service
+        .commit(repo, root, &plan("mine"), &snapshot, &cancel, |_| {})
+        .unwrap();
+    assert_eq!(
+        report.result,
+        CommitResult::Cancelled {
+            head: Ok(Some(fixture.head())),
+            head_moved: Some(true)
+        }
+    );
 }

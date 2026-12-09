@@ -29,29 +29,45 @@ fn head(oid: &str) -> Head {
     Ok(Some(oid.into()))
 }
 
+fn map(status: CommitStatus, before: Option<&str>, after: Head) -> CommitResult {
+    map_status(status, false, before, || after)
+}
+
 #[test]
 fn outcomes_map_to_typed_results() {
-    let map = map_status;
     assert_eq!(
         map(CommitStatus::Committed, Some("a"), head("b")),
-        CommitResult::Committed { head: head("b") }
+        CommitResult::Committed {
+            head: head("b"),
+            cancel_incomplete: false
+        }
     );
     assert_eq!(
-        map(CommitStatus::Failed { code: Some(1) }, Some("a"), head("a")),
+        map_status(CommitStatus::Committed, true, Some("a"), || head("b")),
+        CommitResult::Committed {
+            head: head("b"),
+            cancel_incomplete: true
+        }
+    );
+}
+
+#[test]
+fn only_outcomes_that_report_head_read_it() {
+    let no_read = || -> Head { panic!("HEAD must not be read") };
+    assert_eq!(
+        map_status(
+            CommitStatus::Failed { code: Some(1) },
+            false,
+            Some("a"),
+            no_read
+        ),
         CommitResult::Failed { code: Some(1) }
     );
+    let reword = CommitStatus::RewordChangedTree {
+        new_head: "c".into(),
+    };
     assert_eq!(
-        map(CommitStatus::Failed { code: None }, Some("a"), head("a")),
-        CommitResult::Failed { code: None }
-    );
-    assert_eq!(
-        map(
-            CommitStatus::RewordChangedTree {
-                new_head: "c".into()
-            },
-            Some("a"),
-            head("c")
-        ),
+        map_status(reword, false, Some("a"), no_read),
         CommitResult::RewordChangedTree {
             new_head: "c".into()
         }
@@ -60,7 +76,6 @@ fn outcomes_map_to_typed_results() {
 
 #[test]
 fn cancel_reports_head_movement_not_a_created_commit() {
-    let map = map_status;
     // A HEAD moved backwards, as by another process's soft reset, is only movement.
     for (before, after, moved) in [
         (Some("a"), head("a"), Some(false)),
@@ -88,6 +103,11 @@ fn cancel_reports_head_movement_not_a_created_commit() {
 #[test]
 fn a_failed_head_read_keeps_the_write_outcome() {
     let err = || Err(CoreError::NotARepository);
-    let committed = map_status(CommitStatus::Committed, Some("a"), err());
-    assert_eq!(committed, CommitResult::Committed { head: err() });
+    assert_eq!(
+        map(CommitStatus::Committed, Some("a"), err()),
+        CommitResult::Committed {
+            head: err(),
+            cancel_incomplete: false
+        }
+    );
 }

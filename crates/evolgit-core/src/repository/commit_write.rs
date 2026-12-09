@@ -38,6 +38,9 @@ pub enum CommitResult {
     Committed {
         /// HEAD after the commit.
         head: Head,
+        /// Cancel was requested but part of the process tree may still run
+        /// (a hook process): the commit was made anyway.
+        cancel_incomplete: bool,
     },
     /// Git or a hook refused; `code` is `None` when a signal ended Git.
     Failed { code: Option<i32> },
@@ -79,6 +82,8 @@ impl RepositoryService {
             .commit_runner
             .argv(&dir, plan)
             .map_err(CoreError::InvalidCommitPlan)?;
+        // What goes to stdin: the message with the co-author lines.
+        let message = plan.final_message().map_err(CoreError::InvalidCommitPlan)?;
         let command = std::iter::once("git".to_owned())
             .chain(argv.iter().map(|arg| shell_quote(&arg.to_string_lossy())))
             .collect::<Vec<_>>()
@@ -86,7 +91,7 @@ impl RepositoryService {
         Ok(CommitPreview {
             argv,
             command,
-            message: plan.message.clone(),
+            message,
         })
     }
 
@@ -124,15 +129,15 @@ impl RepositoryService {
         match wait_for_index_lock(&lock_path, &INDEX_LOCK_BACKOFF, cancel) {
             LockWait::Free => {}
             LockWait::Held => return Err(CoreError::IndexLocked { lock_path }),
-            // Nothing ran: HEAD is what the snapshot says.
+            // Nothing ran, but anything may have moved HEAD meanwhile: read it.
             LockWait::Cancelled => {
+                let before = snapshot.head().oid.as_deref();
                 return Ok(CommitReport {
-                    result: CommitResult::Cancelled {
-                        head: Ok(snapshot.head().oid.clone()),
-                        head_moved: Some(false),
-                    },
+                    result: map_status(CommitStatus::Cancelled, false, before, || {
+                        self.status_report(&dir).map(|report| report.branch.oid)
+                    }),
                     output: RetainedOutput::default(),
-                })
+                });
             }
         }
         let current = WriteSnapshot::from_status(&self.status_report(&dir)?);
@@ -153,9 +158,12 @@ impl RepositoryService {
                     stderr: other.to_string(),
                 },
             })?;
-        let after = self.status_report(&dir).map(|report| report.branch.oid);
+        let before = snapshot.head().oid.as_deref();
+        let result = map_status(outcome.status, outcome.cancel_incomplete, before, || {
+            self.status_report(&dir).map(|report| report.branch.oid)
+        });
         Ok(CommitReport {
-            result: map_status(outcome.status, snapshot.head().oid.as_deref(), after),
+            result,
             output: outcome.output,
         })
     }
@@ -166,20 +174,31 @@ impl RepositoryService {
     }
 }
 
-/// `before` is HEAD when the commit started; `after` HEAD read once it ended.
-fn map_status(status: CommitStatus, before: Option<&str>, after: Head) -> CommitResult {
-    let head_moved = after.as_ref().ok().map(|head| head.as_deref() != before);
+/// `before` is HEAD when the commit started; `read_head` reads it once the run
+/// ended, and only the outcomes that report HEAD call it.
+fn map_status(
+    status: CommitStatus,
+    cancel_incomplete: bool,
+    before: Option<&str>,
+    read_head: impl FnOnce() -> Head,
+) -> CommitResult {
+    let moved = |head: &Head| head.as_ref().ok().map(|head| head.as_deref() != before);
     match status {
-        CommitStatus::Committed => CommitResult::Committed { head: after },
+        CommitStatus::Committed => CommitResult::Committed {
+            head: read_head(),
+            cancel_incomplete,
+        },
         CommitStatus::Failed { code } => CommitResult::Failed { code },
-        CommitStatus::Cancelled => CommitResult::Cancelled {
-            head: after,
-            head_moved,
-        },
-        CommitStatus::CancelIncomplete => CommitResult::CancelIncomplete {
-            head: after,
-            head_moved,
-        },
+        CommitStatus::Cancelled => {
+            let head = read_head();
+            let head_moved = moved(&head);
+            CommitResult::Cancelled { head, head_moved }
+        }
+        CommitStatus::CancelIncomplete => {
+            let head = read_head();
+            let head_moved = moved(&head);
+            CommitResult::CancelIncomplete { head, head_moved }
+        }
         CommitStatus::RewordChangedTree { new_head } => {
             CommitResult::RewordChangedTree { new_head }
         }
