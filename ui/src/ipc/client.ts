@@ -123,13 +123,30 @@ export const tauriIpcClient: IpcClient = {
       if (live) deliver(event);
       else held.push(event);
     };
+    // One event at a time: a caller exception on one never stops the later ones (the terminal) from being
+    // delivered; the first such exception is thrown when the drain is done.
+    const drain = () => {
+      live = true;
+      let failure: { error: unknown } | undefined;
+      for (let event = held.shift(); event; event = held.shift()) {
+        try {
+          deliver(event);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (failure) throw failure.error;
+    };
     return command(
       "commit", { repositoryId, worktreePathRaw, plan, snapshotToken, onEvent: channel }, parseCommitStartedDto,
     ).then((result) => {
-      setTimeout(() => {
-        live = true;
-        if (result.ok) for (const event of held.splice(0)) deliver(event);
-      }, 0);
+      if (result.ok) {
+        setTimeout(drain, 0);
+      } else {
+        // Refused or malformed: nothing started, so held and late events are ignored.
+        live = terminal = true;
+        held.length = 0;
+      }
       return result;
     });
   },

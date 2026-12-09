@@ -251,6 +251,41 @@ it("drops the held events when the command itself was refused", async () => {
   expect(seen).toEqual([]);
 });
 
+it("keeps delivering held events when the callback throws on one, so the terminal is never lost", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(invoke).mockImplementationOnce(() => {
+      channels[0]?.onmessage(outputEvent);
+      channels[0]?.onmessage(finishedEvent);
+      return Promise.resolve(commitStarted);
+    });
+    const seen: string[] = [];
+    await client.commit("r1", "L2E=", plan, "token", (event) => {
+      seen.push(event.event);
+      if (event.event === "output") throw new Error("caller bug");
+    });
+    // The error surfaces once the drain is done, and the finished event was delivered after it.
+    expect(() => vi.advanceTimersByTime(0)).toThrow("caller bug");
+    expect(seen).toEqual(["output", "finished"]);
+    channels[0]?.onmessage(finishedEvent);
+    expect(seen).toEqual(["output", "finished"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps delivery closed after a failed start (refused or malformed), for late events too", async () => {
+  vi.mocked(invoke).mockRejectedValueOnce({ code: "commit_busy", message: "busy" }).mockResolvedValueOnce({});
+  const seen: string[] = [];
+  for (const index of [0, 1]) {
+    expect(await client.commit("r1", "L2E=", plan, "token", (event) => seen.push(event.event))).toMatchObject({ ok: false });
+    await afterAnswer();
+    channels[index]?.onmessage(outputEvent);
+    channels[index]?.onmessage(finishedEvent);
+  }
+  expect(seen).toEqual([]);
+});
+
 it("keeps stable commit errors and normalizes malformed commit answers", async () => {
   const busy = { code: "commit_busy", message: "Another commit of this repository is still running" };
   vi.mocked(invoke)
