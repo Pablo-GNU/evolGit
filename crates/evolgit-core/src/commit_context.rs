@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::CoreError;
+use crate::{write_guard::WriteSnapshot, CoreError};
 use evolgit_git::{
     runner::{SigningConfig, TipCommit},
     status::{BranchInfo, ChangeKind, FileChange},
@@ -20,6 +20,9 @@ pub struct CommitContext {
     /// explains the problem and disables Commit.
     pub identity: Result<AuthorIdentity, IdentityUnset>,
     pub signing: SigningConfig,
+    /// HEAD and the staged set read together with `staged`; a commit is
+    /// refused if they differ when it runs.
+    pub snapshot: WriteSnapshot,
 }
 
 /// Git's effective `user.name` and `user.email`, both set.

@@ -73,6 +73,27 @@ fn pins_every_ipc_code() {
             "identity_unset",
         ),
         (
+            CoreError::InvalidCommitPlan(evolgit_git::PlanError::EmptyMessage),
+            "invalid_commit_plan",
+        ),
+        (
+            CoreError::StaleSnapshot {
+                drift: Box::new(crate::write_guard::SnapshotDrift {
+                    head: None,
+                    staged_added: vec![],
+                    staged_removed: vec![],
+                    staged_changed: vec![GitPath::from("a.txt")],
+                }),
+            },
+            "stale_snapshot",
+        ),
+        (
+            CoreError::IndexLocked {
+                lock_path: "/repo/.git/index.lock".into(),
+            },
+            "index_locked",
+        ),
+        (
             CoreError::ParseWorktrees(WorktreeParseError::MissingPath { record: 0 }),
             "parse_error",
         ),

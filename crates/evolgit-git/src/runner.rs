@@ -191,6 +191,11 @@ impl GitRunner {
         self
     }
 
+    /// The Git executable this runner runs, so a commit uses the same Git as the reads.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
     /// Sets the time limit for each Git invocation.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;

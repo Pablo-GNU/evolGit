@@ -10,19 +10,26 @@ use std::{
 
 use evolgit_git::{
     path::GitPath,
-    status::{parse_status, BranchInfo, StatusGroups},
+    status::{parse_status, BranchInfo, StatusGroups, StatusReport},
     worktree::{parse_worktree_list, Worktree, WorktreeKind},
-    GitCapabilities, GitRunner, RevParseQuery,
+    CommitRunner, GitCapabilities, GitRunner, RevParseQuery,
 };
 
 use crate::{
     classify_location,
     commit_context::{AuthorIdentity, CommitContext, IdentityUnset, StagedSummary},
-    parse_input_path, warnings, CoreError, Environment, LocationKind, LocationWarning,
+    parse_input_path, warnings,
+    write_guard::WriteSnapshot,
+    CoreError, Environment, LocationKind, LocationWarning,
 };
+
+mod commit_write;
+pub use commit_write::{CommitPreview, CommitReport, CommitResult};
 
 pub struct RepositoryService {
     runner: GitRunner,
+    /// Runs the same Git program as `runner`.
+    commit_runner: CommitRunner,
     environment: Environment,
 }
 
@@ -71,6 +78,7 @@ impl RepositoryService {
 
     pub fn with_runner(runner: GitRunner) -> Self {
         Self {
+            commit_runner: CommitRunner::new().with_program(runner.program().to_path_buf()),
             runner,
             environment: Environment::Native,
         }
@@ -212,6 +220,21 @@ impl RepositoryService {
         repo: &Repository,
         worktree_path: &GitPath,
     ) -> Result<WorktreeStatus, CoreError> {
+        let (report, entry) = self.read_status(repo, worktree_path)?;
+        Ok(WorktreeStatus {
+            groups: report.groups(),
+            branch: report.branch,
+            unknown_headers: report.unknown_headers,
+            entry,
+        })
+    }
+
+    /// The listed, available, non-bare worktree at `worktree_path`.
+    fn resolve_worktree(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+    ) -> Result<WorktreeEntry, CoreError> {
         let requested = normalize_git_path(worktree_path.as_bytes());
         let entry = self
             .list_worktrees(repo)?
@@ -226,15 +249,18 @@ impl RepositoryService {
                 path: entry.worktree.path,
             });
         }
+        Ok(entry)
+    }
 
+    fn read_status(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+    ) -> Result<(StatusReport, WorktreeEntry), CoreError> {
+        let entry = self.resolve_worktree(repo, worktree_path)?;
         let output = self.runner.status(native_git_path(&entry.worktree.path)?)?;
         let report = parse_status(&output.stdout).map_err(CoreError::ParseStatus)?;
-        Ok(WorktreeStatus {
-            groups: report.groups(),
-            branch: report.branch,
-            unknown_headers: report.unknown_headers,
-            entry,
-        })
+        Ok((report, entry))
     }
 
     /// Reads what the commit editor shows for a worktree: the staged set, the
@@ -248,8 +274,9 @@ impl RepositoryService {
         repo: &Repository,
         worktree_path: &GitPath,
     ) -> Result<CommitContext, CoreError> {
-        let status = self.worktree_status(repo, worktree_path)?;
-        let dir = native_git_path(&status.entry.worktree.path)?;
+        let (report, entry) = self.read_status(repo, worktree_path)?;
+        let snapshot = WriteSnapshot::from_status(&report);
+        let dir = native_git_path(&entry.worktree.path)?;
         let identity = self.runner.identity(&dir)?;
         let identity = match (identity.name, identity.email) {
             (Some(name), Some(email)) => Ok(AuthorIdentity { name, email }),
@@ -259,11 +286,12 @@ impl RepositoryService {
             }),
         };
         Ok(CommitContext {
-            branch: status.branch,
-            staged: StagedSummary::new(status.groups.staged),
+            staged: StagedSummary::new(report.groups().staged),
+            branch: report.branch,
             tip: self.runner.tip_commit(&dir)?,
             identity,
             signing: self.runner.signing_config(&dir)?,
+            snapshot,
         })
     }
 }

@@ -1,0 +1,577 @@
+//! Preview and guarded commit against real Git in disposable repositories.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::{git, linked, TempDir};
+use evolgit_core::{CommitResult, CoreError, Repository, RepositoryService};
+use evolgit_git::{
+    path::GitPath, CancelToken, CoAuthor, CommitMode, CommitPlan, GitCapabilities, GitRunner,
+    GitVersion, PlanError, Signing,
+};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    os::unix::{ffi::OsStringExt, fs::PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Once,
+    thread,
+    time::Duration,
+};
+
+/// The service and the spawned Git must not see the developer's configuration.
+fn isolate_git_config() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        for (name, _) in env::vars_os() {
+            if name
+                .to_ascii_uppercase()
+                .as_encoded_bytes()
+                .starts_with(b"GIT_")
+            {
+                env::remove_var(name);
+            }
+        }
+        let no_home = env::temp_dir().join("evolgit-core-commit-write-no-home");
+        env::set_var("HOME", &no_home);
+        env::set_var("XDG_CONFIG_HOME", no_home.join("xdg"));
+        env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    });
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn plan(message: &str) -> CommitPlan {
+    CommitPlan {
+        message: message.into(),
+        ..CommitPlan::default()
+    }
+}
+
+struct Fixture {
+    _temp: TempDir,
+    repo: PathBuf,
+    argv_log: PathBuf,
+    service: RepositoryService,
+    root: GitPath,
+    repository: Repository,
+}
+
+impl Fixture {
+    /// A repository with one commit and an identity; Git is reached through a
+    /// wrapper that records the argv of the `commit` invocation.
+    fn new() -> Self {
+        Self::build(true, true)
+    }
+
+    fn build(commit: bool, identity: bool) -> Self {
+        isolate_git_config();
+        let temp = TempDir::new();
+        let repo = if commit {
+            temp.committed_repo()
+        } else {
+            git(
+                temp.path(),
+                &["init", "--template=", "-b", "main", "main repo"],
+            );
+            temp.path().join("main repo")
+        };
+        if identity {
+            git(&repo, &["config", "user.name", "Example User"]);
+            git(&repo, &["config", "user.email", "user@example.invalid"]);
+        }
+        let argv_log = temp.path().join("commit-argv");
+        let wrapper = temp.path().join("git-wrapper");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *\" commit \"*) printf '%s\\0' \"$@\" > '{}';; esac\nexec git \"$@\"\n",
+                argv_log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
+        let repository = service.open_repository(text(&repo)).unwrap();
+        let root = repository.root.clone();
+        Self {
+            _temp: temp,
+            repo,
+            argv_log,
+            service,
+            root,
+            repository,
+        }
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        fs::write(self.repo.join(name), content).unwrap();
+    }
+
+    fn stage(&self, name: &str, content: &str) {
+        self.write(name, content);
+        git(&self.repo, &["add", name]);
+    }
+
+    fn head(&self) -> String {
+        String::from_utf8(git(&self.repo, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .into()
+    }
+
+    fn commit(
+        &self,
+        plan: &CommitPlan,
+        snapshot: &evolgit_core::WriteSnapshot,
+    ) -> Result<evolgit_core::CommitReport, CoreError> {
+        self.service.commit(
+            &self.repository,
+            &self.root,
+            plan,
+            snapshot,
+            &CancelToken::new(),
+            |_| {},
+        )
+    }
+
+    fn snapshot(&self) -> evolgit_core::WriteSnapshot {
+        self.service
+            .commit_context(&self.repository, &self.root)
+            .unwrap()
+            .snapshot
+    }
+
+    fn lock(&self) -> PathBuf {
+        PathBuf::from(
+            String::from_utf8(git(&self.repo, &["rev-parse", "--absolute-git-dir"]))
+                .unwrap()
+                .trim(),
+        )
+        .join("index.lock")
+    }
+
+    fn logged_argv(&self) -> Vec<OsString> {
+        let bytes = fs::read(&self.argv_log).unwrap();
+        bytes
+            .strip_suffix(&[0])
+            .unwrap()
+            .split(|&byte| byte == 0)
+            .map(|part| OsString::from_vec(part.to_vec()))
+            .collect()
+    }
+}
+
+fn co_author(name: &str, email: &str) -> CoAuthor {
+    CoAuthor {
+        name: name.into(),
+        email: email.into(),
+    }
+}
+
+fn every_variant() -> Vec<CommitPlan> {
+    let base = plan("subject\n\nbody with spaces and 'quotes' and ñandú");
+    let with = |change: fn(&mut CommitPlan)| {
+        let mut variant = base.clone();
+        change(&mut variant);
+        variant
+    };
+    vec![
+        base.clone(),
+        with(|p| p.mode = CommitMode::Amend),
+        with(|p| p.mode = CommitMode::Reword),
+        with(|p| {
+            p.mode = CommitMode::Amend;
+            p.reset_author = true;
+        }),
+        with(|p| {
+            p.mode = CommitMode::Reword;
+            p.reset_author = true;
+        }),
+        with(|p| p.skip_hooks = true),
+        with(|p| p.sign_off = true),
+        with(|p| p.signing = Signing::Sign),
+        with(|p| p.signing = Signing::NoSign),
+        with(|p| p.allow_empty = true),
+        with(|p| p.co_authors = vec![co_author("Example User", "user@example.invalid")]),
+        with(|p| {
+            p.co_authors = vec![
+                co_author("Example User", "user@example.invalid"),
+                co_author("日本語", "other@example.invalid"),
+            ]
+        }),
+        with(|p| {
+            p.mode = CommitMode::Amend;
+            p.reset_author = true;
+            p.skip_hooks = true;
+            p.sign_off = true;
+            p.signing = Signing::NoSign;
+            p.allow_empty = true;
+            p.co_authors = vec![co_author("Example User", "user@example.invalid")];
+        }),
+    ]
+}
+
+#[test]
+fn the_preview_is_the_executed_argv_for_every_plan_variant() {
+    let fixture = Fixture::new();
+    for (index, variant) in every_variant().iter().enumerate() {
+        fixture.stage(&format!("file {index}.txt"), "content\n");
+        let snapshot = fixture.snapshot();
+        let preview = fixture
+            .service
+            .commit_preview(&fixture.repository, &fixture.root, variant)
+            .unwrap();
+        let _ = fs::remove_file(&fixture.argv_log);
+        // Signing may fail without a key; the argv is recorded before Git runs.
+        fixture.commit(variant, &snapshot).unwrap();
+        assert_eq!(preview.argv, fixture.logged_argv(), "variant {index}");
+        assert_eq!(preview.message, variant.message);
+        assert!(preview.command.starts_with("git "));
+    }
+}
+
+#[test]
+fn the_preview_shows_the_forced_trailer_policy_and_keeps_the_message_apart() {
+    let fixture = Fixture::new();
+    let mut with_authors = plan("secret subject\n\nsecret body");
+    with_authors.co_authors = vec![co_author("Example User", "user@example.invalid")];
+    let preview = fixture
+        .service
+        .commit_preview(&fixture.repository, &fixture.root, &with_authors)
+        .unwrap();
+    assert!(preview.command.contains("trailer.ifexists=add"));
+    assert!(preview
+        .command
+        .contains("trailer.Co-authored-by.ifmissing=add"));
+    assert!(preview
+        .command
+        .contains("'Co-authored-by: Example User <user@example.invalid>'"));
+    assert!(preview.command.contains(" commit -F - "));
+    assert!(!preview.command.contains("secret"));
+    assert!(preview
+        .argv
+        .iter()
+        .all(|arg| !arg.to_string_lossy().contains("secret")));
+    assert_eq!(preview.message, "secret subject\n\nsecret body");
+}
+
+#[test]
+fn the_preview_quotes_a_worktree_path_with_spaces_and_runs_no_process() {
+    isolate_git_config();
+    let missing = PathBuf::from("/nonexistent/evolgit-no-git");
+    let service = RepositoryService::with_runner(GitRunner::new().with_program(missing));
+    let root = GitPath::from("/work/my repo's tree");
+    let repository = fake_repository(root.clone());
+    let preview = service
+        .commit_preview(&repository, &root, &plan("subject"))
+        .unwrap();
+    assert_eq!(
+        preview.command,
+        "git -c color.ui=false --no-pager -C '/work/my repo'\\''s tree' commit -F -"
+    );
+}
+
+#[test]
+fn the_preview_refuses_an_invalid_plan_and_a_bare_repository_without_running_anything() {
+    isolate_git_config();
+    let service = RepositoryService::with_runner(
+        GitRunner::new().with_program(PathBuf::from("/nonexistent/evolgit-no-git")),
+    );
+    let root = GitPath::from("/work/repo");
+    let repository = fake_repository(root.clone());
+    let error = service
+        .commit_preview(&repository, &root, &plan("  "))
+        .unwrap_err();
+    assert_eq!(error, CoreError::InvalidCommitPlan(PlanError::EmptyMessage));
+    assert_eq!(error.code(), "invalid_commit_plan");
+    let mut reset = plan("subject");
+    reset.reset_author = true;
+    assert_eq!(
+        service
+            .commit_preview(&repository, &root, &reset)
+            .unwrap_err(),
+        CoreError::InvalidCommitPlan(PlanError::ResetAuthorWithoutAmend)
+    );
+    assert!(matches!(
+        service.commit_preview(&repository, &GitPath::from("relative"), &plan("subject")),
+        Err(CoreError::InvalidPath { .. })
+    ));
+}
+
+fn fake_repository(root: GitPath) -> Repository {
+    Repository {
+        common_dir: root.clone(),
+        root,
+        kind: evolgit_core::RepositoryKind::Normal,
+        is_linked_worktree: false,
+        location: evolgit_core::LocationKind::Native,
+        warnings: vec![],
+        git: GitCapabilities {
+            version: GitVersion {
+                major: 2,
+                minor: 50,
+                patch: 0,
+                raw: "git version 2.50.0".into(),
+            },
+            supports_path_format_absolute: true,
+            supports_worktree_list_z: true,
+        },
+    }
+}
+
+#[test]
+fn a_successful_commit_returns_the_new_head_and_records_the_message() {
+    let fixture = Fixture::new();
+    let before = fixture.head();
+    fixture.stage("new.txt", "new\n");
+    let snapshot = fixture.snapshot();
+    let report = fixture
+        .commit(&plan("added new\n\nwith a body"), &snapshot)
+        .unwrap();
+    let after = fixture.head();
+    assert_ne!(before, after);
+    assert_eq!(report.result, CommitResult::Committed { head: after });
+    assert_eq!(
+        String::from_utf8(git(&fixture.repo, &["log", "-1", "--format=%an <%ae>%n%B"])).unwrap(),
+        "Example User <user@example.invalid>\nadded new\n\nwith a body\n\n"
+    );
+}
+
+#[test]
+fn a_commit_on_an_unborn_branch_works() {
+    let fixture = Fixture::build(false, true);
+    fixture.stage("first.txt", "first\n");
+    let snapshot = fixture.snapshot();
+    let report = fixture.commit(&plan("first"), &snapshot).unwrap();
+    assert_eq!(
+        report.result,
+        CommitResult::Committed {
+            head: fixture.head()
+        }
+    );
+}
+
+#[test]
+fn a_moved_head_is_refused_and_nothing_is_written() {
+    let fixture = Fixture::new();
+    fixture.stage("mine.txt", "mine\n");
+    let snapshot = fixture.snapshot();
+    let before = fixture.head();
+    git(&fixture.repo, &["commit", "-m", "from the terminal"]);
+    let outside = fixture.head();
+    assert_ne!(before, outside);
+    let error = fixture.commit(&plan("mine"), &snapshot).unwrap_err();
+    assert_eq!(error.code(), "stale_snapshot");
+    let CoreError::StaleSnapshot { drift } = error else {
+        panic!("expected a stale snapshot");
+    };
+    let change = drift.head.unwrap();
+    assert_eq!(change.before.oid.as_deref(), Some(before.as_str()));
+    assert_eq!(change.after.oid.as_deref(), Some(outside.as_str()));
+    assert_eq!(fixture.head(), outside, "no commit was created");
+}
+
+#[test]
+fn a_changed_staged_set_is_refused_and_names_the_paths() {
+    let fixture = Fixture::new();
+    fixture.stage("reviewed.txt", "v1\n");
+    fixture.stage("dropped.txt", "x\n");
+    let snapshot = fixture.snapshot();
+    let before = fixture.head();
+    fixture.stage("extra.txt", "added from outside\n");
+    fixture.stage("reviewed.txt", "v2\n");
+    git(&fixture.repo, &["rm", "--cached", "-q", "dropped.txt"]);
+    let error = fixture.commit(&plan("mine"), &snapshot).unwrap_err();
+    let CoreError::StaleSnapshot { drift } = error else {
+        panic!("expected a stale snapshot, got {error:?}");
+    };
+    assert_eq!(drift.head, None);
+    assert_eq!(drift.staged_added, [GitPath::from("extra.txt")]);
+    assert_eq!(drift.staged_removed, [GitPath::from("dropped.txt")]);
+    assert_eq!(drift.staged_changed, [GitPath::from("reviewed.txt")]);
+    assert_eq!(fixture.head(), before);
+}
+
+#[test]
+fn the_staged_set_read_again_commits() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let stale = fixture.snapshot();
+    fixture.stage("b.txt", "b\n");
+    assert!(fixture.commit(&plan("m"), &stale).is_err());
+    let fresh = fixture.snapshot();
+    assert!(matches!(
+        fixture.commit(&plan("m"), &fresh).unwrap().result,
+        CommitResult::Committed { .. }
+    ));
+}
+
+#[test]
+fn a_lock_released_during_the_retries_lets_the_commit_through() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let lock = fixture.lock();
+    fs::write(&lock, "").unwrap();
+    let release = lock.clone();
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        fs::remove_file(release).unwrap();
+    });
+    let report = fixture.commit(&plan("after the lock"), &snapshot).unwrap();
+    releaser.join().unwrap();
+    assert_eq!(
+        report.result,
+        CommitResult::Committed {
+            head: fixture.head()
+        }
+    );
+}
+
+#[test]
+fn a_lock_that_never_goes_away_is_reported_with_its_path_and_left_alone() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let before = fixture.head();
+    let lock = fixture.lock();
+    fs::write(&lock, "").unwrap();
+    let error = fixture.commit(&plan("blocked"), &snapshot).unwrap_err();
+    assert_eq!(error.code(), "index_locked");
+    let CoreError::IndexLocked { lock_path } = error else {
+        panic!("expected index_locked");
+    };
+    assert_eq!(
+        fs::canonicalize(lock_path).unwrap(),
+        fs::canonicalize(&lock).unwrap()
+    );
+    assert!(lock.exists(), "EvolGit never deletes the lock");
+    assert_eq!(fixture.head(), before);
+}
+
+#[test]
+fn a_linked_worktree_reports_its_own_index_lock() {
+    let fixture = Fixture::new();
+    let topic = linked(&fixture.repo, "topic");
+    let repository = fixture.service.open_repository(text(&topic)).unwrap();
+    let root = repository.root.clone();
+    fs::write(topic.join("t.txt"), "t\n").unwrap();
+    git(&topic, &["add", "t.txt"]);
+    let snapshot = fixture
+        .service
+        .commit_context(&repository, &root)
+        .unwrap()
+        .snapshot;
+    let git_dir = String::from_utf8(git(&topic, &["rev-parse", "--absolute-git-dir"])).unwrap();
+    let lock = PathBuf::from(git_dir.trim()).join("index.lock");
+    fs::write(&lock, "").unwrap();
+    let error = fixture
+        .service
+        .commit(
+            &repository,
+            &root,
+            &plan("t"),
+            &snapshot,
+            &CancelToken::new(),
+            |_| {},
+        )
+        .unwrap_err();
+    let CoreError::IndexLocked { lock_path } = error else {
+        panic!("expected index_locked, got {error:?}");
+    };
+    assert_eq!(
+        fs::canonicalize(lock_path).unwrap(),
+        fs::canonicalize(&lock).unwrap()
+    );
+}
+
+#[test]
+fn an_unset_identity_is_refused_before_anything_is_written() {
+    let fixture = Fixture::build(true, false);
+    fixture.stage("a.txt", "a\n");
+    let context = fixture
+        .service
+        .commit_context(&fixture.repository, &fixture.root)
+        .unwrap();
+    assert!(context.identity.is_err());
+    let before = fixture.head();
+    let error = fixture
+        .commit(&plan("no author"), &context.snapshot)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        CoreError::IdentityUnset {
+            missing_name: true,
+            missing_email: true
+        }
+    );
+    assert_eq!(error.code(), "identity_unset");
+    assert_eq!(fixture.head(), before);
+}
+
+#[test]
+fn an_invalid_plan_is_refused_before_anything_runs() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    assert_eq!(
+        fixture.commit(&plan(""), &snapshot).unwrap_err(),
+        CoreError::InvalidCommitPlan(PlanError::EmptyMessage)
+    );
+}
+
+#[test]
+fn git_refusing_the_commit_is_a_failed_result_with_the_retained_output() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot();
+    let before = fixture.head();
+    let report = fixture.commit(&plan("nothing staged"), &snapshot).unwrap();
+    assert_eq!(report.result, CommitResult::Failed { code: Some(1) });
+    assert!(!report.output.stdout.is_empty() || !report.output.stderr.is_empty());
+    assert_eq!(fixture.head(), before);
+}
+
+#[test]
+fn cancel_during_a_hook_reports_that_no_commit_was_created() {
+    let fixture = Fixture::new();
+    let hooks = fixture.repo.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let before = fixture.head();
+    let cancel = CancelToken::new();
+    let canceller = cancel.clone();
+    let stopper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        canceller.cancel();
+    });
+    let report = fixture
+        .service
+        .commit(
+            &fixture.repository,
+            &fixture.root,
+            &plan("slow hook"),
+            &snapshot,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+    stopper.join().unwrap();
+    assert_eq!(
+        report.result,
+        CommitResult::Cancelled {
+            commit_created: false,
+            head: Some(before.clone())
+        }
+    );
+    assert_eq!(fixture.head(), before);
+}
