@@ -61,11 +61,15 @@ impl CommitState {
             .map_err(|_| IpcError::new("internal_error", "Commit state is unavailable"))
     }
 
+    /// Registers `snapshot` only while `still_open` says the repository handle exists, checked under
+    /// the registry lock. `close_repository` drops the handle first and then forgets the repository's
+    /// snapshots under the same lock, so a read that finished after the close can never leave one behind.
     fn remember(
         &self,
         repository_id: &str,
         worktree: GitPath,
         snapshot: WriteSnapshot,
+        still_open: impl FnOnce() -> Result<(), IpcError>,
     ) -> Result<String, IpcError> {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|error| {
@@ -76,6 +80,7 @@ impl CommitState {
         })?;
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut registry = self.registry()?;
+        still_open()?;
         registry
             .snapshots
             .retain(|_, known| known.repository_id != repository_id || known.worktree != worktree);
@@ -188,9 +193,12 @@ pub fn commit_context(
     let path = decode_worktree_path(&worktree_path_raw)?;
     let repository = native(state, &repository_id)?;
     let context = state.service.commit_context(&repository, &path)?;
-    let token = state
-        .commits
-        .remember(&repository_id, path, context.snapshot.clone())?;
+    let token = state.commits.remember(
+        &repository_id,
+        path,
+        context.snapshot.clone(),
+        || state.repository(&repository_id).map(|_| ()),
+    )?;
     Ok(CommitContextDto::new(context, token))
 }
 

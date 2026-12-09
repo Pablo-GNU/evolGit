@@ -169,19 +169,86 @@ it("starts a commit with a channel and hands its events over, parsed and in orde
     repositoryId: "r1", worktreePathRaw: "L2E=", plan, snapshotToken: "token", onEvent: channels[0],
   });
   expect(channels).toHaveLength(1);
+  await afterAnswer();
+  // The fixture lists every kind of final; the stream ends at the first.
+  const firstFinal = commitEvents.findIndex((event) => event.event === "finished");
   for (const event of commitEvents) channels[0]?.onmessage(event);
-  expect(received).toEqual(commitEvents);
+  expect(received).toEqual(commitEvents.slice(0, firstFinal + 1));
 });
 
 it("turns an event it cannot read into an internal_error final, so a commit never hangs", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(commitStarted);
   const received: unknown[] = [];
   await client.commit("r1", "L2E=", plan, "token", (event) => received.push(event));
+  await afterAnswer();
   channels[0]?.onmessage({ event: "output", seq: "0", stream: "stdout", text: "x" });
   expect(received).toEqual([{
     event: "finished",
     result: { outcome: "error", code: "internal_error", message: "Unexpected IPC event" },
   }]);
+});
+
+// The client hands events over from a timer once the command has resolved.
+const afterAnswer = () => new Promise<void>((done) => setTimeout(done, 0));
+const finishedEvent = commitEvents.find((event) => event.event === "finished");
+const outputEvent = commitEvents.find((event) => event.event === "output");
+
+it("delivers at most one terminal event: a malformed one stands for it and everything after is ignored", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(commitStarted);
+  const received: { event: string }[] = [];
+  await client.commit("r1", "L2E=", plan, "token", (event) => received.push(event));
+  await afterAnswer();
+  channels[0]?.onmessage(outputEvent);
+  channels[0]?.onmessage({ event: "finished", result: { outcome: "squashed" } });
+  channels[0]?.onmessage(finishedEvent);
+  channels[0]?.onmessage(outputEvent);
+  expect(received.map((event) => event.event)).toEqual(["output", "finished"]);
+  expect(received[1]).toMatchObject({ result: { outcome: "error", code: "internal_error" } });
+});
+
+it("lets an exception of the caller's callback through instead of turning it into a commit result", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(commitStarted);
+  const seen: string[] = [];
+  await client.commit("r1", "L2E=", plan, "token", (event) => {
+    seen.push(event.event);
+    throw new Error("caller bug");
+  });
+  await afterAnswer();
+  expect(() => channels[0]?.onmessage(outputEvent)).toThrow("caller bug");
+  // The throw produced no synthetic terminal, and the stream goes on.
+  expect(seen).toEqual(["output"]);
+  expect(() => channels[0]?.onmessage(finishedEvent)).toThrow("caller bug");
+  expect(seen).toEqual(["output", "finished"]);
+});
+
+it("holds events that arrive before the command resolves, so the caller never sees one without the operation id", async () => {
+  let resolve: (value: unknown) => void = () => undefined;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  const order: string[] = [];
+  const pending = client.commit("r1", "L2E=", plan, "token", (event) => order.push(event.event));
+  // A refusal found at once (stale snapshot, index lock) can reach the channel first.
+  channels[0]?.onmessage(outputEvent);
+  channels[0]?.onmessage(finishedEvent);
+  expect(order).toEqual([]);
+  resolve(commitStarted);
+  const started = await pending.then((result) => { order.push("resolved"); return result; });
+  expect(started).toEqual({ ok: true, value: commitStarted });
+  // The caller has its answer first; the held events follow in order, once.
+  expect(order).toEqual(["resolved"]);
+  await afterAnswer();
+  channels[0]?.onmessage(outputEvent);
+  expect(order).toEqual(["resolved", "output", "finished"]);
+});
+
+it("drops the held events when the command itself was refused", async () => {
+  vi.mocked(invoke).mockImplementationOnce(() => {
+    channels[0]?.onmessage(outputEvent);
+    return Promise.reject({ code: "commit_busy", message: "busy" });
+  });
+  const seen: string[] = [];
+  const result = await client.commit("r1", "L2E=", plan, "token", (event) => seen.push(event.event));
+  expect(result).toMatchObject({ ok: false, error: { code: "commit_busy" } });
+  expect(seen).toEqual([]);
 });
 
 it("keeps stable commit errors and normalizes malformed commit answers", async () => {

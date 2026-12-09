@@ -518,7 +518,7 @@ impl From<&SnapshotDrift> for SnapshotDriftDto {
     }
 }
 
-/// Most output bytes streamed per commit; the rest is dropped (the retained
+/// Most bytes of output text streamed per commit (as sent, not as read); the rest is dropped (the retained
 /// tail of a failed commit still has the end).
 pub const MAX_STREAMED_OUTPUT_BYTES: usize = 1024 * 1024;
 
@@ -573,22 +573,13 @@ impl OutputRelay {
         if self.capped {
             return Vec::new();
         }
-        let take = chunk.bytes.len().min(self.cap - self.sent);
-        self.sent += take;
         let slot = Self::slot(chunk.stream);
         let mut bytes = std::mem::take(&mut self.pending[slot]);
-        bytes.extend_from_slice(&chunk.bytes[..take]);
+        bytes.extend_from_slice(&chunk.bytes);
         let (text, rest) = split_text(&bytes);
         self.pending[slot] = rest;
         let mut events = Vec::new();
         self.output(&mut events, chunk.stream, text);
-        if take < chunk.bytes.len() {
-            self.capped = true;
-            self.pending = [Vec::new(), Vec::new()];
-            events.push(CommitEventDto::OutputCapped {
-                limit_bytes: self.cap,
-            });
-        }
         events
     }
 
@@ -610,19 +601,39 @@ impl OutputRelay {
         }
     }
 
-    fn output(&mut self, events: &mut Vec<CommitEventDto>, stream: OutputStream, text: String) {
-        if text.is_empty() {
+    /// Sends `text` as far as the cap allows. The cap counts the bytes of the text sent (a
+    /// replacement character is 3), cut at a character boundary.
+    fn output(&mut self, events: &mut Vec<CommitEventDto>, stream: OutputStream, mut text: String) {
+        if self.capped || text.is_empty() {
             return;
         }
-        events.push(CommitEventDto::Output {
-            seq: self.seq,
-            stream: match stream {
-                OutputStream::Stdout => OutputStreamDto::Stdout,
-                OutputStream::Stderr => OutputStreamDto::Stderr,
-            },
-            text,
-        });
-        self.seq += 1;
+        let room = self.cap - self.sent;
+        if text.len() > room {
+            let mut end = room;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            self.capped = true;
+            self.pending = [Vec::new(), Vec::new()];
+        }
+        self.sent += text.len();
+        if !text.is_empty() {
+            events.push(CommitEventDto::Output {
+                seq: self.seq,
+                stream: match stream {
+                    OutputStream::Stdout => OutputStreamDto::Stdout,
+                    OutputStream::Stderr => OutputStreamDto::Stderr,
+                },
+                text,
+            });
+            self.seq += 1;
+        }
+        if self.capped {
+            events.push(CommitEventDto::OutputCapped {
+                limit_bytes: self.cap,
+            });
+        }
     }
 }
 

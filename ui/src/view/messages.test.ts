@@ -99,10 +99,28 @@ it("explains each commit error with its own title and next step", () => {
     const message = errorMessage(error);
     expect(message.title).toBe(title);
     expect(message.hint, code).toMatch(hint);
-    // The core's own text stays as the detail: for identity_unset it carries the commands to run.
-    expect(message.detail, code).toBe(error.message);
+    // The core's own text stays as the detail, except that the commands to run get a line each.
+    expect(message.detail.replaceAll("\n", " "), code).toBe(error.message);
   }
   expect(forCode("identity_unset").message).toContain("git config --global user.name");
+});
+
+it("puts each git config command of identity_unset on its own line", () => {
+  const detail = errorMessage(forCode("identity_unset")).detail.split("\n");
+  expect(detail).toHaveLength(3);
+  expect(detail[0]).toMatch(/for example:$/);
+  expect(detail[1]).toBe('git config --global user.name "Your Name"');
+  expect(detail[2]).toBe('git config --global user.email "you@example.com"');
+  const onlyName = errorMessage({
+    code: "identity_unset",
+    message: 'Git has no user.name configured. Configure it there, for example: git config --global user.name "Your Name"',
+  }).detail.split("\n");
+  expect(onlyName).toEqual([
+    "Git has no user.name configured. Configure it there, for example:",
+    'git config --global user.name "Your Name"',
+  ]);
+  // A message without commands is left alone.
+  expect(errorMessage({ code: "identity_unset", message: "odd" }).detail).toBe("odd");
 });
 
 it("tells the user how to write a Linux path on Windows, keeping the core message as detail", () => {

@@ -651,3 +651,43 @@ fn a_wsl_repository_is_refused_until_the_agent_route_exists() {
         "base\n"
     );
 }
+
+#[test]
+fn a_repository_closed_during_a_context_read_leaves_no_usable_token() {
+    let temp = TempDir::new();
+    let repo = temp.committed_repo();
+    let gates = temp.0.join("gates");
+    fs::create_dir(&gates).unwrap();
+    // Git holds every `status` while `gates/gate` exists, until `gates/release` does.
+    let wrapper = temp.0.join("git-gated.sh");
+    write_executable(
+        &wrapper,
+        &format!(
+            "case \" $* \" in *\" status \"*) if [ -e '{g}/gate' ]; then touch '{g}/reached'; while [ ! -e '{g}/release' ]; do sleep 0.01; done; fi;; esac\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexec git \"$@\"",
+            g = gates.display()
+        ),
+    );
+    let state = Arc::new(AppState::with_service(RepositoryService::with_runner(
+        GitRunner::new().with_program(wrapper),
+    )));
+    let opened = open_repository(&state, path_string(&repo)).unwrap();
+    fs::write(gates.join("gate"), "").unwrap();
+
+    let reader = {
+        let (state, id, raw) = (Arc::clone(&state), opened.id.clone(), opened.root.raw.clone());
+        std::thread::spawn(move || commit_context(&state, id, raw))
+    };
+    let started = Instant::now();
+    while !gates.join("reached").exists() {
+        assert!(started.elapsed() < TIMEOUT, "the read never reached Git");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The repository is closed while its context is still being read.
+    close_repository(&state, opened.id.clone()).unwrap();
+    fs::write(gates.join("release"), "").unwrap();
+    assert_code(reader.join().unwrap(), "unknown_repository");
+    assert_code(
+        commit(&state, opened.id, opened.root.raw, plan("x"), "any".into(), |_| {}),
+        "unknown_repository",
+    );
+}

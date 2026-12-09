@@ -91,8 +91,10 @@ const messages: Record<string, Entry> = {
     title: "The result is too large to show",
     hint: "This request returned too much data for EvolGit to show at once. The other repositories of this distribution are still open and keep working.",
   }),
-  identity_unset: () => ({
+  // Each `git config` command of the message goes on a line of its own.
+  identity_unset: (error) => ({
     title: "Git does not know who you are",
+    detail: error.message.replaceAll(" git config ", "\ngit config "),
     hint: "Git has no user.name or user.email in this repository's environment, so it cannot record an author. Run the commands in the details there (EvolGit does not run them), then review the commit again.",
   }),
   invalid_commit_plan: () => ({

@@ -527,3 +527,50 @@ fn a_wait_for_the_index_lock_is_an_event_in_between_the_output() {
         [(0, OutputStreamDto::Stdout, "hi\n".into())]
     );
 }
+
+fn emitted_bytes(events: &[CommitEventDto]) -> usize {
+    events
+        .iter()
+        .map(|event| match event {
+            CommitEventDto::Output { text, .. } => text.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn the_cap_counts_the_text_sent_not_the_bytes_read() {
+    // Each invalid byte becomes a 3-byte replacement character: 4 bytes read, 12 sent.
+    let mut relay = OutputRelay::with_cap(10);
+    let mut events = relay.push(chunk(OutputStream::Stdout, &[0xff; 4]));
+    events.extend(relay.push(chunk(OutputStream::Stdout, b"later")));
+    events.extend(relay.finish());
+    assert!(emitted_bytes(&events) <= 10, "{events:?}");
+    let joined: String = events
+        .iter()
+        .filter_map(|event| match event {
+            CommitEventDto::Output { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    // The cut falls on a character boundary: three whole replacement characters (9 bytes).
+    assert_eq!(joined, "\u{fffd}".repeat(3));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, CommitEventDto::OutputCapped { limit_bytes: 10 }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_replacement_character_made_at_the_end_respects_the_cap_too() {
+    // Eight bytes of text leave room for 2: the incomplete character held at the end
+    // (3 bytes once flushed as U+FFFD) does not fit and is not sent.
+    let mut relay = OutputRelay::with_cap(10);
+    let mut events = relay.push(chunk(OutputStream::Stdout, b"12345678\xe2\x9c"));
+    events.extend(relay.finish());
+    assert!(emitted_bytes(&events) <= 10, "{events:?}");
+    assert!(events.iter().any(|event| matches!(event, CommitEventDto::OutputCapped { .. })));
+}

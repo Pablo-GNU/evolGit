@@ -100,16 +100,38 @@ export const tauriIpcClient: IpcClient = {
   commitPreview: (repositoryId, worktreePathRaw, plan) =>
     command("commit_preview", { repositoryId, worktreePathRaw, plan }, parseCommitPreviewDto),
   commit(repositoryId, worktreePathRaw, plan, snapshotToken, onEvent) {
-    const onEventChannel = new Channel<unknown>();
-    onEventChannel.onmessage = (message) => {
+    // Only decoding is guarded: an exception of the caller's callback is the caller's and passes through.
+    // At most one terminal event reaches the caller, and none before the caller has the answer with the
+    // operation id (a refusal found at once can reach the channel ahead of it): events are held until the
+    // caller's continuation has run, then delivered in order.
+    const channel = new Channel<unknown>();
+    const held: CommitEventDto[] = [];
+    let live = false;
+    let terminal = false;
+    const deliver = (event: CommitEventDto) => {
+      if (terminal) return;
+      terminal = event.event === "finished";
+      onEvent(event);
+    };
+    channel.onmessage = (message) => {
+      let event: CommitEventDto;
       try {
-        onEvent(parseCommitEventDto(message));
+        event = parseCommitEventDto(message);
       } catch {
-        onEvent(unreadableEvent);
+        event = unreadableEvent;
       }
+      if (live) deliver(event);
+      else held.push(event);
     };
     return command(
-      "commit", { repositoryId, worktreePathRaw, plan, snapshotToken, onEvent: onEventChannel }, parseCommitStartedDto);
+      "commit", { repositoryId, worktreePathRaw, plan, snapshotToken, onEvent: channel }, parseCommitStartedDto,
+    ).then((result) => {
+      setTimeout(() => {
+        live = true;
+        if (result.ok) for (const event of held.splice(0)) deliver(event);
+      }, 0);
+      return result;
+    });
   },
   cancelCommit: (operationId) => command("cancel_commit", { operationId }, parseAcknowledgement),
   async pickFolder() {
