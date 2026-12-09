@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SigningConfigDto, TipCommitDto } from "../ipc/types";
 import {
-  amendCard, enableAmend, signingDefaultLabel, skipHelp, stagedNote, submitLabel, willSign, withoutAmend, resolveSkip, setSkip,
+  amendCard, askWithoutHooks, enableAmend, signingDefaultLabel, skipHelp, stagedNote, submitLabel, willSign, withoutAmend, resolveSkip, setSkip,
 } from "./commit-options";
 import { emptyDraft, type CommitDraft } from "./drafts";
 
@@ -40,30 +40,55 @@ describe("Amend previous commit", () => {
 describe("Skip pre-commit and commit-msg hooks", () => {
   it("asks first, keeps the box checked while asking, and says what stays running", () => {
     const asked = setSkip(draft(), true);
-    expect(asked.draft).toMatchObject({ skip: true, confirming: true, skipConfirmed: false });
+    expect(asked.draft).toMatchObject({ skip: true, confirming: "skip", skipConfirmed: false });
     expect(asked.announcement).toBe("Skip hooks for this commit? This skips pre-commit and commit-msg hooks only.");
   });
   it("confirming skips the hooks and remembers it; cancelling turns the box off", () => {
     const asked = setSkip(draft(), true).draft;
     const confirmed = resolveSkip(asked, true);
-    expect(confirmed.draft).toMatchObject({ skip: true, confirming: false, skipConfirmed: true });
+    expect(confirmed.draft).toMatchObject({ skip: true, confirming: "", skipConfirmed: true });
     expect(confirmed.announcement).toBe("Pre-commit and commit-msg hooks will be skipped.");
+    expect(confirmed.submit).toBe(false);
     const cancelled = resolveSkip(asked, false);
-    expect(cancelled.draft).toMatchObject({ skip: false, confirming: false, skipConfirmed: false });
+    expect(cancelled.draft).toMatchObject({ skip: false, confirming: "", skipConfirmed: false });
     expect(cancelled.announcement).toBe("Pre-commit and commit-msg hooks will run.");
   });
   it("does not ask again once confirmed, and turning it off says the hooks will run", () => {
     const again = setSkip(draft({ skipConfirmed: true }), true);
-    expect(again.draft).toMatchObject({ skip: true, confirming: false });
+    expect(again.draft).toMatchObject({ skip: true, confirming: "" });
     expect(again.announcement).toBe("Pre-commit and commit-msg hooks will be skipped.");
     const off = setSkip(again.draft, false);
-    expect(off.draft).toMatchObject({ skip: false, confirming: false, skipConfirmed: true });
+    expect(off.draft).toMatchObject({ skip: false, confirming: "", skipConfirmed: true });
     expect(off.announcement).toBe("Pre-commit and commit-msg hooks will run.");
   });
   it("shows its help only while skipping or asking, with post-rewrite when amending", () => {
     expect(skipHelp(draft())).toBeUndefined();
     expect(skipHelp(draft({ skip: true }))).toEqual({ text: "prepare-commit-msg and post-commit still run", rewrite: false });
-    expect(skipHelp(draft({ confirming: true, amend: { sha: "a", stash: draft() } }))).toEqual({ text: "prepare-commit-msg and post-commit still run", rewrite: true });
+    expect(skipHelp(draft({ confirming: "skip", amend: { sha: "a", stash: draft() } }))).toEqual({ text: "prepare-commit-msg and post-commit still run", rewrite: true });
+  });
+});
+
+describe("Commit without hooks… after a failure", () => {
+  it("asks the same question without checking the box", () => {
+    const asked = askWithoutHooks(draft());
+    expect(asked.draft).toMatchObject({ skip: false, confirming: "commit", skipConfirmed: false });
+    expect(asked.announcement).toBe("Skip hooks for this commit? This skips pre-commit and commit-msg hooks only.");
+  });
+  it("a yes skips the hooks and commits at once, without a second announcement", () => {
+    const yes = resolveSkip(askWithoutHooks(draft()).draft, true);
+    expect(yes.draft).toMatchObject({ skip: true, skipConfirmed: true, confirming: "" });
+    expect(yes.submit).toBe(true);
+    expect(yes.announcement).toBeUndefined();
+  });
+  it("a no leaves the hooks on, and says nothing", () => {
+    const no = resolveSkip(askWithoutHooks(draft()).draft, false);
+    expect(no.draft).toMatchObject({ skip: false, skipConfirmed: false, confirming: "" });
+    expect(no.submit).toBe(false);
+    expect(no.announcement).toBeUndefined();
+  });
+  it("a no to the box's own question still says the hooks will run", () => {
+    const no = resolveSkip(setSkip(draft(), true).draft, false);
+    expect(no.announcement).toBe("Pre-commit and commit-msg hooks will run.");
   });
 });
 

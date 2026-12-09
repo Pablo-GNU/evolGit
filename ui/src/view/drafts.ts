@@ -18,10 +18,11 @@ export interface CommitDraft extends MessageDraft {
   // Amend only: reword without the staged changes, and reset the author.
   reword: boolean;
   resetAuthor: boolean;
-  // Skip pre-commit and commit-msg hooks; `confirming` while the inline question is open, `skipConfirmed` once answered yes.
+  // Skip pre-commit and commit-msg hooks; `confirming` names the inline question while it is open ("skip": the box was
+  // checked; "commit": Commit without hooks… after a failure), `skipConfirmed` once answered yes.
   skip: boolean;
   skipConfirmed: boolean;
-  confirming: boolean;
+  confirming: "" | "skip" | "commit";
   signOff: boolean;
   signing: SigningChoice;
   allowEmpty: boolean;
@@ -31,7 +32,7 @@ export interface CommitDraft extends MessageDraft {
 
 export const emptyDraft = (): CommitDraft => ({
   subject: "", body: "", coAuthors: [], coAuthorInput: "", amend: null, reword: false, resetAuthor: false, skip: false,
-  skipConfirmed: false, confirming: false, signOff: false, signing: "follow", allowEmpty: false, advanced: false,
+  skipConfirmed: false, confirming: "", signOff: false, signing: "follow", allowEmpty: false, advanced: false,
 });
 const copy = (draft: CommitDraft): CommitDraft => ({
   ...draft, coAuthors: [...draft.coAuthors],

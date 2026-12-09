@@ -212,6 +212,62 @@ const scenarios = [
     await click(ev, "#commit-submit");
     await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Waiting for signing"));
   }],
+  ["commit composer, a hook running with Stop and its streamed output", "", async (ev) => {
+    await composer(ev, "/demo/commit/slow");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("Waiting for lint checks") && !document.querySelector("#commit-hook-stop").hidden);
+  }],
+  ["commit composer, the hook was stopped", "", async (ev) => {
+    await composer(ev, "/demo/commit/slow");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Hook stopped. Nothing was committed."));
+  }],
+  ["commit composer, the hook refused with Retry and Commit without hooks…", "", async (ev) => {
+    await composer(ev, "/demo/commit/hook");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-retry").hidden && !document.querySelector("#commit-hook-skip").hidden);
+  }],
+  ["commit composer, the Commit without hooks… question open", "", async (ev) => {
+    await composer(ev, "/demo/commit/hook");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-skip").hidden);
+    await click(ev, "#commit-hook-skip");
+    await until(ev, () => !document.querySelector("#commit-confirm").hidden);
+  }],
+  ["commit composer, the index lock stayed busy (Retry only)", "", async (ev) => {
+    await composer(ev, "/demo/commit/locked");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-retry").hidden);
+  }],
+  ["commit composer, output past the stream's cap while it runs", "", async (ev) => {
+    await composer(ev, "/demo/commit/capped");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("live output stopped after 60 bytes"));
+  }],
+  ["commit composer, a refusal after a cap shows the end of the output", "", async (ev) => {
+    await composer(ev, "/demo/commit/cappedfail");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("showing the end of the output"));
+  }],
+  ["commit composer, a hook modified files (notice kept when the editor opens again)", "", async (ev) => {
+    await composer(ev, "/demo/commit/hookedit");
+    await click(ev, "#commit-amend");
+    await choose(ev, "#commit-amend-mode", "reword");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-composer").open);
+    await until(ev, () => !document.querySelector("#commit-trigger").hidden);
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-hook-status")?.textContent.includes("A hook modified files"));
+  }],
   ["commit composer, nothing staged", "", async (ev) => { await composer(ev, "/demo/clean"); }],
   ["commit composer after the hook refused", "", async (ev) => {
     await composer(ev, "/demo/commit/hook");

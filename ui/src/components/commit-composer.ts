@@ -1,15 +1,17 @@
-import { alertIcon, checkIcon, closeIcon, fill, h, infoIcon } from "../dom";
+import { alertIcon, checkIcon, closeIcon, fill, h, infoIcon, terminalIcon } from "../dom";
 import type { IpcClient } from "../ipc/client";
 import type { CommitContextDto, CommitEventDto } from "../ipc/types";
 import { avatarBadge } from "../view/avatar";
 import {
-  amendCard, enableAmend, resolveSkip, setSkip, shortSha, type SkipChange, signingDefaultLabel, skipHelp, stagedNote, submitLabel, willSign, withoutAmend,
+  amendCard, askWithoutHooks, enableAmend, resolveSkip, setSkip, shortSha, type SkipChange, signingDefaultLabel, skipHelp, stagedNote, submitLabel, willSign, withoutAmend,
 } from "../view/commit-options";
 import { isCommitShortcut } from "../view/commits";
 import {
-  commitBlocked, commitOutcome, commitPlan, effectiveAllowEmpty, errorOutcome, parseCoAuthor, stagedRows, subjectCounter, type CommitOutcome,
+  commitBlocked, commitOutcome, commitPlan, effectiveAllowEmpty, errorOutcome, parseCoAuthor, runningView, stagedRows, subjectCounter,
+  type Attempt, type CommitOutcome,
 } from "../view/composer";
 import { emptyDraft, type CommitDraft, type DraftStore, type SigningChoice } from "../view/drafts";
+import { emptyLog, liveText, logEvent, type HookLog } from "../view/hook-log";
 import { errorMessage } from "../view/messages";
 
 export interface ComposerSession { repositoryId: string; worktreeRaw: string; context: CommitContextDto }
@@ -27,25 +29,28 @@ export interface ComposerDeps {
   announce: (text: string) => void;
 }
 
-// `attempt` is what the commit was asked to do, for the words of its outcome.
-interface Run { session: ComposerSession; operationId?: string; stopping: boolean; attempt: { amendedFrom: string | undefined; signed: boolean } }
+// `attempt` is what the commit was asked to do, for the words of its outcome; `log` is what it streamed so far and `lock`
+// the wait for the index lock, if any.
+interface Run {
+  session: ComposerSession; operationId?: string; stopping: boolean; attempt: Omit<Attempt, "log">; log: HookLog; lock: string | undefined;
+}
 
 const coAuthorFormat = "Enter a name and email: Name <email>.";
 // The preview's command does not depend on the message, and the preview refuses an empty one: it is asked for with this
 // stand-in and only its command is shown. The typed message is never sent to the preview.
 const previewSubject = "Preview";
-const signingProgress = "Waiting for signing. If Git needs a passphrase or key, Cancel stops the commit.";
 
 // The modal #commit-composer of design/evolgit-desktop/01-workbench.html: Message, Staged changes, Commit (amend, skip hooks),
-// Signing, Advanced, the Command disclosure, Cancel and the primary button. Hook states, the write guards and the Settings
-// come with T11–T13.
+// Signing, Advanced, the hook states over the streamed output (Stop, Retry, Commit without hooks…), the Command disclosure,
+// Cancel and the primary button. The write guards and the Settings come with T12–T13.
 export function createCommitComposer(deps: ComposerDeps) {
   const { api, drafts } = deps;
   let session: ComposerSession | undefined;
   let opener: HTMLElement | undefined;
   let running: Run | undefined;
+  // How the last commit ended (or the notice a hook left), shown until the next one starts; kept for the repository it was for.
   let outcome: CommitOutcome | undefined;
-  let progress: string | undefined;
+  let outcomeOf: string | undefined;
   let invalidCoAuthor = false;
   let previewEpoch = 0;
 
@@ -104,7 +109,13 @@ export function createCommitComposer(deps: ComposerDeps) {
   const announcement = h("span", { class: "acquire-live", id: "commit-announcement", role: "status", "aria-atomic": "true" });
   const hookStatus = h("p", { class: "status-note", id: "commit-hook-status", hidden: true });
   const hookConsequence = h("p", { id: "commit-hook-consequence", hidden: true });
-  const hookLog = h("pre", { id: "commit-hook-log", role: "log", "aria-label": "Output", "aria-live": "off", tabindex: "0" });
+  const stopButton = h("button", { type: "button", class: "control outline", id: "commit-hook-stop", hidden: true, onclick: () => stopClick() }, "Stop");
+  const retryButton = h("button", { type: "button", class: "control outline", id: "commit-hook-retry", hidden: true, onclick: () => retryClick() }, "Retry");
+  const withoutHooksButton = h("button", {
+    type: "button", class: "control", id: "commit-hook-skip", "aria-describedby": "commit-skip-help", hidden: true, onclick: () => withoutHooksClick(),
+  }, "Commit without hooks…");
+  const hookActions = h("div", { class: "commit-inline", id: "commit-hook-actions", hidden: true }, stopButton, retryButton, withoutHooksButton);
+  const hookLog = h("pre", { id: "commit-hook-log", role: "log", "aria-label": "Hook output", "aria-live": "off", tabindex: "0" });
   const hooks = h("div", { id: "commit-hooks", hidden: true }, hookLog);
   const blocked = h("p", { class: "meta status-note", id: "commit-blocked", hidden: true });
   const command = h("code", { id: "commit-command" });
@@ -136,7 +147,7 @@ export function createCommitComposer(deps: ComposerDeps) {
         advanced)),
     h("footer", { class: "commit-footer" },
       announcement,
-      h("div", { class: "commit-hook-feedback" }, hookStatus, hookConsequence, hooks),
+      h("div", { class: "commit-hook-feedback" }, hookStatus, hookConsequence, hookActions, hooks),
       blocked, commandDetails,
       h("div", { class: "commit-actions" }, cancel, submit)));
   const element = h("dialog", { id: "commit-composer", "aria-labelledby": "commit-title" }, form);
@@ -155,7 +166,8 @@ export function createCommitComposer(deps: ComposerDeps) {
     render();
   }
   const say = (text: string) => announcement.replaceChildren(text);
-  const statusIcon = (kind: "check" | "alert" | "info") => (kind === "check" ? checkIcon() : kind === "alert" ? alertIcon() : infoIcon());
+  const statusIcon = (kind: "check" | "alert" | "info" | "terminal") =>
+    (kind === "check" ? checkIcon() : kind === "alert" ? alertIcon() : kind === "terminal" ? terminalIcon() : infoIcon());
 
   // The staged rows are drawn when the editor opens or rereads them, not on every keystroke; render() shows or hides them.
   function renderStaged() {
@@ -229,7 +241,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     const help = skipHelp(current);
     skipHelpNote.hidden = help === undefined;
     fill(skipHelpNote, help?.text, help?.rewrite && h("span", { class: "acquire-live" }, "; post-rewrite still runs when amending"));
-    confirm.hidden = !current.confirming;
+    confirm.hidden = current.confirming === "";
     confirmRewrite.hidden = current.amend === null;
     signDefault.textContent = signingDefaultLabel(context.signing);
     signSelect.value = current.signing;
@@ -248,14 +260,26 @@ export function createCommitComposer(deps: ComposerDeps) {
     fill(blocked, reason && infoIcon(), reason && ` ${reason}`);
     coAuthorError.hidden = !invalidCoAuthor;
     coAuthor.setAttribute("aria-invalid", String(invalidCoAuthor));
-    const shown = outcome ? { icon: outcome.icon, text: outcome.status } : progress ? { icon: "info" as const, text: progress } : undefined;
+    renderFeedback();
+  }
+
+  // The hook feedback of the footer (the board's #commit-hook-*): the status, its consequence, the actions that follow
+  // and the log. Streamed output only needs this part redrawn.
+  function renderFeedback() {
+    const view = running ? runningView({ ...running.attempt, stopping: running.stopping, lock: running.lock }) : undefined;
+    const shown = outcome ? { icon: outcome.icon, text: outcome.status } : view?.status;
     hookStatus.hidden = !shown;
     fill(hookStatus, shown && statusIcon(shown.icon), shown?.text);
     hookConsequence.hidden = !outcome?.consequence;
     hookConsequence.textContent = outcome?.consequence ?? "";
-    hooks.hidden = !outcome?.detail;
-    hookLog.setAttribute("aria-label", outcome?.detail?.label ?? "Output");
-    hookLog.textContent = outcome?.detail?.text ?? "";
+    const text = outcome ? outcome.detail?.text ?? "" : running ? liveText(running.log) : "";
+    hooks.hidden = text === "";
+    hookLog.setAttribute("aria-label", outcome?.detail?.label ?? "Hook output");
+    if (hookLog.textContent !== text) hookLog.textContent = text;
+    stopButton.hidden = !(view?.stop && !outcome);
+    retryButton.hidden = running !== undefined || !outcome?.retry;
+    withoutHooksButton.hidden = running !== undefined || !outcome?.withoutHooks;
+    hookActions.hidden = (stopButton.hidden && retryButton.hidden && withoutHooksButton.hidden) || draft().confirming !== "";
   }
 
   async function loadPreview() {
@@ -275,8 +299,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     if (element.open) return;
     session = { ...next };
     opener = from;
-    outcome = undefined;
-    progress = undefined;
+    if (outcomeOf !== next.repositoryId) { outcome = undefined; outcomeOf = next.repositoryId; }
     invalidCoAuthor = false;
     commandDetails.open = false;
     announcement.replaceChildren();
@@ -294,9 +317,10 @@ export function createCommitComposer(deps: ComposerDeps) {
     if (element.open) element.close();
     restoreFocus();
   }
-  // While a commit runs, Cancel and Escape stop it (the modal stays open to show how it ended); otherwise they close.
+  // Cancel and Escape close the editor and keep the draft, as on the board; the commit goes on and its outcome shows when
+  // the editor is opened again. Only while a signed commit waits for its signature do they stop it instead.
   function requestClose() {
-    if (running) void stop(running);
+    if (running?.attempt.signed) void stop(running);
     else hide();
   }
   element.addEventListener("cancel", (event) => { event.preventDefault(); requestClose(); });
@@ -305,9 +329,8 @@ export function createCommitComposer(deps: ComposerDeps) {
   async function stop(run: Run) {
     if (run.stopping) return;
     run.stopping = true;
-    progress = "Stopping the commit…";
     render();
-    say(progress);
+    say("Stopping the commit…");
     if (run.operationId) await sendCancel(run, run.operationId);
   }
   async function sendCancel(run: Run, operationId: string) {
@@ -336,10 +359,11 @@ export function createCommitComposer(deps: ComposerDeps) {
   function finish(run: Run, result: CommitOutcome) {
     if (running !== run) return;
     running = undefined;
-    progress = undefined;
     if (result.committed) {
       drafts.clear(run.session.repositoryId);
-      outcome = undefined;
+      // A notice from a hook stays in the editor, as the board's, until the next commit starts.
+      const { consequence, ...rest } = result;
+      outcome = result.icon === "alert" ? { ...rest, status: consequence ?? result.status } : undefined;
       hide();
       deps.onCommitted(result);
       return;
@@ -353,37 +377,45 @@ export function createCommitComposer(deps: ComposerDeps) {
   }
   function onEvent(run: Run, event: CommitEventDto) {
     if (running !== run) return;
-    if (event.event === "finished") finish(run, commitOutcome(event.result, run.attempt));
-    else if (event.event === "waitingForLock") {
-      progress = `Another Git process holds the index lock. Waiting (attempt ${event.attempt} of ${event.max}).`;
-      render();
-      say(progress);
+    if (event.event === "finished") {
+      finish(run, commitOutcome(event.result, { ...run.attempt, log: run.log }));
+    } else if (event.event === "waitingForLock") {
+      run.lock = `Another Git process holds the index lock. Waiting (attempt ${event.attempt} of ${event.max}).`;
+      renderFeedback();
+      say(run.lock);
+    } else {
+      // The streamed output, up to its cap; the log follows the end while the commit runs.
+      run.log = logEvent(run.log, event);
+      renderFeedback();
+      hookLog.scrollTop = hookLog.scrollHeight;
     }
-    // Streamed hook output is T11's; a refused commit still carries the retained tail in its result.
   }
 
   async function start() {
     if (!session) return;
     const current = draft();
     const signed = willSign(current, session.context.signing);
-    const run: Run = { session, stopping: false, attempt: { amendedFrom: current.amend ? shortSha(current.amend.sha) : undefined, signed } };
+    const run: Run = {
+      session, stopping: false, log: emptyLog(), lock: undefined,
+      attempt: { amendedFrom: current.amend ? shortSha(current.amend.sha) : undefined, signed, skipHooks: current.skip },
+    };
     running = run;
     outcome = undefined;
-    // The IPC has no event for a pending signature: a signed commit says so for as long as it runs.
-    progress = signed ? signingProgress : undefined;
-    if (progress) say(progress);
+    const started = runningView({ ...run.attempt, stopping: false, lock: undefined }).status;
+    if (started) say(started.text);
     // Keep focus on a persistent control: starting a commit disables the co-author buttons.
     if (![subject, body, submit].some((control) => control === document.activeElement)) submit.focus({ preventScroll: true });
     renderCoAuthors();
     render();
-    const started = await api.commit(
+    hookLog.scrollTop = 0;
+    const result = await api.commit(
       session.repositoryId, session.worktreeRaw, commitPlan(current, stagedTotal()), session.context.snapshotToken, (event) => onEvent(run, event));
     if (running !== run) return;
-    if (!started.ok) {
-      finish(run, errorOutcome(started.error));
+    if (!result.ok) {
+      finish(run, errorOutcome(result.error));
       return;
     }
-    run.operationId = started.value.operationId;
+    run.operationId = result.value.operationId;
     if (run.stopping) await sendCancel(run, run.operationId);
   }
   function submitCommit() {
@@ -435,7 +467,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     if (skip) {
       // Asking about the hooks puts focus on the answer, as the board does.
       if (next.confirming) confirmSkip.focus({ preventScroll: true });
-      say(skip.announcement);
+      if (skip.announcement) say(skip.announcement);
     }
     void loadPreview();
   }
@@ -463,14 +495,36 @@ export function createCommitComposer(deps: ComposerDeps) {
   });
   for (const [button, confirmed] of [[confirmSkip, true], [cancelSkip, false]] as const) {
     button.addEventListener("click", () => {
-      if (!session || running || !draft().confirming) return;
+      if (!session || running || draft().confirming === "") return;
       const result = resolveSkip(draft(), confirmed);
       save(result.draft);
       submit.focus({ preventScroll: true });
       render();
-      say(result.announcement);
+      if (result.announcement) say(result.announcement);
       void loadPreview();
+      // A yes to "Commit without hooks…" commits at once.
+      if (result.submit) submitCommit();
     });
+  }
+  // Stop stops the running commit (the board moves focus to the primary button, since Stop goes away).
+  function stopClick() {
+    if (!running) return;
+    submit.focus({ preventScroll: true });
+    void stop(running);
+  }
+  function retryClick() {
+    if (running) return;
+    submit.focus({ preventScroll: true });
+    submitCommit();
+  }
+  // "Commit without hooks…" asks the question of Skip hooks without checking the box; a yes commits at once.
+  function withoutHooksClick() {
+    if (!session || running) return;
+    const result = askWithoutHooks(draft());
+    save(result.draft);
+    render();
+    confirmSkip.focus({ preventScroll: true });
+    if (result.announcement) say(result.announcement);
   }
 
   form.addEventListener("keydown", (event) => {

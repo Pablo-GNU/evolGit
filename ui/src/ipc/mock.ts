@@ -4,7 +4,9 @@
 // that distribution is enabled in the environments view). The commit editor has its own: /demo/commit/hook (a hook refuses),
 // /demo/commit/identity (identity unset), /demo/commit/stale (the staged set changes under the editor once), /demo/commit/slow
 // (a hook runs until Cancel), /demo/commit/published (the tip is on the upstream), /demo/commit/unborn (no commit yet),
-// /demo/commit/signing (Git signs commits and the signature fails) and /demo/commit/many (40 staged files); every other path commits with a few output events.
+// /demo/commit/signing (Git signs commits and the signature fails), /demo/commit/locked (the index lock is held for three
+// attempts, then free), /demo/commit/hookedit (a hook edits the files of a reword), /demo/commit/capped and /demo/commit/cappedfail
+// (output past the stream's cap, waiting for Cancel or ending in a refusal) and /demo/commit/many (40 staged files); every other path commits with a few output events.
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
@@ -121,7 +123,7 @@ function scenario(typed: string): IpcResult<Scenario> {
   const first = all.slice(0, 2);
   const unc = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i.exec(path)?.[1];
   if (unc) return ok(wslScenario(unc, all));
-  const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow|published|unborn|signing)$/.exec(path)?.[1] as CommitKind | undefined;
+  const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow|published|unborn|signing|locked|hookedit|capped|cappedfail)$/.exec(path)?.[1] as CommitKind | undefined;
   const served = (status: Scenario["status"], list: WorktreeDto[], kind: CommitKind = "ok"): Scenario =>
     ({ repository: repository(repositoryFixture), worktrees: list, status, commit: newCommitState(kind) });
   if (commitKind) return ok(served(mainStatus, all, commitKind));

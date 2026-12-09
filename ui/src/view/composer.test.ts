@@ -4,11 +4,12 @@ import eventsFixture from "../../../src-tauri/tests/fixtures/ipc/commit-events.j
 import { parseCommitContextDto, parseCommitEventDto } from "../ipc/guards";
 import type { CommitFinalDto } from "../ipc/types";
 import { avatarBadge } from "./avatar";
-import { commitBlocked, commitOutcome, commitPlan, errorOutcome, parseCoAuthor, stagedRows, subjectCounter } from "./composer";
+import { commitBlocked, commitOutcome, commitPlan, errorOutcome, parseCoAuthor, runningView, stagedRows, subjectCounter } from "./composer";
+import { emptyLog, logEvent } from "./hook-log";
 import { emptyDraft, type CommitDraft } from "./drafts";
 
 const draft = (over: Partial<CommitDraft> = {}): CommitDraft => ({ ...emptyDraft(), ...over });
-const plain = { amendedFrom: undefined, signed: false };
+const plain = { amendedFrom: undefined, signed: false, skipHooks: false, log: emptyLog() };
 const amending = { sha: "0123456789abcdef", stash: emptyDraft() };
 const context = Array.from(contextFixture, parseCommitContextDto)[0];
 if (!context) throw new Error("fixture commit-context.json is empty");
@@ -30,18 +31,18 @@ describe("subject counter", () => {
 });
 
 describe("what blocks the commit", () => {
-  const ok = { running: false, confirming: false, amend: false, tipChanged: false, stagedTotal: 1, allowEmpty: false, subject: "Fix" };
+  const ok = { running: false, confirming: "" as "" | "skip" | "commit", amend: false, tipChanged: false, stagedTotal: 1, allowEmpty: false, subject: "Fix" };
   it("reads as the board: running, asking about hooks, a changed tip, nothing staged, no subject", () => {
     expect(commitBlocked(ok)).toBe("");
     expect(commitBlocked({ ...ok, running: true })).toBe("Commit in progress");
-    expect(commitBlocked({ ...ok, confirming: true })).toBe("Confirm whether to skip hooks");
+    expect(commitBlocked({ ...ok, confirming: "skip" })).toBe("Confirm whether to skip hooks");
     expect(commitBlocked({ ...ok, amend: true, tipChanged: true })).toBe("Branch tip changed. Turn Amend off and on to load the new commit.");
     expect(commitBlocked({ ...ok, stagedTotal: 0 })).toBe("Stage changes to commit");
     expect(commitBlocked({ ...ok, subject: "  \t" })).toBe("Enter a commit subject");
   });
   it("names the first cause: running, then asking, then the tip, then nothing staged, then the subject", () => {
-    expect(commitBlocked({ running: true, confirming: true, amend: true, tipChanged: true, stagedTotal: 0, allowEmpty: false, subject: "" })).toBe("Commit in progress");
-    expect(commitBlocked({ ...ok, confirming: true, amend: true, tipChanged: true, stagedTotal: 0, subject: "" })).toBe("Confirm whether to skip hooks");
+    expect(commitBlocked({ running: true, confirming: "skip", amend: true, tipChanged: true, stagedTotal: 0, allowEmpty: false, subject: "" })).toBe("Commit in progress");
+    expect(commitBlocked({ ...ok, confirming: "commit", amend: true, tipChanged: true, stagedTotal: 0, subject: "" })).toBe("Confirm whether to skip hooks");
     expect(commitBlocked({ ...ok, amend: true, tipChanged: true, stagedTotal: 0, subject: "" })).toMatch(/^Branch tip changed/);
     expect(commitBlocked({ ...ok, stagedTotal: 0, subject: "" })).toBe("Stage changes to commit");
   });
@@ -107,87 +108,140 @@ describe("staged rows", () => {
 });
 
 describe("outcome of a commit", () => {
+  const head = { state: "commit", oid: "0123456789" } as const;
+  const committed = { outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: false } as const;
   it("a commit that happened closes the editor and says which one", () => {
     const outcome = commitOutcome(final("committed", (item) => item.outcome === "committed" && !item.cancelIncomplete && !item.treeCheckFailed), plain);
-    expect(outcome).toMatchObject({ committed: true, icon: "check", status: "Committed 0123456", refresh: false });
+    expect(outcome).toMatchObject({ committed: true, icon: "check", status: "Committed 0123456", refresh: false, retry: false, withoutHooks: false });
     expect(outcome.consequence).toBeUndefined();
-    expect(commitOutcome({ outcome: "committed", head: { state: "unreadable" }, cancelIncomplete: false, treeCheckFailed: false }, plain).status)
-      .toBe("Committed");
+    expect(commitOutcome({ ...committed, head: { state: "unreadable" } }, plain).status).toBe("Committed");
+  });
+  it("says when the hooks were skipped, as the board does", () => {
+    expect(commitOutcome(committed, { ...plain, skipHooks: true }).status).toBe("Committed 0123456 · hooks skipped");
+    expect(commitOutcome(committed, { ...plain, skipHooks: true, amendedFrom: "abcdef0" }).status).toBe("Amended abcdef0 → 0123456 · hooks skipped");
   });
   it("a commit that finished while Cancel was pending still closes, and says part of Git may still run", () => {
-    const outcome = commitOutcome({ outcome: "committed", head: { state: "commit", oid: "abcdef0123" }, cancelIncomplete: true, treeCheckFailed: false }, plain);
+    const outcome = commitOutcome({ ...committed, cancelIncomplete: true }, plain);
     expect(outcome.committed).toBe(true);
     expect(outcome.consequence).toMatch(/still running/);
+    expect(outcome.announcement).toBe("Committed 0123456 · Cancel was requested, but part of Git is still running.");
   });
-  it("a refused commit keeps the editor, says nothing was committed and shows the retained output", () => {
+  it("a refused commit keeps the editor, offers Retry and Commit without hooks, and shows the output", () => {
     const outcome = commitOutcome(final("failed", (item) => item.outcome === "failed" && item.code === 1), plain);
-    expect(outcome).toMatchObject({ committed: false, icon: "alert", status: "Git refused the commit (exit 1)", consequence: "Nothing was committed", refresh: false });
-    expect(outcome.detail).toEqual({ label: "Output", text: "running pre-commit\nlint: 2 problems\n" });
-    const signalled = commitOutcome(final("failed", (item) => item.outcome === "failed" && item.code === undefined), plain);
-    expect(signalled.status).toBe("Git refused the commit");
+    expect(outcome).toMatchObject({
+      committed: false, icon: "alert", status: "Git refused the commit (exit 1)", consequence: "Nothing was committed", refresh: false, retry: true, withoutHooks: true,
+    });
+    expect(outcome.detail).toEqual({ label: "Hook output", text: "running pre-commit\nlint: 2 problems\n" });
+    expect(commitOutcome(final("failed", (item) => item.outcome === "failed" && item.code === undefined), plain).status).toBe("Git refused the commit");
+  });
+  it("does not offer to skip hooks that were already skipped, or after a signed commit, where hooks may not be the cause", () => {
+    const refused = final("failed", (item) => item.outcome === "failed" && item.code === 1);
+    expect(commitOutcome(refused, { ...plain, skipHooks: true })).toMatchObject({ retry: true, withoutHooks: false });
+    expect(commitOutcome(refused, { ...plain, signed: true })).toMatchObject({ retry: true, withoutHooks: false });
+  });
+  it("shows the streamed output with its true order, and the end of it after a cap", () => {
+    const streamed = ["a\n", "b\n"].reduce((log, text, seq) => logEvent(log, { event: "output", seq, stream: "stderr", text }), emptyLog());
+    const refused = { outcome: "failed", code: 1, output: { stdout: "", stderr: "b\n", truncated: false } } as const;
+    expect(commitOutcome(refused, { ...plain, log: streamed }).detail?.text).toBe("a\nb\n");
+    const cut = logEvent(streamed, { event: "outputCapped", limitBytes: 4 });
+    expect(commitOutcome(refused, { ...plain, log: cut }).detail?.text).toBe("… showing the end of the output (live output stopped after 4 bytes)\nb\n");
   });
   it("says when older output was dropped", () => {
     const outcome = commitOutcome({ outcome: "failed", code: 2, output: { stdout: "tail", stderr: "", truncated: true } }, plain);
     expect(outcome.detail?.text).toBe("… earlier output was dropped\ntail");
   });
+  it("a hook that was stopped says so in the board's words, and a stopped signature or skipped-hooks commit says the commit", () => {
+    const stopped = { outcome: "cancelled", head, headMoved: false } as const;
+    expect(commitOutcome(stopped, plain)).toMatchObject({ committed: false, icon: "alert", status: "Hook stopped. Nothing was committed.", retry: false, withoutHooks: false });
+    expect(commitOutcome(stopped, plain).consequence).toBeUndefined();
+    expect(commitOutcome(stopped, { ...plain, signed: true }).status).toBe("Commit stopped. Nothing was committed.");
+    expect(commitOutcome(stopped, { ...plain, skipHooks: true }).status).toBe("Commit stopped. Nothing was committed.");
+    expect(commitOutcome(stopped, plain).announcement).toBe("Hook stopped. Nothing was committed.");
+  });
   it("a stopped commit says what happened to HEAD and to the staged files, and never reads as success", () => {
-    const stopped = (extra: object) => commitOutcome({ outcome: "cancelled", head: { state: "commit", oid: "0123456789" }, ...extra } as CommitFinalDto, plain);
-    expect(stopped({ headMoved: false })).toMatchObject({ committed: false, icon: "alert", status: "Commit stopped", consequence: "Nothing was committed" });
+    const stopped = (extra: object) => commitOutcome({ outcome: "cancelled", head, ...extra } as CommitFinalDto, plain);
+    expect(stopped({ headMoved: true })).toMatchObject({ status: "Hook stopped", icon: "alert" });
     expect(stopped({ headMoved: true }).consequence).toMatch(/HEAD moved/);
     expect(stopped({}).consequence).toMatch(/could not read whether HEAD moved/);
+    expect(stopped({ headMoved: false, indexChanged: true })).toMatchObject({ status: "Hook stopped" });
     expect(stopped({ headMoved: false, indexChanged: true }).consequence).toMatch(/Nothing was committed.*staged files changed/);
     const unfinished = commitOutcome(final("cancelIncomplete"), plain);
     expect(unfinished).toMatchObject({ committed: false, icon: "alert" });
     expect(unfinished.consequence).toMatch(/may still be running/);
   });
+  it("keeps what was streamed before a stop", () => {
+    const log = logEvent(emptyLog(), { event: "output", seq: 0, stream: "stdout", text: "Waiting for lint checks…\n" });
+    expect(commitOutcome({ outcome: "cancelled", head, headMoved: false }, { ...plain, log }).detail)
+      .toEqual({ label: "Hook output", text: "Waiting for lint checks…\n" });
+  });
   it("a refusal before writing reuses the message texts, with its details on separate lines", () => {
     const identity = commitOutcome(final("error", (item) => item.outcome === "error" && item.code === "identity_unset"), plain);
-    expect(identity).toMatchObject({ committed: false, icon: "alert", status: "Git does not know who you are", refresh: false });
+    expect(identity).toMatchObject({ committed: false, icon: "alert", status: "Git does not know who you are", refresh: false, retry: false });
     expect(identity.detail?.label).toBe("Details");
     expect(identity.detail?.text).toContain("\ngit config --global user.email");
     expect(identity.consequence).toMatch(/Run the commands in the details/);
+  });
+  it("a locked index offers Retry, and only that", () => {
     const locked = commitOutcome(final("error", (item) => item.outcome === "error" && item.code === "index_locked"), plain);
-    expect(locked.status).toBe("Another Git process is using this repository");
+    expect(locked).toMatchObject({ status: "Another Git process is using this repository", retry: true, withoutHooks: false });
   });
   it("a stale snapshot asks to review again and reads the staged changes again", () => {
     const stale = errorOutcome({ code: "stale_snapshot", message: "changed" });
-    expect(stale).toMatchObject({ committed: false, status: "The staged changes changed", refresh: true });
+    expect(stale).toMatchObject({ committed: false, status: "The staged changes changed", refresh: true, retry: false });
     expect(errorOutcome({ code: "commit_busy", message: "m" }).refresh).toBe(false);
   });
   it("announces the status with its consequence", () => {
     expect(commitOutcome(final("failed"), plain).announcement).toBe("Git refused the commit (exit 1) Nothing was committed");
-    expect(commitOutcome({ outcome: "committed", head: { state: "commit", oid: "0123456789" }, cancelIncomplete: false, treeCheckFailed: false }, plain).announcement)
-      .toBe("Committed 0123456");
+    expect(commitOutcome(committed, plain).announcement).toBe("Committed 0123456");
   });
 });
 
 describe("outcome of an amend or a signed commit", () => {
   const head = { state: "commit", oid: "abcdef0123456789" } as const;
+  const amended = { ...plain, amendedFrom: "0123456" };
   it("says which commit an amend replaced and with what", () => {
-    const outcome = commitOutcome({ outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: false }, { amendedFrom: "0123456", signed: false });
+    const outcome = commitOutcome({ outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: false }, amended);
     expect(outcome).toMatchObject({ committed: true, icon: "check", status: "Amended 0123456 → abcdef0" });
-    expect(commitOutcome({ outcome: "committed", head: { state: "unreadable" }, cancelIncomplete: false, treeCheckFailed: false }, { amendedFrom: "0123456", signed: false }).status)
+    expect(commitOutcome({ outcome: "committed", head: { state: "unreadable" }, cancelIncomplete: false, treeCheckFailed: false }, amended).status)
       .toBe("Amended 0123456");
   });
-  it("says a reword could not be checked, and that a hook changed the tree of one", () => {
-    const unchecked = commitOutcome({ outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: true }, { amendedFrom: "0123456", signed: false });
+  it("says a reword could not be checked, and warns that a hook modified files in the board's words", () => {
+    const unchecked = commitOutcome({ outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: true }, amended);
     expect(unchecked.committed).toBe(true);
     expect(unchecked.consequence).toMatch(/could not check whether a hook changed the files/);
-    const changed = commitOutcome({ outcome: "rewordChangedTree", newHead: "abcdef0123456789" }, { amendedFrom: "0123456", signed: false });
+    const changed = commitOutcome({ outcome: "rewordChangedTree", newHead: "abcdef0123456789" }, amended);
     expect(changed).toMatchObject({ committed: true, icon: "alert", status: "Amended 0123456 → abcdef0" });
-    expect(changed.consequence).toMatch(/hook changed the files/);
+    expect(changed.consequence).toBe("A hook modified files while committing. Check what the commit contains.");
+    expect(changed.announcement).toBe("Amended 0123456 → abcdef0 · A hook modified files while committing. Check what the commit contains.");
   });
   it("reports a signed commit that Git refused as a failure that points at the signature, never as success", () => {
-    const refused = commitOutcome({ outcome: "failed", code: 128, output: { stdout: "", stderr: "error: gpg failed to sign the data\n", truncated: false } }, { amendedFrom: undefined, signed: true });
-    expect(refused).toMatchObject({ committed: false, icon: "alert", status: "Git refused the commit (exit 128)" });
+    const refused = commitOutcome({ outcome: "failed", code: 128, output: { stdout: "", stderr: "error: gpg failed to sign the data\n", truncated: false } }, { ...plain, signed: true });
+    expect(refused).toMatchObject({ committed: false, icon: "alert", status: "Git refused the commit (exit 128)", retry: true, withoutHooks: false });
     expect(refused.consequence).toBe("Nothing was committed. Signing was on: check the output for the signature error.");
     expect(refused.detail?.text).toContain("gpg failed to sign");
     const unsigned = commitOutcome({ outcome: "failed", code: 1, output: { stdout: "x", stderr: "", truncated: false } }, plain);
     expect(unsigned.consequence).toBe("Nothing was committed");
   });
-  it("a signature stopped with Cancel is a stopped commit", () => {
-    const stopped = commitOutcome({ outcome: "cancelled", head, headMoved: false }, { amendedFrom: undefined, signed: true });
-    expect(stopped).toMatchObject({ committed: false, icon: "alert", status: "Commit stopped", consequence: "Nothing was committed" });
+});
+
+describe("what the editor shows while a commit runs", () => {
+  const run = { signed: false, skipHooks: false, stopping: false, lock: undefined };
+  it("says hooks are running, with Stop, as the board does without naming them", () => {
+    expect(runningView(run)).toEqual({ status: { icon: "terminal", text: "Running hooks…" }, stop: true });
+  });
+  it("says nothing when the hooks are skipped, but still offers Stop", () => {
+    expect(runningView({ ...run, skipHooks: true })).toEqual({ status: undefined, stop: true });
+  });
+  it("a signed commit waits for the signature: Cancel stops it and there is no Stop", () => {
+    const waiting = { status: { icon: "info", text: "Waiting for signing. If Git needs a passphrase or key, Cancel stops the commit." }, stop: false };
+    expect(runningView({ ...run, signed: true })).toEqual(waiting);
+    expect(runningView({ ...run, signed: true, skipHooks: true })).toEqual(waiting);
+  });
+  it("shows the index lock counter above everything but a stop, and keeps Stop for an unsigned commit", () => {
+    const lock = "Another Git process holds the index lock. Waiting (attempt 2 of 5).";
+    expect(runningView({ ...run, lock })).toEqual({ status: { icon: "info", text: lock }, stop: true });
+    expect(runningView({ ...run, signed: true, lock }).stop).toBe(false);
+    expect(runningView({ ...run, lock, stopping: true })).toEqual({ status: { icon: "info", text: "Stopping the commit…" }, stop: false });
   });
 });
 

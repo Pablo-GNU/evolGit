@@ -28,21 +28,36 @@ export function amendCard(tip: TipCommitDto, upstream: string | undefined): Amen
   return { sha: shortSha(tip.sha), title: tip.subject, warning: tip.published, note };
 }
 
-export interface SkipChange { draft: CommitDraft; announcement: string }
+// `announcement` is what the live region says (nothing when the answer is followed by a commit); `submit` is set when the
+// answer was a yes to "Commit without hooks…", which commits at once.
+export interface SkipChange { draft: CommitDraft; announcement: string | undefined; submit: boolean }
+const skipQuestion = "Skip hooks for this commit? This skips pre-commit and commit-msg hooks only.";
 // Checking the box asks first (the board's "Confirm before skipping hooks" default) unless it was already confirmed.
 export function setSkip(draft: CommitDraft, enabled: boolean): SkipChange {
-  if (!enabled) return { draft: { ...draft, skip: false, confirming: false }, announcement: "Pre-commit and commit-msg hooks will run." };
-  if (draft.skipConfirmed) return { draft: { ...draft, skip: true, confirming: false }, announcement: "Pre-commit and commit-msg hooks will be skipped." };
-  return { draft: { ...draft, skip: true, confirming: true }, announcement: "Skip hooks for this commit? This skips pre-commit and commit-msg hooks only." };
+  if (!enabled) return { draft: { ...draft, skip: false, confirming: "" }, announcement: "Pre-commit and commit-msg hooks will run.", submit: false };
+  if (draft.skipConfirmed) return { draft: { ...draft, skip: true, confirming: "" }, announcement: "Pre-commit and commit-msg hooks will be skipped.", submit: false };
+  return { draft: { ...draft, skip: true, confirming: "skip" }, announcement: skipQuestion, submit: false };
+}
+// "Commit without hooks…" after a failure asks the same question and leaves the box alone.
+export function askWithoutHooks(draft: CommitDraft): SkipChange {
+  return { draft: { ...draft, confirming: "commit" }, announcement: skipQuestion, submit: false };
 }
 export function resolveSkip(draft: CommitDraft, confirmed: boolean): SkipChange {
-  return confirmed
-    ? { draft: { ...draft, skip: true, skipConfirmed: true, confirming: false }, announcement: "Pre-commit and commit-msg hooks will be skipped." }
-    : { draft: { ...draft, skip: false, confirming: false }, announcement: "Pre-commit and commit-msg hooks will run." };
+  const intent = draft.confirming;
+  if (confirmed) {
+    return {
+      draft: { ...draft, skip: true, skipConfirmed: true, confirming: "" }, submit: intent === "commit",
+      announcement: intent === "commit" ? undefined : "Pre-commit and commit-msg hooks will be skipped.",
+    };
+  }
+  return {
+    draft: { ...draft, skip: intent === "commit" ? draft.skip : false, confirming: "" }, submit: false,
+    announcement: intent === "commit" ? undefined : "Pre-commit and commit-msg hooks will run.",
+  };
 }
 // The help under the box shows only while hooks are skipped or the question is open; `rewrite` adds post-rewrite.
 export function skipHelp(draft: CommitDraft): { text: string; rewrite: boolean } | undefined {
-  return draft.skip || draft.confirming
+  return draft.skip || draft.confirming !== ""
     ? { text: "prepare-commit-msg and post-commit still run", rewrite: draft.amend !== null }
     : undefined;
 }

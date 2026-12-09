@@ -5,7 +5,7 @@ it("starts empty, with every option at the board's default, and keeps one draft 
   const drafts = createDraftStore();
   expect(drafts.get("repo-1")).toEqual({
     subject: "", body: "", coAuthors: [], coAuthorInput: "", amend: null, reword: false, resetAuthor: false, skip: false,
-    skipConfirmed: false, confirming: false, signOff: false, signing: "follow", allowEmpty: false, advanced: false,
+    skipConfirmed: false, confirming: "", signOff: false, signing: "follow", allowEmpty: false, advanced: false,
   });
   drafts.set("repo-1", { ...emptyDraft(), subject: "Fix the parser", body: "Why.", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Bo", signOff: true });
   expect(drafts.get("repo-1")).toMatchObject({ subject: "Fix the parser", body: "Why.", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Bo", signOff: true });

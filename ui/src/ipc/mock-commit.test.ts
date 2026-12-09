@@ -221,3 +221,96 @@ it("an empty commit goes through with nothing staged when it is allowed", async 
   const { last } = await run("/demo/clean", { allowEmpty: true }, "An empty commit");
   expect(last).toMatchObject({ result: { outcome: "committed" } });
 });
+
+// Every event of one commit, until its "finished" (or the refusal at the start).
+async function events(path: string, over: Partial<CommitPlanDto> = {}, message = "Add the parser") {
+  const { id, raw, context } = await tipOf(path);
+  const all: CommitEventDto[] = [];
+  const done = new Promise<void>((resolve) => {
+    void mock.commit(id, raw, { ...plan, ...over, message }, context.snapshotToken, (event) => {
+      all.push(event);
+      if (event.event === "finished") resolve();
+    }).then((started) => { if (!started.ok) resolve(); });
+  });
+  await done;
+  return { id, raw, all };
+}
+
+it("streams the output of a hook that refuses in order, then Git's refusal with the retained tail", async () => {
+  const { all } = await events("/demo/commit/hook");
+  expect(all.map((event) => event.event)).toEqual(["output", "output", "finished"]);
+  expect(all[0]).toMatchObject({ event: "output", seq: 0, stream: "stdout", text: "running pre-commit\n" });
+  expect(all[1]).toMatchObject({ event: "output", seq: 1, stream: "stderr", text: "lint: 2 problems\n" });
+  expect(all[2]).toMatchObject({ result: { outcome: "failed", code: 1, output: { truncated: false } } });
+});
+
+it("lets a refused hook through when the hooks are skipped, with no output", async () => {
+  const { all } = await events("/demo/commit/hook", { skipHooks: true });
+  expect(all.map((event) => event.event)).toEqual(["finished"]);
+  expect(all[0]).toMatchObject({ result: { outcome: "committed" } });
+});
+
+it("prints what the hook says while /demo/commit/slow waits", async () => {
+  const { id, raw, context } = await tipOf("/demo/commit/slow");
+  const all: CommitEventDto[] = [];
+  const started = await mock.commit(id, raw, plan, context.snapshotToken, (event) => all.push(event));
+  if (!started.ok) throw new Error(started.error.code);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(all.map((event) => event.event)).toEqual(["output", "output"]);
+  expect(all.at(-1)).toMatchObject({ event: "output", text: "Waiting for lint checks to finish…\n" });
+  await mock.cancelCommit(started.value.operationId);
+});
+
+it("counts the index lock attempts of /demo/commit/locked, refuses with index_locked, and lets the second try through", async () => {
+  const { id, raw, context } = await tipOf("/demo/commit/locked");
+  const run = async (token: string) => {
+    const all: CommitEventDto[] = [];
+    const done = new Promise<void>((resolve) => {
+      void mock.commit(id, raw, plan, token, (event) => { all.push(event); if (event.event === "finished") resolve(); });
+    });
+    await done;
+    return all;
+  };
+  const first = await run(context.snapshotToken);
+  expect(first.filter((event) => event.event === "waitingForLock").map((event) => event.event === "waitingForLock" && [event.attempt, event.max]))
+    .toEqual([[1, 3], [2, 3], [3, 3]]);
+  expect(first.at(-1)).toMatchObject({ result: { outcome: "error", code: "index_locked" } });
+  const again = await mock.commitContext(id, raw);
+  if (!again.ok) throw new Error("context");
+  expect((await run(again.value.snapshotToken)).at(-1)).toMatchObject({ result: { outcome: "committed" } });
+});
+
+it("changes the files of a reword through a hook in /demo/commit/hookedit, and commits anything else normally", async () => {
+  const reword = await events("/demo/commit/hookedit", { mode: "reword" }, "Reworded");
+  expect(reword.all.at(-1)).toMatchObject({ result: { outcome: "rewordChangedTree", newHead: expect.stringMatching(/^[0-9a-f]{40}$/) } });
+  const plain = await events("/demo/commit/hookedit");
+  expect(plain.all.at(-1)).toMatchObject({ result: { outcome: "committed" } });
+});
+
+it("streams past the cap of /demo/commit/capped: the stream stops, says so twice (as on WSL) and waits for Cancel", async () => {
+  const { id, raw, context } = await tipOf("/demo/commit/capped");
+  const all: CommitEventDto[] = [];
+  const started = await mock.commit(id, raw, plan, context.snapshotToken, (event) => all.push(event));
+  if (!started.ok) throw new Error(started.error.code);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const kinds = all.map((event) => event.event);
+  expect(kinds.filter((kind) => kind === "output")).toHaveLength(3);
+  expect(all.filter((event) => event.event === "outputCapped")).toEqual([
+    { event: "outputCapped", limitBytes: 60 }, { event: "outputCapped", limitBytes: 72 },
+  ]);
+  expect(kinds).not.toContain("finished");
+  await mock.cancelCommit(started.value.operationId);
+});
+
+it("ends /demo/commit/cappedfail with a refusal whose retained tail is truncated", async () => {
+  const { all } = await events("/demo/commit/cappedfail");
+  expect(all.filter((event) => event.event === "outputCapped")).toHaveLength(2);
+  expect(all.at(-1)).toMatchObject({ result: { outcome: "failed", code: 1, output: { truncated: true } } });
+});
+
+it("streams the signature error of /demo/commit/signing before Git's refusal, so the log has it in order", async () => {
+  const { all } = await events("/demo/commit/signing", { signing: "sign" });
+  expect(all.filter((event) => event.event === "output").map((event) => event.event === "output" && event.text))
+    .toEqual(["error: gpg failed to sign the data\n", "fatal: failed to write commit object\n"]);
+  expect(all.at(-1)).toMatchObject({ result: { outcome: "failed", code: 128 } });
+});

@@ -1,9 +1,11 @@
 // Screenshots and computed-style comparison of the app mock build against the Workbench board, same theme:
-// the Commits column, and the open commit composer (Command open; then Amend, the skip-hooks question and Advanced open).
+// the Commits column, and the open commit composer (Command open; then Amend, the skip-hooks question and Advanced open;
+// then the hook states: a hook running with Stop, a hook that refused, and the Commit without hooks… question).
 // Usage, from the repository root: node ui/scripts/commits-shots.mjs [theme[,theme...]] [outDir]   (`pnpm --dir ui build:mock` first)
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { inChrome } from "../../tests/design/lib/browser.mjs";
+import { demoEvent } from "../../tests/design/lib/demo-events.mjs";
 
 const themes = (process.argv[2] ?? "evolgit,latte").split(",");
 const out = resolve(process.argv[3] ?? "/tmp/evolgit-shots");
@@ -32,6 +34,16 @@ const optionParts = ["[aria-labelledby=\"commit-actions-title\"]", "#commit-acti
   "#commit-skip-help", "#commit-confirm", "#commit-confirm > div", "#commit-confirm strong", "#commit-skip-scope", "#commit-confirm-skip", "#commit-cancel-skip",
   "[aria-labelledby=\"commit-signing-title\"]", "#commit-signing-title", "#commit-signing", "#commit-signing .commit-check", "label[for=commit-sign]", "#commit-sign", "#commit-sign-default",
   "#commit-options", "#commit-options summary", ".commit-options-list", "#commit-allow-empty-option", "#commit-allow-empty-note", ".commit-sidebar", "#commit-submit", "#commit-blocked"];
+// The hook feedback of the footer and what sits around it.
+const hookParts = [".commit-footer", ".commit-hook-feedback", "#commit-hook-status", "#commit-hook-status .icon", "#commit-hook-consequence", "#commit-hook-actions",
+  "#commit-hook-stop", "#commit-hook-retry", "#commit-hook-skip", "#commit-hooks", "#commit-hook-log", "#commit-confirm", "#commit-confirm-skip", "#commit-cancel-skip",
+  "#commit-blocked", "#commit-command-details", ".commit-actions", "#commit-cancel", "#commit-submit"];
+// App path and the board's demo event that lead to the same state, and what to do once the composer is open.
+const hookStates = [
+  { name: "running", path: "/demo/commit/slow", demo: "Hook runs long", waitMs: 3800, ready: () => !document.querySelector("#commit-hook-stop").hidden },
+  { name: "failed", path: "/demo/commit/hook", demo: "Hook fails (pre-commit)", waitMs: 1500, ready: () => !document.querySelector("#commit-hook-retry").hidden },
+  { name: "question", path: "/demo/commit/hook", demo: "Hook fails (pre-commit)", waitMs: 1500, ready: () => !document.querySelector("#commit-hook-retry").hidden, then: "question" },
+];
 const measure = (selectors, names) => selectors.map((selector) => {
   const el = document.querySelector(selector);
   if (!el) return [selector, null];
@@ -122,7 +134,40 @@ await inChrome(async ({ open, size, ev, call }) => {
     const boardOptions = await ev(measure, optionParts, props);
     await shot(`board-${theme}-composer-options`);
 
+    // The hook states: the app on its own mock path, the board through its demo event; the same draft and the same clicks.
+    const hooks = [];
+    for (const state of hookStates) {
+      await open(resolve("ui/dist-mock/index.html"), `?theme=${theme}`);
+      await ev((path) => { document.querySelector("#repo-path").value = path; document.querySelector(".path-form").requestSubmit(); }, state.path);
+      for (let i = 0; i < 80 && !(await ev(() => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden)); i++) await wait(50);
+      await ev(() => document.querySelector("#commit-open").click());
+      await wait(300);
+      await ev(draftIn);
+      await ev(() => document.querySelector("#commit-submit").click());
+      for (let i = 0; i < 80 && !(await ev(state.ready)); i++) await wait(50);
+      if (state.then === "question") { await ev(() => document.querySelector("#commit-hook-skip").click()); await wait(200); }
+      await wait(200);
+      const appHooks = await ev(measure, hookParts, props);
+      await shot(`app-${theme}-composer-hooks-${state.name}`);
+
+      await open(resolve("design/evolgit-desktop/01-workbench.html"), `?theme=${theme}`);
+      await wait(500);
+      await ev(() => document.querySelector("#stage-0").click());
+      await wait(700);
+      await demoEvent(ev, state.demo);
+      await ev(() => document.querySelector("#commit-open").click());
+      await wait(300);
+      await ev(draftIn);
+      await ev(() => document.querySelector("#commit-submit").click());
+      await wait(state.waitMs);
+      if (state.then === "question") { await wait(700); await ev(() => document.querySelector("#commit-hook-skip").click()); await wait(200); }
+      const boardHooks = await ev(measure, hookParts, props);
+      await shot(`board-${theme}-composer-hooks-${state.name}`);
+      hooks.push(...report(`Composer, hooks ${state.name}`, appHooks, boardHooks));
+    }
+
     const rows = [
+      ...hooks,
       ...report("Commits column", appColumn, boardColumn),
       ...report("Composer, Command closed", appComposer, boardComposer),
       ...report("Composer, Command open", appCommand, boardCommand),

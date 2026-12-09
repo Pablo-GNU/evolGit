@@ -1,5 +1,6 @@
 import type { CommitContextDto, CommitFinalDto, CommitPlanDto, IpcError } from "../ipc/types";
 import type { CommitDraft } from "./drafts";
+import { failedLog, liveText, type HookLog } from "./hook-log";
 import { errorMessage } from "./messages";
 import { changeRow, type StatusRow } from "./status";
 
@@ -17,10 +18,10 @@ export function subjectCounter(subject: string): SubjectCounter {
 
 // The first cause that blocks the commit, or "" when nothing does. `allowEmpty` is the effective one (see commitPlan).
 export function commitBlocked(input: {
-  running: boolean; confirming: boolean; amend: boolean; tipChanged: boolean; stagedTotal: number; allowEmpty: boolean; subject: string;
+  running: boolean; confirming: "" | "skip" | "commit"; amend: boolean; tipChanged: boolean; stagedTotal: number; allowEmpty: boolean; subject: string;
 }): string {
   if (input.running) return "Commit in progress";
-  if (input.confirming) return "Confirm whether to skip hooks";
+  if (input.confirming !== "") return "Confirm whether to skip hooks";
   if (input.amend && input.tipChanged) return "Branch tip changed. Turn Amend off and on to load the new commit.";
   if (!input.amend && input.stagedTotal === 0 && !input.allowEmpty) return "Stage changes to commit";
   return input.subject.trim() ? "" : "Enter a commit subject";
@@ -58,18 +59,24 @@ export interface CommitOutcome {
   icon: "check" | "alert";
   status: string;
   consequence?: string;
-  // Git's retained output or the explanation of a refusal, shown with its line breaks.
+  // Git's output or the explanation of a refusal, shown with its line breaks.
   detail?: { label: string; text: string };
   // The staged set or HEAD differ from what was reviewed: read the staged changes again.
   refresh: boolean;
+  // Retry (#commit-hook-retry) and Commit without hooks… (#commit-hook-skip) are offered.
+  retry: boolean;
+  withoutHooks: boolean;
   // What the live region speaks.
   announcement: string;
 }
 
 const shortOid = (oid: string) => oid.slice(0, 7);
-function outcome(fields: Omit<CommitOutcome, "announcement" | "refresh"> & { refresh?: boolean }): CommitOutcome {
-  const { refresh = false, ...rest } = fields;
-  return { ...rest, refresh, announcement: rest.consequence ? `${rest.status} ${rest.consequence}` : rest.status };
+type Fields = Omit<CommitOutcome, "announcement" | "refresh" | "retry" | "withoutHooks"> & Partial<Pick<CommitOutcome, "refresh" | "retry" | "withoutHooks">>;
+// A commit that went through reads "status · notice" (the board's feedback); a refusal reads "status consequence".
+function outcome(fields: Fields): CommitOutcome {
+  const { refresh = false, retry = false, withoutHooks = false, ...rest } = fields;
+  const joined = rest.consequence ? `${rest.status}${rest.committed ? " ·" : ""} ${rest.consequence}` : rest.status;
+  return { ...rest, refresh, retry, withoutHooks, announcement: joined };
 }
 
 export function errorOutcome(error: IpcError): CommitOutcome {
@@ -77,15 +84,42 @@ export function errorOutcome(error: IpcError): CommitOutcome {
   return outcome({
     committed: false, icon: "alert", status: message.title, ...(message.hint && { consequence: message.hint }),
     detail: { label: "Details", text: message.detail }, refresh: error.code === "stale_snapshot",
+    // A busy index is the one refusal a plain second try can fix.
+    retry: error.code === "index_locked",
   });
 }
 
-// What the editor says when the commit ends. `amendedFrom` is the short sha of the commit an amend replaced, and `signed`
-// whether the attempt asked for a signature: a refused signature is a refusal of the commit and never reads as success.
-// Only the finished events of the wire are handled; hook names and per-hook states are T11's.
-export function commitOutcome(result: CommitFinalDto, attempt: { amendedFrom: string | undefined; signed: boolean }): CommitOutcome {
+export interface Attempt {
+  // The short sha of the commit an amend replaced.
+  amendedFrom: string | undefined;
+  // The attempt asked for a signature, and for the hooks to be skipped.
+  signed: boolean;
+  skipHooks: boolean;
+  // What was streamed while it ran.
+  log: HookLog;
+}
+
+// What the editor says while a commit runs (the board's #commit-hook-status, and whether #commit-hook-stop shows). The
+// IPC names no hook and says nothing about hooks that do not exist, so "Running hooks…" stands for the whole run of a
+// commit whose hooks are not skipped. A signed commit says it may wait for the signature: Cancel stops it there, and
+// there is no Stop.
+export function runningView(run: { signed: boolean; skipHooks: boolean; stopping: boolean; lock: string | undefined }):
+{ status: { icon: "terminal" | "info"; text: string } | undefined; stop: boolean } {
+  if (run.stopping) return { status: { icon: "info", text: "Stopping the commit…" }, stop: false };
+  if (run.lock !== undefined) return { status: { icon: "info", text: run.lock }, stop: !run.signed };
+  if (run.signed) {
+    return { status: { icon: "info", text: "Waiting for signing. If Git needs a passphrase or key, Cancel stops the commit." }, stop: false };
+  }
+  return { status: run.skipHooks ? undefined : { icon: "terminal", text: "Running hooks…" }, stop: true };
+}
+
+// What the editor says when the commit ends. Only the finished events of the wire are handled.
+export function commitOutcome(result: CommitFinalDto, attempt: Attempt): CommitOutcome {
+  const skipped = attempt.skipHooks ? " · hooks skipped" : "";
   const named = (verb: string, sha: string | undefined) => (attempt.amendedFrom
-    ? `Amended ${attempt.amendedFrom}${sha ? ` → ${sha}` : ""}` : `${verb}${sha ? ` ${sha}` : ""}`);
+    ? `Amended ${attempt.amendedFrom}${sha ? ` → ${sha}` : ""}` : `${verb}${sha ? ` ${sha}` : ""}`) + skipped;
+  const streamed = liveText(attempt.log);
+  const output = streamed ? { detail: { label: "Hook output", text: streamed } } : {};
   switch (result.outcome) {
     case "committed": {
       const notes = [
@@ -94,36 +128,40 @@ export function commitOutcome(result: CommitFinalDto, attempt: { amendedFrom: st
       ];
       return outcome({
         committed: true, icon: "check", status: named("Committed", result.head.state === "commit" ? shortOid(result.head.oid) : undefined),
-        ...(notes.length > 0 && { consequence: notes.join(" ") }),
+        ...(notes.length > 0 && { consequence: notes.join(" ") }), ...output,
       });
     }
     case "rewordChangedTree":
       return outcome({
         committed: true, icon: "alert", status: named("Committed", shortOid(result.newHead)),
-        consequence: "A hook changed the files of the commit. Nothing was undone.",
+        consequence: "A hook modified files while committing. Check what the commit contains.", ...output,
       });
     case "failed": {
-      const { stdout, stderr, truncated } = result.output;
-      const output = [stdout, stderr].filter((part) => part !== "")
-        .reduce((all, part) => (all === "" || all.endsWith("\n") ? all + part : `${all}\n${part}`), "");
-      const text = truncated && output ? `… earlier output was dropped\n${output}` : output;
+      const text = failedLog(attempt.log, result.output);
       return outcome({
         committed: false, icon: "alert", status: `Git refused the commit${result.code === undefined ? "" : ` (exit ${result.code})`}`,
         consequence: attempt.signed ? "Nothing was committed. Signing was on: check the output for the signature error." : "Nothing was committed",
-        ...(text && { detail: { label: "Output", text } }),
+        ...(text && { detail: { label: "Hook output", text } }),
+        retry: true,
+        // A failed signed commit may have failed in the signature, which skipping hooks does not fix.
+        withoutHooks: !attempt.skipHooks && !attempt.signed,
       });
     }
     case "cancelled": {
+      const stopped = attempt.signed || attempt.skipHooks ? "Commit stopped" : "Hook stopped";
+      if (result.headMoved === false && !result.indexChanged) {
+        return outcome({ committed: false, icon: "alert", status: `${stopped}. Nothing was committed.`, ...output });
+      }
       const head = result.headMoved === undefined ? "EvolGit could not read whether HEAD moved."
         : result.headMoved ? "HEAD moved before Git stopped: check the history before committing again." : "Nothing was committed";
       return outcome({
-        committed: false, icon: "alert", status: "Commit stopped",
+        committed: false, icon: "alert", status: stopped, ...output,
         consequence: result.indexChanged ? `${head}${head.endsWith(".") ? "" : "."} The staged files changed: review them before committing again.` : head,
       });
     }
     case "cancelIncomplete":
       return outcome({
-        committed: false, icon: "alert", status: "Commit stopped, but Git may not have stopped completely",
+        committed: false, icon: "alert", status: "Commit stopped, but Git may not have stopped completely", ...output,
         consequence: "Part of Git's process tree may still be running, and the commit may exist. Check the history before committing again.",
       });
     case "error":
