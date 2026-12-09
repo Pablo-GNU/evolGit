@@ -45,6 +45,16 @@ const settled = (ev) => until(ev, () => !document.querySelector("#enable-confirm
 const rowHas = (ev, name, text) => until(ev, (n, t) =>
   [...document.querySelectorAll(".wsl-row")].find((r) => r.querySelector("h4")?.textContent === n)?.textContent.includes(t), name, text);
 
+// The commit composer opens from the trigger the board has; text is typed by setting the value and sending `input`.
+const composer = async (ev, path) => {
+  await open(ev, path);
+  await click(ev, "#commit-open");
+  await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
+};
+const typeInto = (ev, selector, text) => ev((s, t) => {
+  const field = document.querySelector(s); field.value = t; field.dispatchEvent(new Event("input", { bubbles: true }));
+}, selector, text);
+
 const scenarios = [
   ["empty", "", async () => {}],
   ["repository /demo/main (Linux)", "", async (ev) => { await open(ev, "/demo/main"); }],
@@ -132,6 +142,42 @@ const scenarios = [
     await rowHas(ev, "Ubuntu-24.04", "Git: Found");
     await click(ev, "#close-settings");
     await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
+  }],
+  ["commit composer open, nothing typed (blocked on the subject)", "", async (ev) => { await composer(ev, "/demo/main"); }],
+  ["commit composer with a subject, body, co-author chip and Command open", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await typeInto(ev, "#commit-body", "Keep fractional values until rendering.");
+    await typeInto(ev, "#commit-coauthor", "Example User <user@example.invalid>");
+    await click(ev, "#commit-add-coauthor");
+    await typeInto(ev, "#commit-message", "x".repeat(80));
+    await click(ev, "#commit-command-details summary");
+    await until(ev, () => document.querySelector("#commit-command").textContent.includes("commit -F -"));
+  }],
+  ["commit composer with an invalid co-author", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await typeInto(ev, "#commit-coauthor", "Not an email");
+    await click(ev, "#commit-add-coauthor");
+  }],
+  ["commit composer with forty staged files (the list scrolls)", "", async (ev) => { await composer(ev, "/demo/commit/many"); }],
+  ["commit composer, nothing staged", "", async (ev) => { await composer(ev, "/demo/clean"); }],
+  ["commit composer after the hook refused", "", async (ev) => {
+    await composer(ev, "/demo/commit/hook");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Git refused the commit"));
+  }],
+  ["commit composer, identity unset", "", async (ev) => {
+    await composer(ev, "/demo/commit/identity");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Git does not know who you are"));
+  }],
+  ["commit composer while a commit runs", "", async (ev) => {
+    await composer(ev, "/demo/commit/slow");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-blocked")?.textContent.includes("Commit in progress"));
   }],
   ["Linux host", "&host=linux", async (ev) => { await environments(ev); }],
   ["Windows without WSL (Install WSL disabled)", "&host=nowsl", async (ev) => {

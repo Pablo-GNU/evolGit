@@ -46,4 +46,5 @@ export const terminalIcon = () => icon("m4 6 2 2-2 2m4 0h3", box);
 export const settingsIcon = () => icon("M2 4h12M2 8h12M2 12h12M5 2.5v3m6 1v3m-5 1v3");
 export const checkIcon = () => icon("m3 8 3 3 7-7");
 export const infoIcon = () => icon("M8 7.5v3.5M8 5h.01", { cx: "8", cy: "8", r: "6" }, "circle");
+export const alertIcon = () => icon("m8 2 6 11H2Zm0 4v3m0 2h.01");
 export const closeIcon = () => icon("m4 4 8 8m0-8-8 8");

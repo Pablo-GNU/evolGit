@@ -1,3 +1,4 @@
+import { createCommitComposer } from "./components/commit-composer";
 import { createCommitsColumn } from "./components/commits";
 import { createEnableDialog } from "./components/enable-dialog";
 import { createEnvironmentsView } from "./components/environments";
@@ -36,11 +37,29 @@ export function startApp(root: HTMLElement) {
   });
   const sidebar = createSidebar((key) => void select(key));
   const panel = createMainPanel();
-  // Drafts are in memory only; T9 writes them from the composer and T13 owns the remaining settings (D14).
+  // Drafts are in memory only; the composer writes them and T13 owns the remaining settings (D14).
   const drafts = createDraftStore();
-  // The hook where T9 plugs the commit composer. Until then the trigger and Ctrl+Enter reach it and nothing opens.
-  const openComposer = (_opener: HTMLElement): void => {};
-  const commits = createCommitsColumn((opener) => openComposer(opener));
+  // What the Commits column shows for the selected worktree: its status and the commit context the composer opens with.
+  let shownStatus: WorktreeStatusDto | undefined;
+  let shownContext: CommitContextDto | undefined;
+  const composer = createCommitComposer({
+    api: ipc,
+    drafts,
+    onDraft: () => renderCommits(),
+    onContext: (context) => { shownContext = context; renderCommits(); },
+    onCommitted: (outcome) => {
+      // The staged set changed: read the worktree again, then put focus back on the trigger it was hidden under.
+      void loadStatus(`${outcome.announcement.replace(/\.$/, "")}. `).then(() => {
+        if (!commits.trigger.hidden && document.activeElement === document.body) commits.opener.focus({ preventScroll: true });
+      });
+    },
+    announce: (text) => announce(text),
+  });
+  const openComposer = (opener: HTMLElement): void => {
+    if (!repository || !selected || !shownContext) return;
+    composer.open(opener, { repositoryId: repository.id, worktreeRaw: selected, context: shownContext });
+  };
+  const commits = createCommitsColumn(openComposer);
   const locations = h("section", { class: "banners", "aria-label": "Notices" });
   const errors = h("div", { class: "banners" });
   const dialog = createEnableDialog();
@@ -56,7 +75,7 @@ export function startApp(root: HTMLElement) {
   const workspace = h("div", { class: "workspace" }, sidebar.element, commits.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(
-    header.element, locations, errors, workspace, live, settings.element, dialog.element);
+    header.element, locations, errors, workspace, live, settings.element, dialog.element, composer.element);
 
   const announce = (text: string) => { live.textContent = text; };
   const renderNotes = () => {
@@ -76,15 +95,19 @@ export function startApp(root: HTMLElement) {
     worktreeItems(worktrees, raw).find((item) => item.key === raw)?.title ?? "worktree";
 
   // The Working tree row shows while a worktree is selected; the trigger waits for the commit context.
-  const renderCommits = (status?: WorktreeStatusDto, context?: CommitContextDto) => {
+  const renderCommits = () => {
     commits.render(repository && selected
-      ? commitsModel({ ...(status && { status }), ...(context && { context }), draftSubject: drafts.get(repository.id).subject })
+      ? commitsModel({
+        ...(shownStatus && { status: shownStatus }), ...(shownContext && { context: shownContext }),
+        draftSubject: drafts.get(repository.id).subject,
+      })
       : undefined);
   };
 
   async function loadStatus(prefix: string) {
     const current = repository;
     const key = selected;
+    shownStatus = shownContext = undefined;
     if (!current || !key) {
       panel.render(current ? { kind: "message", title: "No worktree selected" } : { kind: "empty" });
       renderCommits();
@@ -102,7 +125,8 @@ export function startApp(root: HTMLElement) {
       return;
     }
     panel.render({ kind: "status", status: result.value });
-    renderCommits(result.value);
+    shownStatus = result.value;
+    renderCommits();
     announce(`${prefix}Showing ${titleOf(key)}: ${changeSummary(result.value)}`);
     const context = await ipc.commitContext(current.id, key);
     if (epoch !== statusEpoch || current !== repository || key !== selected) return;
@@ -111,7 +135,8 @@ export function startApp(root: HTMLElement) {
       if (commitContextErrorBanner(context.error, notes)) showError(context.error, current.root.display);
       return;
     }
-    renderCommits(result.value, context.value);
+    shownContext = context.value;
+    renderCommits();
   }
 
   async function open(typed: string) {
@@ -143,6 +168,7 @@ export function startApp(root: HTMLElement) {
     renderNotes();
     worktrees = [];
     selected = undefined;
+    shownStatus = shownContext = undefined;
     renderCommits();
     const listed = await ipc.listWorktrees(repository.id);
     if (epoch !== listEpoch) return;
@@ -196,6 +222,8 @@ export function startApp(root: HTMLElement) {
   }
 
   document.addEventListener("keydown", (event) => {
+    // The composer is modal: the app's shortcuts stay inert behind it, and Ctrl+Enter is the composer's own.
+    if (composer.isOpen) return;
     if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.key === ",") {
       // Ctrl+, opens and closes Settings, as on the board.
       event.preventDefault();

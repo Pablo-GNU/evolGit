@@ -34,7 +34,7 @@ const conflictWords: Record<ConflictDto["kind"], string> = {
   bothModified: "Both modified",
 };
 
-function change(item: FileChangeDto): StatusRow {
+export function changeRow(item: FileChangeDto): StatusRow {
   const [letter, label] = changeWords[item.kind];
   const base = { key: item.path.raw, letter, label, path: item.path.display };
   if (!item.originalPath) return { ...base, text: base.path };
@@ -51,8 +51,8 @@ const conflict = (item: ConflictDto): StatusRow =>
 export function statusSections(status: WorktreeStatusDto): StatusSection[] {
   const { staged, unstaged, untracked: files, conflicted } = status.groups;
   const sections: StatusSection[] = [
-    { id: "staged", title: "Staged changes", count: staged.length, rows: staged.map(change) },
-    { id: "unstaged", title: "Unstaged changes", count: unstaged.length, rows: unstaged.map(change) },
+    { id: "staged", title: "Staged changes", count: staged.length, rows: staged.map(changeRow) },
+    { id: "unstaged", title: "Unstaged changes", count: unstaged.length, rows: unstaged.map(changeRow) },
     { id: "untracked", title: "Untracked files", count: files.length, rows: files.map(untracked) },
     { id: "conflicted", title: "Conflicts", count: conflicted.length, rows: conflicted.map(conflict) },
   ];
