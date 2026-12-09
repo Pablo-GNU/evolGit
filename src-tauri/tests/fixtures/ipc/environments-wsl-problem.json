@@ -1,0 +1,26 @@
+[
+  {
+    "enabled": true,
+    "hiddenToolOwned": 0,
+    "isDefault": false,
+    "kind": "native",
+    "name": "Windows",
+    "state": "running",
+    "toolOwned": false,
+    "wslProblem": {
+      "code": "wsl_list_failed",
+      "message": "wsl.exe --list --verbose: failed: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED"
+    }
+  },
+  {
+    "agent": {
+      "status": "ready"
+    },
+    "enabled": true,
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "Debian",
+    "state": "other",
+    "toolOwned": false
+  }
+]

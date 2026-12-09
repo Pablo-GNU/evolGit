@@ -22,6 +22,7 @@ import {
   type WarningDto,
   type WorktreeDto,
   type WorktreeStatusDto,
+  type WslProblemDto,
 } from "./types";
 
 type Guard<T> = (value: unknown) => value is T;
@@ -130,6 +131,8 @@ const isAgentStatus: Guard<AgentStatusDto> = (value): value is AgentStatusDto =>
 const u8: Guard<number> = (value): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xff;
 
+const isWslProblem = object<WslProblemDto>({ code: oneOf("wsl_unavailable", "wsl_list_failed"), message: string });
+
 const isEnvironmentEntry = object<EnvironmentEntryDto>({
   name: string,
   kind: oneOf("native", "wsl"),
@@ -144,6 +147,7 @@ const isEnvironmentEntry = object<EnvironmentEntryDto>({
   agentVersion: { optional: string },
   agentUpdateAvailable: { optional: boolean },
   hiddenToolOwned: { optional: u32 },
+  wslProblem: { optional: isWslProblem },
 });
 
 const isPlan = object<Extract<EnableEnvironmentDto, { outcome: "plan" }>>({

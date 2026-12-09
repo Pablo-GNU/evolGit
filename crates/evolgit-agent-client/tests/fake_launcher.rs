@@ -808,3 +808,36 @@ fn an_agent_that_exits_while_idle_is_replaced_at_once_not_reported_ready() {
         "unknown_repository"
     );
 }
+
+/// T4 R4-003: the deadline of a request is end to end. The second request waits
+/// for the first one to finish (the client answers one thing at a time), and
+/// that wait is part of its own time, so two slow requests cannot add up to
+/// more than the request timeout (400 ms here; each answer takes 300 ms).
+#[test]
+fn the_wait_for_another_request_counts_against_the_request_timeout() {
+    let dir = TempDir::new();
+    let launcher = fake(
+        &dir,
+        "hello\nwhile read -r line; do sleep 0.3; reply \"$(rid \"$line\")\" '[]'; done",
+        &[],
+    );
+    let client = quick(launcher);
+    client.ensure_started().unwrap();
+
+    thread::scope(|scope| {
+        let first = scope.spawn(|| client.list_worktrees(&h("r1", 1)));
+        // The first request is in flight and holds the client.
+        thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        let second = client.list_worktrees(&h("r1", 1));
+        assert!(
+            started.elapsed() < Duration::from_millis(400 + 1000),
+            "{:?}",
+            started.elapsed()
+        );
+        let error = second.unwrap_err();
+        assert_eq!(error.code, "agent_failed");
+        assert!(error.message.contains("timed out"), "{}", error.message);
+        assert!(first.join().unwrap().unwrap().is_empty());
+    });
+}

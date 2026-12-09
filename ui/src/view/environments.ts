@@ -95,12 +95,15 @@ export function environmentRows(entries: readonly EnvironmentEntryDto[], pending
   });
 }
 
-export interface HostInfo { name: string; linux: boolean; hidden: number }
+export interface HostInfo { name: string; linux: boolean; hidden: number; problem?: ListProblem }
 
-// The host entry says which computer this is and how many tool-owned distributions the list left out.
+// The host entry says which computer this is, how many tool-owned distributions the list left out and, on a Windows
+// whose WSL could not be listed, why (the list itself is not an error then).
 export function hostOf(entries: readonly EnvironmentEntryDto[]): HostInfo | undefined {
   const host = entries.find((entry) => entry.kind === "native");
-  return host && { name: host.name, linux: host.name === "Linux", hidden: host.hiddenToolOwned ?? 0 };
+  if (!host) return undefined;
+  const problem = host.wslProblem && listProblem(host.wslProblem);
+  return { name: host.name, linux: host.name === "Linux", hidden: host.hiddenToolOwned ?? 0, ...(problem && { problem }) };
 }
 
 // `found` counts every distribution detected, the hidden tool-owned ones included.
@@ -194,11 +197,11 @@ export async function runInstall(
   return done.kind === "done" ? { kind: "installed", environment: done.value.environment } : done;
 }
 
-// What a failed listing means for the Settings section: `wsl_unavailable` is the board's "WSL isn't installed on
+// What a failed WSL listing means for the Settings section: `wsl_unavailable` is the board's "WSL isn't installed on
 // this PC"; `wsl_list_failed` is "WSL couldn't be listed" with the real message. Anything else is a generic error.
 export type ListProblem = { kind: "missing" } | { kind: "failed"; detail: string };
 
-export function listProblem(error: IpcError): ListProblem | undefined {
+export function listProblem(error: { code: string; message: string }): ListProblem | undefined {
   if (error.code === "wsl_unavailable") return { kind: "missing" };
   if (error.code === "wsl_list_failed") return { kind: "failed", detail: error.message };
   return undefined;

@@ -207,11 +207,18 @@ it("installing on a distribution that is not enabled never restarts anything or 
   expect(mock.isEnabled("Ubuntu-24.04")).toBe(false);
 });
 
-it("answers wsl_list_failed with the real message for a Windows whose WSL cannot be listed", async () => {
+it("lists Windows with a wsl_list_failed problem and the real message for a Windows whose WSL cannot be listed", async () => {
   const mock = createMockEnvironments("listfailed", fast);
+  const listed = [{
+    name: "Windows", kind: "native", enabled: true,
+    wslProblem: { code: "wsl_list_failed", message: expect.stringContaining("wsl.exe --list --verbose: failed:") },
+  }];
+  expect(value(await mock.listEnvironments(false))).toMatchObject(listed);
+  expect(value(await mock.listEnvironments(false))).toHaveLength(1);
+  expect(value(await mock.rescanEnvironments(true))).toMatchObject(listed);
+  expect(value(await mock.rescanEnvironments(true))).toHaveLength(1);
+  // Enabling and installing still fail with the reason: there is no listing to plan from.
   const failed = { ok: false, error: { code: "wsl_list_failed", message: expect.stringContaining("wsl.exe --list --verbose: failed:") } };
-  expect(await mock.listEnvironments(false)).toMatchObject(failed);
-  expect(await mock.rescanEnvironments(true)).toMatchObject(failed);
   expect(await mock.enableEnvironment("Debian")).toMatchObject(failed);
   expect(await mock.installAgent("Debian")).toMatchObject(failed);
   // The name alone still decides for tool-owned distributions, before any listing.
@@ -227,10 +234,14 @@ it("repairs an install-needed agent and fails the repair of a failed one with a 
   expect(await mock.enableEnvironment("Arch", arch.confirmation)).toMatchObject({ ok: false, error: { code: "agent_failed" } });
 });
 
-it("answers wsl_unavailable for a Windows without WSL", async () => {
+it("lists Windows with a wsl_unavailable problem for a Windows without WSL", async () => {
   const mock = createMockEnvironments("nowsl", fast);
-  expect(await mock.listEnvironments(false)).toMatchObject({ ok: false, error: { code: "wsl_unavailable" } });
-  expect(await mock.rescanEnvironments(false)).toMatchObject({ ok: false, error: { code: "wsl_unavailable" } });
+  for (const answer of [await mock.listEnvironments(false), await mock.rescanEnvironments(false)]) {
+    expect(value(answer)).toEqual([
+      { name: "Windows", kind: "native", state: "running", isDefault: false, enabled: true, toolOwned: false, hiddenToolOwned: 0,
+        wslProblem: { code: "wsl_unavailable", message: "WSL launcher was not found: wsl.exe" } },
+    ]);
+  }
 });
 
 const installPlan = (answer: InstallAgentDto) => {

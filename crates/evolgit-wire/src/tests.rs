@@ -99,6 +99,8 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
     round_trip::<Vec<EnvironmentEntryDto>>("environments.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments-tool-owned.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments-checked.json");
+    round_trip::<Vec<EnvironmentEntryDto>>("environments-wsl-problem.json");
+    round_trip::<Vec<EnvironmentEntryDto>>("environments-wsl-unavailable.json");
     round_trip::<Vec<EnableEnvironmentDto>>("enable-environment.json");
     round_trip::<Vec<InstallAgentDto>>("install-agent.json");
     round_trip::<Vec<WorktreeDto>>("worktrees.json");

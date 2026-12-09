@@ -27,7 +27,8 @@ use std::{
     ffi::OsString,
     io, mem,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -55,6 +56,8 @@ pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DEFAULT_BACKOFF_INITIAL: Duration = Duration::from_millis(250);
 pub const DEFAULT_BACKOFF_CAP: Duration = Duration::from_secs(5);
 
+/// How often a request that waits for the client checks whether it is free.
+const LOCK_POLL: Duration = Duration::from_millis(2);
 const STDERR_CAPACITY: usize = 8 * 1024;
 /// How much of the stderr tail goes into an error message.
 const STDERR_IN_MESSAGE: usize = 512;
@@ -318,6 +321,24 @@ impl AgentClient {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Waits for the client at most `timeout`; `None` when it stayed busy.
+    fn lock_within(&self, timeout: Duration) -> Option<MutexGuard<'_, Inner>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.inner.try_lock() {
+                Ok(inner) => return Some(inner),
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    thread::sleep(LOCK_POLL.min(left));
+                }
+            }
+        }
+    }
+
     fn inner_mut(&mut self) -> &mut Inner {
         self.inner.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
@@ -328,7 +349,9 @@ impl AgentClient {
         bytes
     }
 
-    /// Returns the result and the session that produced it. A call bound to a
+    /// Returns the result and the session that produced it. The request timeout
+    /// is end to end: the time spent waiting for another request to finish
+    /// counts against it (starting the agent has its own timeout). A call bound to a
     /// session (`Some`) only reaches that same running process: the repository
     /// ids it carries mean nothing to any other one, and a stale handle must
     /// not even cause a restart.
@@ -338,7 +361,21 @@ impl AgentClient {
         method: &str,
         params: Option<Value>,
     ) -> Result<(T, u64), IpcError> {
-        let mut inner = self.lock();
+        let began = Instant::now();
+        let waited_out = || {
+            IpcError::agent_failed(format!(
+                "The EvolGit agent timed out: the request waited {:?} for another one to finish",
+                self.request_timeout
+            ))
+        };
+        let mut inner = self
+            .lock_within(self.request_timeout)
+            .ok_or_else(waited_out)?;
+        // What is left of the request's time once it has the client.
+        let timeout = self.request_timeout.saturating_sub(began.elapsed());
+        if timeout.is_zero() {
+            return Err(waited_out());
+        }
         if let Some(session) = bound_to {
             if inner.session != session || !inner.running() {
                 return Err(IpcError::unknown_repository());
@@ -351,7 +388,7 @@ impl AgentClient {
         let State::Ready(running) = &inner.state else {
             return Err(IpcError::agent_failed("The EvolGit agent is not running"));
         };
-        match request(running, id, method, params, self.request_timeout) {
+        match request(running, id, method, params, timeout) {
             Ok(Reply::Result(value)) => match serde_json::from_value(value) {
                 Ok(result) => {
                     inner.backoff.record_success();

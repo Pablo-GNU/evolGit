@@ -16,7 +16,11 @@
 //! The enabled set is kept for the app session only: the repository has no
 //! settings store yet.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{mpsc, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
 
 use evolgit_agent_client::{
     install_path_hint, list_verbose, AgentBundle, AgentClient, AgentState, Installed, Installer,
@@ -30,11 +34,14 @@ use evolgit_core::{
 use super::{
     dto::{
         AgentStatusDto, EnableEnvironmentDto, EnvironmentEntryDto, EnvironmentKindDto,
-        EnvironmentStateDto, GitDto, InstallAgentDto,
+        EnvironmentStateDto, GitDto, InstallAgentDto, WslProblemDto,
     },
     error::IpcError,
     handlers::{AppState, WslAgents},
 };
+
+/// How long a whole rescan may take, probes included.
+pub(super) const DEFAULT_SCAN_BUDGET: Duration = Duration::from_secs(60);
 
 /// How much of what `wsl.exe` printed goes into an error message.
 const OUTPUT_IN_MESSAGE: usize = 512;
@@ -322,25 +329,30 @@ impl Drop for Enabling<'_> {
 
 /// The environments, from the latest detection (made now if there is none).
 /// Tool-owned distributions (`docker-desktop`...) are left out unless
-/// `include_tool_owned`, enabled or not.
+/// `include_tool_owned`, enabled or not. On a Windows whose WSL cannot be
+/// listed (`wsl_unavailable`, `wsl_list_failed`) Windows is still listed, with
+/// the reason on its entry (`wslProblem`).
 pub fn list_environments(
     state: &AppState,
     include_tool_owned: bool,
 ) -> Result<Vec<EnvironmentEntryDto>, IpcError> {
-    let detected = match state.host {
-        Host::Linux => Vec::new(),
+    let (detected, problem) = match state.host {
+        Host::Linux => (Vec::new(), None),
         Host::Windows => {
             // Listing never runs anything inside a distribution (`wsl.exe
             // --exec` starts a stopped one): what an earlier rescan found is
             // reused, and what it did not find is "not checked".
             let cached = state.environments.lock().detected.clone();
             match cached {
-                Some(detected) => detected,
-                None => detect(state)?.0,
+                Some(detected) => (detected, None),
+                None => match detect(state) {
+                    Ok((detected, _)) => (detected, None),
+                    Err(error) => (Vec::new(), Some(wsl_problem(error)?)),
+                },
             }
         }
     };
-    Ok(entries(state, &detected, include_tool_owned))
+    Ok(entries(state, &detected, include_tool_owned, problem))
 }
 
 /// Runs the detection again, looks for the agent in the running distributions
@@ -350,11 +362,26 @@ pub fn rescan_environments(
     state: &AppState,
     include_tool_owned: bool,
 ) -> Result<Vec<EnvironmentEntryDto>, IpcError> {
-    let detected = match state.host {
-        Host::Linux => Vec::new(),
-        Host::Windows => scan(state, detect(state)?.0),
+    let (detected, problem) = match state.host {
+        Host::Linux => (Vec::new(), None),
+        Host::Windows => match detect(state) {
+            Ok((detected, _)) => (scan(state, detected), None),
+            Err(error) => (Vec::new(), Some(wsl_problem(error)?)),
+        },
     };
-    Ok(entries(state, &detected, include_tool_owned))
+    Ok(entries(state, &detected, include_tool_owned, problem))
+}
+
+/// A listing that failed because of WSL itself is a problem to report next to
+/// the host; any other error stays an error.
+fn wsl_problem(error: IpcError) -> Result<WslProblemDto, IpcError> {
+    match &*error.code {
+        "wsl_unavailable" | "wsl_list_failed" => Ok(WslProblemDto {
+            code: error.code,
+            message: error.message,
+        }),
+        _ => Err(error),
+    }
 }
 
 /// What `enable_environment` and `install_agent` do before they differ.
@@ -482,9 +509,25 @@ pub fn enable_environment(
     let (installer, installed) = install(state, &mut enabling, &distro, &bundle)?;
     distro.state = DistributionState::Running;
     let client = AgentClient::new(installer.launcher(&installed));
-    // The installer already ran the agent once; a failure now shows up as the
-    // agent's status, with its reason.
-    let _ = client.ensure_started();
+    // The installer already ran the agent once. A failure now shows up as the
+    // agent's status, with its reason, unless a client that works is already
+    // serving this distribution: that one stays, with its open repositories,
+    // until a replacement has passed its handshake.
+    if let Err(error) = client.ensure_started() {
+        let serving = state
+            .wsl
+            .get(&distro.name)
+            .is_some_and(|previous| previous.state() == AgentState::Ready);
+        if serving {
+            return Err(IpcError::new(
+                &error.code,
+                format!(
+                    "{} (the agent that was already running stays in use)",
+                    error.message
+                ),
+            ));
+        }
+    }
     enabling.register(&state.wsl, client, generation)?;
     state.revoke(&distro.name)?;
     drop(enabling);
@@ -556,6 +599,11 @@ fn restart_unusable_client(
     let client = AgentClient::new(installer.launcher(installed));
     // As in an enabling: a failure shows up as the agent's status.
     let _ = client.ensure_started();
+    // The old client may have recovered while this one started: one that works
+    // is not replaced.
+    if old.state() == AgentState::Ready {
+        return;
+    }
     state.wsl.restart(distro, &old, client);
 }
 
@@ -607,8 +655,16 @@ fn open_bundle(state: &AppState) -> Result<AgentBundle, IpcError> {
 
 /// Runs `wsl.exe --list --verbose` and remembers the result.
 fn detect(state: &AppState) -> Result<(Vec<Distribution>, u64), IpcError> {
+    detect_within(state, DEFAULT_REQUEST_TIMEOUT)
+}
+
+/// `detect`, with the listing killed after `timeout`.
+fn detect_within(
+    state: &AppState,
+    timeout: Duration,
+) -> Result<(Vec<Distribution>, u64), IpcError> {
     let program = &state.wsl_program;
-    let output = list_verbose(&program.program, &program.prefix, DEFAULT_REQUEST_TIMEOUT)?;
+    let output = list_verbose(&program.program, &program.prefix, timeout)?;
     let printed = if output.stdout.is_empty() {
         &output.stderr
     } else {
@@ -655,7 +711,15 @@ fn scan(state: &AppState, detected: Vec<Distribution>) -> Vec<Distribution> {
 /// probe is due, so each probe is preceded by a listing of its own: only a
 /// distribution that listing reports as Running is looked at. Only
 /// `rescan_environments` calls this; a cached detection never leads to a probe.
+///
+/// The whole scan has `state.scan_budget`. When it is spent the rest is left
+/// unchecked (reported "not checked") and this returns, also while a probe is
+/// still running: that probe works on its own thread, ends by its own command
+/// deadlines (which never exceed what was left of the budget when it began) and
+/// its late result is dropped.
 fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64) {
+    let began = Instant::now();
+    let left = || state.scan_budget.saturating_sub(began.elapsed());
     for distro in snapshot {
         let name = &distro.name;
         if distro.state != DistributionState::Running
@@ -666,16 +730,36 @@ fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64) {
         {
             continue;
         }
-        let running = detect(state).is_ok_and(|(fresh, _)| is_running(&fresh, name));
+        let remaining = left();
+        if remaining.is_zero() {
+            return;
+        }
+        let listing = remaining.min(DEFAULT_REQUEST_TIMEOUT);
+        let running =
+            detect_within(state, listing).is_ok_and(|(fresh, _)| is_running(&fresh, name));
+        let remaining = left();
         if !running {
             continue;
         }
+        if remaining.is_zero() {
+            return;
+        }
         let program = &state.wsl_program;
-        let installer = Installer::via(&program.program, &program.prefix, name, AGENT_VERSION);
-        let probe = match installer.installed_version() {
-            Ok(Some(version)) => Probe::Installed(version),
-            Ok(None) => Probe::NotInstalled,
-            Err(_) => Probe::Failed,
+        let installer = Installer::via(&program.program, &program.prefix, name, AGENT_VERSION)
+            .with_timeouts(
+                remaining.min(DEFAULT_REQUEST_TIMEOUT),
+                remaining.min(DEFAULT_REQUEST_TIMEOUT),
+            );
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(installer.installed_version());
+        });
+        let probe = match result.recv_timeout(remaining) {
+            Ok(Ok(Some(version))) => Probe::Installed(version),
+            Ok(Ok(None)) => Probe::NotInstalled,
+            Ok(Err(_)) => Probe::Failed,
+            // The budget ended with this probe still running.
+            Err(_) => return,
         };
         let mut inner = state.environments.lock();
         // A scan that began meanwhile knows better, and so does a detection
@@ -700,6 +784,7 @@ fn entries(
     state: &AppState,
     detected: &[Distribution],
     include_tool_owned: bool,
+    wsl_problem: Option<WslProblemDto>,
 ) -> Vec<EnvironmentEntryDto> {
     let host = match state.host {
         Host::Windows => "Windows",
@@ -750,6 +835,7 @@ fn entries(
         agent_version: None,
         agent_update_available: None,
         hidden_tool_owned: Some(hidden),
+        wsl_problem,
     }];
     entries.extend(rest);
     entries
@@ -796,6 +882,7 @@ fn wsl_entry(
             .map(|version| version != AGENT_VERSION),
         agent_version: facts.version,
         hidden_tool_owned: None,
+        wsl_problem: None,
     }
 }
 

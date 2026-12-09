@@ -385,6 +385,29 @@ describe("list problems", () => {
   });
 });
 
+describe("the WSL problem of the host entry", () => {
+  const host = { name: "Windows", kind: "native", state: "running", isDefault: false, enabled: true, toolOwned: false, hiddenToolOwned: 0 } as const;
+  const message = "wsl.exe --list --verbose: failed: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED";
+
+  it("is the board's WSL missing state for wsl_unavailable and WSL not listable for wsl_list_failed, with the real message", () => {
+    expect(hostOf([{ ...host, wslProblem: { code: "wsl_unavailable", message: "WSL launcher was not found: wsl.exe" } }]))
+      .toMatchObject({ name: "Windows", problem: { kind: "missing" } });
+    expect(hostOf([{ ...host, wslProblem: { code: "wsl_list_failed", message } }]))
+      .toMatchObject({ problem: { kind: "failed", detail: message } });
+  });
+
+  it("is absent when WSL listed fine and on a Linux host", () => {
+    expect(hostOf([host])?.problem).toBeUndefined();
+    expect(hostOf([{ ...host, name: "Linux" }])?.problem).toBeUndefined();
+  });
+
+  it("still yields the rows of the entries that were listed beside it", () => {
+    const debian = { name: "Debian", kind: "wsl", state: "other", isDefault: false, enabled: true, toolOwned: false, agent: { status: "ready" } } as const;
+    const entries = [{ ...host, wslProblem: { code: "wsl_list_failed", message } }, debian] as const;
+    expect(environmentRows(entries, new Set()).map((row) => row.name)).toEqual(["Debian"]);
+  });
+});
+
 describe("environment label", () => {
   const native = { kind: "native" } as const;
   it("names the distribution for a WSL repository", () => {

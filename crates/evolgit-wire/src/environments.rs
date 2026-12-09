@@ -89,6 +89,20 @@ pub struct EnvironmentEntryDto {
     /// of this answer because they were not asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden_tool_owned: Option<u32>,
+    /// Only on the host entry of a Windows whose WSL could not be listed: why
+    /// (`wsl_unavailable` or `wsl_list_failed`). The host and the distributions
+    /// that are enabled are still listed; the problem rides on the host entry
+    /// because the answer is a list and cannot gain a field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wsl_problem: Option<WslProblemDto>,
+}
+
+/// Why WSL could not be listed: a stable IPC error code and its message.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WslProblemDto {
+    /// `wsl_unavailable` (no `wsl.exe`) or `wsl_list_failed` (it failed).
+    pub code: String,
+    pub message: String,
 }
 
 /// The answer of `enable_environment`: the plan when the call carried no valid

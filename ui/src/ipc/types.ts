@@ -66,6 +66,16 @@ export interface EnvironmentEntryDto {
   agentUpdateAvailable?: boolean;
   // Only on the host entry: tool-owned distributions left out because they were not asked for.
   hiddenToolOwned?: number;
+  // Only on the host entry of a Windows whose WSL could not be listed: the host (and any enabled distribution) is
+  // still listed, and this says why the rest is missing. It is not an error of the call.
+  wslProblem?: WslProblemDto;
+}
+
+// `wsl_unavailable`: there is no wsl.exe (the board's "WSL isn't installed on this PC"); `wsl_list_failed`: it exists
+// but listing failed, and `message` is its real output (the board's "WSL couldn't be listed").
+export interface WslProblemDto {
+  code: "wsl_unavailable" | "wsl_list_failed";
+  message: string;
 }
 
 // enable_environment answers with the plan when the call carried no valid confirmation

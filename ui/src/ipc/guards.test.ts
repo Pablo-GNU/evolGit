@@ -3,6 +3,8 @@ import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-envi
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import environmentsToolOwned from "../../../src-tauri/tests/fixtures/ipc/environments-tool-owned.json";
 import environmentsChecked from "../../../src-tauri/tests/fixtures/ipc/environments-checked.json";
+import environmentsWslProblem from "../../../src-tauri/tests/fixtures/ipc/environments-wsl-problem.json";
+import environmentsWslUnavailable from "../../../src-tauri/tests/fixtures/ipc/environments-wsl-unavailable.json";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import linked from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
@@ -63,6 +65,21 @@ describe("Rust IPC fixtures", () => {
     expect(new Set(statuses)).toEqual(
       new Set([undefined, "ready", "not_enabled", "not_checked", "install_needed", "starting", "failed"]),
     );
+  });
+
+  it.each([...environmentsWslProblem, ...environmentsWslUnavailable])("accepts $name of a listing where WSL could not be listed", (fixture) => {
+    expect(parseEnvironmentEntryDto(fixture)).toEqual(fixture);
+  });
+
+  it("carries the WSL problem on the host entry only as a stable code and a message", () => {
+    const host = environmentsWslProblem.find((entry) => entry.name === "Windows");
+    if (!host) throw new Error("the fixture has no host entry");
+    expect(host.wslProblem).toMatchObject({ code: "wsl_list_failed", message: expect.stringContaining("wsl.exe --list --verbose") });
+    expect(environmentsWslUnavailable[0]?.wslProblem).toMatchObject({ code: "wsl_unavailable" });
+    expect(() => parseEnvironmentEntryDto({ ...host, wslProblem: { code: "internal_error", message: "x" } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...host, wslProblem: { code: "wsl_list_failed" } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...host, wslProblem: { code: "wsl_list_failed", message: "x", extra: 1 } })).toThrow();
+    expect(() => parseEnvironmentEntryDto({ ...host, wslProblem: "wsl_list_failed" })).toThrow();
   });
 
   it.each(environmentsChecked)("accepts checked environment $name", (fixture) => {

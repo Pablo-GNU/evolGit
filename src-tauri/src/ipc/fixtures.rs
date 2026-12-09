@@ -21,7 +21,7 @@ use super::{
     dto::{
         AgentStatusDto, BranchDto, BranchHeadDto, EnableEnvironmentDto, EnvironmentDto,
         EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto, InstallAgentDto,
-        RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto,
+        RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto, WslProblemDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -283,6 +283,7 @@ fn wsl_entry(
         agent_version: None,
         agent_update_available: None,
         hidden_tool_owned: None,
+        wsl_problem: None,
     }
 }
 
@@ -339,6 +340,7 @@ fn environment_fixtures() {
         agent_version: None,
         agent_update_available: None,
         hidden_tool_owned: Some(1),
+        wsl_problem: None,
     };
     let environments = vec![
         host.clone(),
@@ -395,7 +397,7 @@ fn environment_fixtures() {
         vec![
             EnvironmentEntryDto {
                 hidden_tool_owned: Some(0),
-                ..host
+                ..host.clone()
             },
             // Running, checked, nothing installed: not enabled and no version.
             wsl_entry("Debian", Running, 2, true, false, NotEnabled),
@@ -409,6 +411,36 @@ fn environment_fixtures() {
             // Stopped: not checked, because checking would start it.
             wsl_entry("Gentoo", Stopped, 2, false, false, NotChecked),
         ],
+    );
+    // WSL could not be listed: the host is still listed, with the reason on its entry.
+    assert_fixture(
+        "environments-wsl-problem.json",
+        vec![
+            EnvironmentEntryDto {
+                hidden_tool_owned: Some(0),
+                wsl_problem: Some(WslProblemDto {
+                    code: "wsl_list_failed".into(),
+                    message: "wsl.exe --list --verbose: failed: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED".into(),
+                }),
+                ..host.clone()
+            },
+            // Enabled earlier, so still listed (and still able to be turned off).
+            EnvironmentEntryDto {
+                wsl_version: None,
+                ..wsl_entry("Debian", Other, 2, false, true, Ready)
+            },
+        ],
+    );
+    assert_fixture(
+        "environments-wsl-unavailable.json",
+        vec![EnvironmentEntryDto {
+            hidden_tool_owned: Some(0),
+            wsl_problem: Some(WslProblemDto {
+                code: "wsl_unavailable".into(),
+                message: "WSL launcher was not found: wsl.exe".into(),
+            }),
+            ..host
+        }],
     );
     // Installing the agent enables nothing: the environment stays not enabled.
     assert_fixture(

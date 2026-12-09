@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
     },
+    time::Duration,
 };
 
 use evolgit_agent_client::{AgentClient, RepositoryHandle};
@@ -24,7 +25,7 @@ use evolgit_wire::input::{check_repository_path, decode_worktree_path};
 
 use super::{
     dto::{EnvironmentDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
-    environments::Environments,
+    environments::{Environments, DEFAULT_SCAN_BUDGET},
     error::IpcError,
 };
 
@@ -119,6 +120,8 @@ pub struct AppState {
     /// enabled environments lives for the app session only: there is no settings
     /// store in this repository yet.
     pub(super) environments: Environments,
+    /// The time a whole rescan may take, probes included.
+    pub(super) scan_budget: Duration,
     repos: Mutex<HashMap<RepositoryId, Entry>>,
     next_id: AtomicU64,
 }
@@ -141,6 +144,7 @@ impl AppState {
             },
             agent_bundle: None,
             environments: Environments::default(),
+            scan_budget: DEFAULT_SCAN_BUDGET,
             repos: Mutex::default(),
             next_id: AtomicU64::new(1),
         }
@@ -168,6 +172,12 @@ impl AppState {
             program: program.into(),
             prefix: prefix.into_iter().map(Into::into).collect(),
         };
+        self
+    }
+
+    /// How long one `rescan_environments` may take in all (60 s by default).
+    pub fn with_scan_budget(mut self, budget: Duration) -> Self {
+        self.scan_budget = budget;
         self
     }
 

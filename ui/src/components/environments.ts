@@ -2,7 +2,7 @@ import { h } from "../dom";
 import type { IpcClient } from "../ipc";
 import type { EnvironmentEntryDto, IpcError } from "../ipc/types";
 import {
-  environmentRows, hostOf, listProblem, runEnable, runInstall, scanStatus, type ConfirmPurpose, type EnablePlan,
+  environmentRows, hostOf, runEnable, runInstall, scanStatus, type ConfirmPurpose, type EnablePlan,
   type EnvironmentRow, type ListProblem,
 } from "../view/environments";
 import { errorMessage } from "../view/messages";
@@ -140,11 +140,9 @@ export function createEnvironmentsView(deps: EnvironmentsDeps) {
     loaded = true;
     if (result.ok) {
       entries = result.value;
-      problem = undefined;
+      // A Windows whose WSL cannot be listed still answers: its host entry says why.
+      problem = hostOf(entries)?.problem;
       deps.onEntries(entries);
-    } else if (listProblem(result.error)) {
-      entries = [];
-      problem = listProblem(result.error);
     } else {
       showError(result.error);
     }

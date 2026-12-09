@@ -41,7 +41,12 @@ export HOME="$state/home"
 [ -e "$state/probe-fails" ] && [ "$1" = printenv ] && { echo "wsl: could not run printenv" >&2; exit 1; }
 [ -e "$state/fail-$1" ] && { echo "$1: it failed" >&2; exit 1; }
 # Starting the installed agent fails; the installer's own probe of the staged file does not.
-case "$1" in */evolgit-agent) [ -e "$state/fail-launch" ] && { echo "launch: it failed" >&2; exit 1; } ;; esac
+case "$1" in */evolgit-agent)
+  [ -e "$state/fail-launch" ] && { echo "launch: it failed" >&2; exit 1; }
+  # Launches fail once this many have succeeded (the installer's own probe is one).
+  [ -e "$state/fail-launch-after" ] && { n=$(cat "$state/launches" 2>/dev/null || echo 0); echo $((n + 1)) > "$state/launches"; [ "$n" -ge "$(cat "$state/fail-launch-after")" ] && { echo "launch: it failed" >&2; exit 1; }; }
+  [ -e "$state/gate-launch" ] && { touch "$state/reached-launch"; while [ ! -e "$state/release-launch" ]; do sleep 0.01; done; } ;;
+esac
 # The gate holds the printenv of the distribution it names, or of any if it is empty.
 if [ -e "$state/gate" ] && [ "$1" = printenv ] && { [ ! -s "$state/gate" ] || [ "$distro" = "$(cat "$state/gate")" ]; }; then
   touch "$state/reached"
@@ -485,6 +490,7 @@ fn a_linux_host_has_only_linux_and_never_runs_wsl() {
         assert_eq!(names(&entries), ["Linux"]);
         assert_eq!(entries[0].kind, EnvironmentKindDto::Native);
         assert!(entries[0].enabled);
+        assert_eq!(entries[0].wsl_problem, None);
     }
     assert_code(
         enable_environment(&state, "Debian".into(), None),
@@ -506,28 +512,88 @@ fn the_list_is_the_last_detection_and_rescan_runs_it_again() {
     assert_eq!(list_environments(&state, false).unwrap().len(), 2);
 }
 
+/// T6a R4-006: a Windows whose WSL cannot be listed still lists Windows, and the
+/// problem rides on the host entry, apart from the entries.
 #[test]
-fn a_failing_or_unreadable_listing_is_an_explicit_error() {
+fn a_failing_or_unreadable_listing_still_lists_windows_and_reports_the_problem_on_it() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
     fs::write(fake.state().join("list-fails"), "").unwrap();
     // wsl.exe exists and answered with a failure: not "WSL is missing".
-    let error = list_environments(&state, false).unwrap_err();
-    assert_eq!(error.code, "wsl_list_failed");
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(names(&entries), ["Windows"]);
+    let problem = entries[0].wsl_problem.clone().unwrap();
+    assert_eq!(problem.code, "wsl_list_failed");
     assert!(
-        error.message.contains("service is not running"),
+        problem.message.contains("service is not running"),
         "{}",
-        error.message
+        problem.message
     );
+    assert_eq!(entries[0].hidden_tool_owned, Some(0));
+    assert!(entries[0].enabled);
 
     fs::remove_file(fake.state().join("list-fails")).unwrap();
     fs::write(fake.state().join("list.bin"), [0xFF, 0xFE, 0x41]).unwrap();
-    assert_code(rescan_environments(&state, false), "wsl_list_failed");
+    let entries = rescan_environments(&state, false).unwrap();
+    assert_eq!(names(&entries), ["Windows"]);
+    assert_eq!(
+        entries[0].wsl_problem.clone().unwrap().code,
+        "wsl_list_failed"
+    );
+
+    // The failure is not remembered: once WSL lists again, so does the next list.
+    fake.list(LISTING);
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(
+        names(&entries),
+        ["Windows", "Debian", "Ubuntu-24.04", "kali-linux"]
+    );
+    assert!(entries.iter().all(|entry| entry.wsl_problem.is_none()));
 
     let missing = AppState::default()
         .with_host(Host::Windows)
         .with_wsl_program("/evolgit-no-such-wsl", Vec::<String>::new());
-    assert_code(list_environments(&missing, false), "wsl_unavailable");
+    for entries in [
+        list_environments(&missing, false).unwrap(),
+        rescan_environments(&missing, false).unwrap(),
+    ] {
+        assert_eq!(names(&entries), ["Windows"]);
+        assert_eq!(
+            entries[0].wsl_problem.clone().unwrap().code,
+            "wsl_unavailable"
+        );
+    }
+    // Enabling still says why, as an error.
+    assert_code(
+        enable_environment(&missing, "Debian".into(), None),
+        "wsl_unavailable",
+    );
+}
+
+#[test]
+fn a_distribution_that_was_enabled_stays_listed_while_wsl_cannot_be_listed() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    enable(&state, "Debian");
+    fs::write(fake.state().join("list-fails"), "").unwrap();
+
+    let entries = rescan_environments(&state, false).unwrap();
+
+    assert_eq!(names(&entries), ["Windows", "Debian"]);
+    assert_eq!(
+        entries[0].wsl_problem.clone().unwrap().code,
+        "wsl_list_failed"
+    );
+    assert!(entry(&entries, "Debian").enabled);
+    assert_eq!(entry(&entries, "Debian").wsl_problem, None);
+    // It can still be turned off.
+    disable_environment(&state, "Debian".into()).unwrap();
+    let entries = rescan_environments(&state, false).unwrap();
+    assert_eq!(names(&entries), ["Windows"]);
+    assert_eq!(
+        entries[0].wsl_problem.clone().unwrap().code,
+        "wsl_list_failed"
+    );
 }
 
 #[test]
@@ -1978,4 +2044,147 @@ fn a_scan_asks_again_before_each_probe_and_never_probes_a_distribution_that_stop
     let alpine = entry(&entries, "Alpine");
     assert_eq!(alpine.agent, Some(AgentStatusDto::NotChecked));
     assert_eq!(alpine.state, EnvironmentStateDto::Stopped);
+}
+
+/// T6e first review R4-003: the whole rescan has a time budget. Debian's probe
+/// hangs (the gate holds its `printenv`); once the budget is spent the rescan
+/// returns, Alpine, which was still to be looked at, is never touched, and both
+/// read "not checked". The release guard is inside the scope, so a failing
+/// assertion cannot leave the probe waiting; the wait for the answer is bounded.
+#[test]
+fn a_rescan_has_a_total_time_budget_and_reports_the_rest_not_checked() {
+    let listing = "  NAME      STATE           VERSION\r\n\
+        * Debian    Running         2\r\n  \
+        Alpine    Running         2\r\n";
+    let fake = Fake::new(listing);
+    leave_installed(&fake, "0.0.9");
+    let state = fake.app().with_scan_budget(Duration::from_millis(400));
+    fs::write(fake.state().join("gate"), "").unwrap();
+
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(|| {
+            let done = done;
+            let _ = done.send(rescan_environments(&state, false));
+        });
+        let started = std::time::Instant::now();
+        let entries = answer
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the rescan outlived its budget")
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        for name in ["Debian", "Alpine"] {
+            let found = entry(&entries, name);
+            assert_eq!(found.agent, Some(AgentStatusDto::NotChecked), "{name}");
+            assert_unknown_agent(found);
+        }
+        assert!(
+            fake.calls().iter().all(|call| call.starts_with("Debian ")),
+            "{:?}",
+            fake.calls()
+        );
+
+        // The probe that was already running ends by its own deadline, and
+        // whatever it finds later does not reach the list.
+        fs::write(fake.state().join("release"), "").unwrap();
+        let entries = list_environments(&state, false).unwrap();
+        assert_eq!(
+            entry(&entries, "Debian").agent,
+            Some(AgentStatusDto::NotChecked)
+        );
+    });
+}
+
+#[test]
+fn a_rescan_with_no_time_left_looks_at_nothing() {
+    let fake = Fake::new(LISTING);
+    leave_installed(&fake, "0.0.9");
+    let state = fake.app().with_scan_budget(Duration::ZERO);
+
+    let entries = rescan_environments(&state, false).unwrap();
+
+    let debian = entry(&entries, "Debian");
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
+    assert_unknown_agent(debian);
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+}
+
+/// T6a R4-004: enabling again keeps the client that works until the replacement
+/// has passed its handshake. Here the replacement cannot start (the launch
+/// fails), so the previous client, its agent and its open repositories stay,
+/// and the call says why it did not replace them.
+#[test]
+fn enabling_again_keeps_the_working_client_when_the_replacement_fails_its_handshake() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = fake.app();
+    enable(&state, "Debian");
+    let old = state.wsl.get("Debian").unwrap();
+    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    // The installer's own probe of the agent passes; the new client's launch fails.
+    fs::write(fake.state().join("fail-launch-after"), "1").unwrap();
+
+    let EnableEnvironmentDto::Plan { confirmation, .. } =
+        enable_environment(&state, "Debian".into(), None).unwrap()
+    else {
+        panic!("expected a plan");
+    };
+    let error = enable_environment(&state, "Debian".into(), Some(confirmation)).unwrap_err();
+
+    assert_eq!(error.code, "agent_failed");
+    assert!(
+        error.message.contains("launch: it failed"),
+        "{}",
+        error.message
+    );
+    // Still the same client, ready, and the repository opened through it works.
+    assert!(Arc::ptr_eq(&state.wsl.get("Debian").unwrap(), &old));
+    let entries = list_environments(&state, false).unwrap();
+    assert!(entry(&entries, "Debian").enabled);
+    assert_eq!(entry(&entries, "Debian").agent, Some(AgentStatusDto::Ready));
+    assert!(list_worktrees(&state, open.id).is_ok());
+
+    // Once the replacement does start, it replaces the old one as before.
+    fs::remove_file(fake.state().join("fail-launch-after")).unwrap();
+    assert_eq!(enable(&state, "Debian").agent, Some(AgentStatusDto::Ready));
+    assert!(!Arc::ptr_eq(&state.wsl.get("Debian").unwrap(), &old));
+}
+
+/// T6a R4-004, for `install_agent`'s restart: the client it set out to replace
+/// recovers while the replacement is still starting (held at its handshake);
+/// a client that works is not replaced.
+#[test]
+fn a_restart_does_not_replace_a_client_that_recovered_while_the_replacement_started() {
+    let fake = Fake::new(LISTING);
+    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":2}"#);
+    let script = fake.temp.0.join("Debian-agent.sh");
+    fs::write(&script, MISSING_AGENT).unwrap();
+    let agents = WslAgents::default();
+    agents.enable(
+        "Debian",
+        AgentClient::new(Launcher::new("/bin/sh", [script.clone()]))
+            .with_timeouts(Duration::from_secs(5), Duration::from_secs(5))
+            .with_backoff(Duration::from_millis(1), Duration::from_millis(1)),
+    );
+    let state = fake.app().with_wsl_agents(agents);
+    let old = state.wsl.get("Debian").unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+    fs::write(fake.state().join("gate-launch"), "").unwrap();
+
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release-launch"));
+        let installing = scope.spawn(|| install_agent(&state, "Debian".into(), Some(token)));
+        // The replacement is starting; meanwhile the old agent comes back.
+        wait_for(&fake.state().join("reached-launch"));
+        fs::write(&script, &ready).unwrap();
+        old.ensure_started().unwrap();
+        fs::write(fake.state().join("release-launch"), "").unwrap();
+        assert!(installing.join().unwrap().is_ok());
+    });
+
+    assert!(Arc::ptr_eq(&state.wsl.get("Debian").unwrap(), &old));
+    assert_eq!(old.state(), evolgit_agent_client::AgentState::Ready);
 }

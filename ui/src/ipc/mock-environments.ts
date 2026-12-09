@@ -1,6 +1,7 @@
 // Headless mock of the environment commands (build:mock / dev:mock only). `?host=linux` selects the Linux host,
-// `?host=nowsl` a Windows without WSL (the listing answers wsl_unavailable), `?host=listfailed` a Windows whose
-// WSL exists but cannot be listed (wsl_list_failed with its real message), `?host=nodistros` a Windows with WSL
+// `?host=nowsl` a Windows without WSL (the host entry carries a wsl_unavailable problem), `?host=listfailed` a Windows
+// whose WSL exists but cannot be listed (the host entry carries a wsl_list_failed problem with its real message; enabling
+// and installing still fail with it), `?host=nodistros` a Windows with WSL
 // and no distribution.
 // The distributions cover every agent status and both plans; Fedora's confirmation answers a fresh plan once.
 // Like the backend, listing never checks an agent: a running distribution that is not enabled reads `not_checked`
@@ -50,6 +51,7 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 
 export type MockHost = "windows" | "linux" | "nowsl" | "listfailed" | "nodistros";
 
+const unavailable = "WSL launcher was not found: wsl.exe";
 const listFailed = "wsl.exe --list --verbose: failed: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED";
 
 export function createMockEnvironments(host: MockHost, timing = { delayMs: 50, enableMs: 1500 }): MockEnvironments {
@@ -60,8 +62,12 @@ export function createMockEnvironments(host: MockHost, timing = { delayMs: 50, e
   const enabling = new Set<string>();
   let counter = 0;
   let fedoraStopped = false;
+  // A Windows whose WSL cannot be listed still lists itself, with the reason on its entry, as the backend does.
+  const wslProblem = host === "nowsl" ? { code: "wsl_unavailable", message: unavailable }
+    : host === "listfailed" ? { code: "wsl_list_failed", message: listFailed } : undefined;
   const hostEntry = (hiddenToolOwned: number): EnvironmentEntryDto => parseEnvironmentEntryDto(
-    { name: host === "linux" ? "Linux" : "Windows", kind: "native", state: "running", isDefault: false, enabled: true, toolOwned: false, hiddenToolOwned });
+    { name: host === "linux" ? "Linux" : "Windows", kind: "native", state: "running", isDefault: false, enabled: true, toolOwned: false, hiddenToolOwned,
+      ...(wslProblem && { wslProblem }) });
   // The Git and the installed version follow the effective agent status of the emitted row, as the backend does:
   // Git only while that agent is ready, the version never while an install is needed.
   const entry = (item: Distro): EnvironmentEntryDto => {
@@ -74,7 +80,7 @@ export function createMockEnvironments(host: MockHost, timing = { delayMs: 50, e
     });
   };
   const entries = (includeToolOwned: boolean) => {
-    if (host === "linux") return [hostEntry(0)];
+    if (host === "linux" || wslProblem) return [hostEntry(0)];
     const shown = distros.filter((item) => includeToolOwned || !item.toolOwned);
     return [hostEntry(distros.length - shown.length), ...shown.map(entry)];
   };
@@ -96,28 +102,21 @@ export function createMockEnvironments(host: MockHost, timing = { delayMs: 50, e
     // Decided by the name alone, like the backend: before any listing or lookup, with or without a token.
     const owner = toolOwner(name);
     if (owner) return fail(error("tool_owned_distribution", `${name} is managed by ${owner} and cannot be used with EvolGit`));
-    if (host === "nowsl") return fail(error("wsl_unavailable", "WSL launcher was not found: wsl.exe"));
+    if (host === "nowsl") return fail(error("wsl_unavailable", unavailable));
     if (host === "listfailed") return fail(error("wsl_list_failed", listFailed));
     const item = distros.find((candidate) => candidate.name === name);
     return item ? ok(item) : fail(error("distro_not_found", "There is no distribution with the supplied name."));
   };
   const error = (code: IpcError["code"], message: string) => parseIpcError({ code, message });
-  const listing = (): IpcResult<never> | undefined => {
-    if (host === "nowsl") return fail(error("wsl_unavailable", "WSL launcher was not found: wsl.exe"));
-    if (host === "listfailed") return fail(error("wsl_list_failed", listFailed));
-    return undefined;
-  };
 
   return {
     isEnabled: (name) => distros.some((item) => item.name === name && item.enabled),
     async listEnvironments(includeToolOwned) {
       await wait(timing.delayMs);
-      return listing() ?? ok(entries(includeToolOwned));
+      return ok(entries(includeToolOwned));
     },
     async rescanEnvironments(includeToolOwned) {
       await wait(timing.delayMs * 4);
-      const failed = listing();
-      if (failed) return failed;
       // The only action that checks agents: a running distribution that is not enabled gets looked at (nothing found
       // here means not installed); a stopped one is never touched, because looking would start it.
       for (const item of distros) {
