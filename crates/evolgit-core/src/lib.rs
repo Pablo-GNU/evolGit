@@ -3,6 +3,7 @@
 //! WSL locations can produce warnings; routing Git through a WSL distro is
 //! deferred to a later slice.
 
+pub mod commit_context;
 pub mod environment;
 pub mod error;
 pub mod location;

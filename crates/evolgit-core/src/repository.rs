@@ -16,8 +16,9 @@ use evolgit_git::{
 };
 
 use crate::{
-    classify_location, parse_input_path, warnings, CoreError, Environment, LocationKind,
-    LocationWarning,
+    classify_location,
+    commit_context::{AuthorIdentity, CommitContext, IdentityUnset, StagedSummary},
+    parse_input_path, warnings, CoreError, Environment, LocationKind, LocationWarning,
 };
 
 pub struct RepositoryService {
@@ -233,6 +234,36 @@ impl RepositoryService {
             branch: report.branch,
             unknown_headers: report.unknown_headers,
             entry,
+        })
+    }
+
+    /// Reads what the commit editor shows for a worktree: the staged set, the
+    /// tip, Git's identity and the signing configuration. Read-only.
+    ///
+    /// An unset `user.name` or `user.email` does not fail the call: it is the
+    /// `identity` field's [`IdentityUnset`], so the editor can still show the
+    /// rest. A commit attempt is refused with it as [`CoreError::IdentityUnset`].
+    pub fn commit_context(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+    ) -> Result<CommitContext, CoreError> {
+        let status = self.worktree_status(repo, worktree_path)?;
+        let dir = native_git_path(&status.entry.worktree.path)?;
+        let identity = self.runner.identity(&dir)?;
+        let identity = match (identity.name, identity.email) {
+            (Some(name), Some(email)) => Ok(AuthorIdentity { name, email }),
+            (name, email) => Err(IdentityUnset {
+                missing_name: name.is_none(),
+                missing_email: email.is_none(),
+            }),
+        };
+        Ok(CommitContext {
+            branch: status.branch,
+            staged: StagedSummary::new(status.groups.staged),
+            tip: self.runner.tip_commit(&dir)?,
+            identity,
+            signing: self.runner.signing_config(&dir)?,
         })
     }
 }

@@ -2,6 +2,7 @@
 
 use std::{fmt, path::PathBuf, time::Duration};
 
+use crate::commit_context::IdentityUnset;
 use evolgit_git::{
     path::GitPath, status::StatusParseError, worktree::WorktreeParseError, GitError, GitVersion,
 };
@@ -41,6 +42,11 @@ pub enum CoreError {
     OutputTooLarge {
         limit: usize,
     },
+    /// Git has no usable `user.name` and/or `user.email` for the repository's environment.
+    IdentityUnset {
+        missing_name: bool,
+        missing_email: bool,
+    },
     ParseWorktrees(WorktreeParseError),
     ParseStatus(StatusParseError),
 }
@@ -61,6 +67,7 @@ impl CoreError {
             Self::GitFailed { .. } => "git_failed",
             Self::Timeout { .. } => "timeout",
             Self::OutputTooLarge { .. } => "output_too_large",
+            Self::IdentityUnset { .. } => "identity_unset",
             Self::ParseWorktrees(_) | Self::ParseStatus(_) => "parse_error",
         }
     }
@@ -122,6 +129,14 @@ impl fmt::Display for CoreError {
             Self::GitFailed { code: None, stderr } => write!(f, "Git failed: {stderr}"),
             Self::Timeout { after } => write!(f, "Git timed out after {after:?}"),
             Self::OutputTooLarge { limit } => write!(f, "Git output exceeded {limit} bytes"),
+            Self::IdentityUnset {
+                missing_name,
+                missing_email,
+            } => IdentityUnset {
+                missing_name: *missing_name,
+                missing_email: *missing_email,
+            }
+            .fmt(f),
             Self::ParseWorktrees(error) => write!(f, "Invalid Git worktree listing: {error:?}"),
             Self::ParseStatus(error) => write!(f, "Invalid Git worktree status: {error:?}"),
         }

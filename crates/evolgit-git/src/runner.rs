@@ -16,9 +16,12 @@
 //! `safe.directory`) pass through unchanged, exactly as for plain Git.
 //! Output remains byte-oriented.
 
+mod commit_context;
 mod process;
 #[cfg(test)]
 mod tests;
+
+pub use commit_context::{GitIdentity, GpgFormat, SigningConfig, TipCommit};
 
 use std::{
     fmt, io,

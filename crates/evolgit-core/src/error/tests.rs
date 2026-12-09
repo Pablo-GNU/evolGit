@@ -66,6 +66,13 @@ fn pins_every_ipc_code() {
         ),
         (CoreError::OutputTooLarge { limit: 128 }, "output_too_large"),
         (
+            CoreError::IdentityUnset {
+                missing_name: true,
+                missing_email: false,
+            },
+            "identity_unset",
+        ),
+        (
             CoreError::ParseWorktrees(WorktreeParseError::MissingPath { record: 0 }),
             "parse_error",
         ),
