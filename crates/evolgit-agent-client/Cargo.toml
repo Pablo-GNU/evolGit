@@ -7,6 +7,7 @@ publish.workspace = true
 authors.workspace = true
 
 [dependencies]
+evolgit-core = { path = "../evolgit-core" }
 evolgit-wire = { path = "../evolgit-wire" }
 serde.workspace = true
 serde_json.workspace = true

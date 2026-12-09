@@ -79,9 +79,19 @@ impl Distribution {
 
 const UTF16_SNIFF_BYTES: usize = 64;
 
+/// Text in UTF-16LE has NUL high bytes for most characters; UTF-8 text never
+/// contains NUL.
+fn looks_like_utf16le(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(UTF16_SNIFF_BYTES)];
+    let high_bytes = head.iter().skip(1).step_by(2);
+    let (total, nul) = high_bytes.fold((0, 0), |(total, nul), &byte| {
+        (total + 1, nul + usize::from(byte == 0))
+    });
+    total > 0 && nul * 2 >= total
+}
+
 /// Decodes by content: UTF-16LE (default for `wsl.exe`, with or without BOM)
-/// or UTF-8 (`WSL_UTF8=1`). Text in UTF-16LE has NUL high bytes for most
-/// characters; UTF-8 text never contains NUL.
+/// or UTF-8 (`WSL_UTF8=1`).
 pub fn decode_wsl_output(bytes: &[u8]) -> Result<String, WslParseError> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         return decode_utf16le(rest);
@@ -89,16 +99,36 @@ pub fn decode_wsl_output(bytes: &[u8]) -> Result<String, WslParseError> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return decode_utf8(rest);
     }
-    let head = &bytes[..bytes.len().min(UTF16_SNIFF_BYTES)];
-    let high_bytes = head.iter().skip(1).step_by(2);
-    let (total, nul) = high_bytes.fold((0, 0), |(total, nul), &byte| {
-        (total + 1, nul + usize::from(byte == 0))
-    });
-    if total > 0 && nul * 2 >= total {
+    if looks_like_utf16le(bytes) {
         decode_utf16le(bytes)
     } else {
         decode_utf8(bytes)
     }
+}
+
+/// Like `decode_wsl_output`, for diagnostics that may be cut anywhere (a stderr
+/// tail): never fails, replaces what it cannot decode, ignores a dangling last
+/// byte of UTF-16 and a first byte that is half of a UTF-16 unit.
+pub fn decode_wsl_stderr(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return lossy_utf16le(rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    if looks_like_utf16le(bytes) {
+        return lossy_utf16le(bytes);
+    }
+    match bytes.get(1..) {
+        Some(shifted) if looks_like_utf16le(shifted) => lossy_utf16le(shifted),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+fn lossy_utf16le(bytes: &[u8]) -> String {
+    let (pairs, _dangling) = bytes.as_chunks::<2>();
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    String::from_utf16_lossy(&units)
 }
 
 fn decode_utf16le(bytes: &[u8]) -> Result<String, WslParseError> {

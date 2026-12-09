@@ -373,3 +373,51 @@ fn tool_owned_distributions_name_the_tool_that_owns_them() {
         assert_eq!(tool_owner(name), None, "{name}");
     }
 }
+
+/// Captured on a Spanish-locale Windows, 2026-12-08 (`wsl -d NoExiste --exec true`).
+const SPANISH_DISTRO_NOT_FOUND: &str = "No hay ninguna distribución con el nombre proporcionado.\r\nCódigo de error: Wsl/Service/WSL_E_DISTRO_NOT_FOUND";
+/// Same machine; the Linux side speaks English.
+const MISSING_AGENT: &str = "<3>WSL (23828 - Relay) ERROR: CreateProcessCommon:818: execvpe(/home/user/no-existe) failed: No such file or directory";
+
+#[test]
+fn stderr_keeps_the_real_messages_intact_in_every_encoding() {
+    for text in [SPANISH_DISTRO_NOT_FOUND, MISSING_AGENT] {
+        for bytes in [
+            utf16le(text, false),
+            utf16le(text, true),
+            text.as_bytes().to_vec(),
+            [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
+        ] {
+            assert_eq!(decode_wsl_stderr(&bytes), text);
+        }
+    }
+}
+
+#[test]
+fn stderr_tolerates_a_tail_cut_inside_a_utf16_unit() {
+    let bytes = utf16le(SPANISH_DISTRO_NOT_FOUND, false);
+    assert_eq!(
+        decode_wsl_stderr(&bytes[1..]),
+        &SPANISH_DISTRO_NOT_FOUND[1..]
+    );
+    assert_eq!(
+        decode_wsl_stderr(&bytes[..bytes.len() - 1]),
+        &SPANISH_DISTRO_NOT_FOUND[..SPANISH_DISTRO_NOT_FOUND.len() - 1]
+    );
+}
+
+#[test]
+fn stderr_never_fails_on_invalid_input() {
+    assert_eq!(decode_wsl_stderr(b""), "");
+    assert_eq!(decode_wsl_stderr(b"a"), "a");
+    assert_eq!(decode_wsl_stderr(&[0xFF, 0xFE, 0x00]), "");
+    assert_eq!(
+        decode_wsl_stderr(b"bad \xFF byte".as_slice()),
+        "bad \u{FFFD} byte"
+    );
+    // A lone surrogate becomes the replacement character.
+    assert_eq!(
+        decode_wsl_stderr(&[b'a', 0, 0x00, 0xD8, b'b', 0]),
+        "a\u{FFFD}b"
+    );
+}

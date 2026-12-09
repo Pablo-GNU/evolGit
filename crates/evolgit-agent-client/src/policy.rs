@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use evolgit_core::wsl::decode_wsl_stderr;
+
 /// Exponential restart delay: `initial`, doubling per consecutive failure,
 /// capped; a successful request resets it.
 #[derive(Clone, Copy, Debug)]
@@ -47,11 +49,10 @@ pub enum Hint {
     AgentNotInstalled,
 }
 
-/// Stderr as text. `wsl.exe` writes UTF-16LE unless told otherwise; for ASCII
-/// wording, dropping the NUL bytes is enough to read either encoding.
+/// Stderr as text, decoded by content: UTF-16LE (what `wsl.exe` writes unless
+/// told otherwise, with or without BOM) or UTF-8, so accented text survives.
 pub fn stderr_text(stderr: &[u8]) -> String {
-    let text: Vec<u8> = stderr.iter().copied().filter(|byte| *byte != 0).collect();
-    String::from_utf8_lossy(&text).trim().to_owned()
+    decode_wsl_stderr(stderr).trim().to_owned()
 }
 
 /// Matches the identifiers `wsl.exe` prints next to its localised messages
@@ -88,7 +89,7 @@ pub fn classify_stderr(stderr: &[u8]) -> Option<Hint> {
 mod tests {
     use std::time::Duration;
 
-    use super::{classify_stderr, Backoff, Hint};
+    use super::{classify_stderr, stderr_text, Backoff, Hint};
 
     fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
@@ -207,6 +208,40 @@ mod tests {
         assert_eq!(
             classify_stderr(b"Wsl/WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED"),
             Some(Hint::WslUnavailable)
+        );
+    }
+
+    #[test]
+    fn spanish_messages_keep_their_accents_in_every_encoding() {
+        for text in [SPANISH_DISTRO_NOT_FOUND, MISSING_AGENT] {
+            let mut bom = vec![0xFF, 0xFE];
+            bom.extend(utf16le(text));
+            for bytes in [text.as_bytes().to_vec(), utf16le(text), bom] {
+                assert_eq!(stderr_text(&bytes), text);
+                let hint = if text == MISSING_AGENT {
+                    Hint::AgentNotInstalled
+                } else {
+                    Hint::DistroNotFound
+                };
+                assert_eq!(classify_stderr(&bytes), Some(hint));
+            }
+        }
+        assert!(stderr_text(&utf16le(SPANISH_DISTRO_NOT_FOUND))
+            .starts_with("No hay ninguna distribución con el nombre proporcionado."));
+    }
+
+    #[test]
+    fn a_tail_cut_inside_a_utf16_unit_is_still_decoded() {
+        let bytes = utf16le(SPANISH_DISTRO_NOT_FOUND);
+        // An odd offset leaves the first byte as half a unit.
+        assert_eq!(
+            stderr_text(&bytes[1..]),
+            "o hay ninguna distribución con el nombre proporcionado.\r\nCódigo de error: Wsl/Service/WSL_E_DISTRO_NOT_FOUND"
+        );
+        // A dangling last byte does not corrupt the rest.
+        assert_eq!(
+            stderr_text(&bytes[..bytes.len() - 1]),
+            &SPANISH_DISTRO_NOT_FOUND[..SPANISH_DISTRO_NOT_FOUND.len() - 1]
         );
     }
 }
