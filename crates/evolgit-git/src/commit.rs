@@ -1,0 +1,294 @@
+//! Write path: `git commit`, separate from the read-only [`crate::GitRunner`] (D1).
+//!
+//! The message travels on stdin (`git commit -F -`), never as an argument or a
+//! file (D2). The argv is built from a typed [`CommitPlan`] in one function
+//! ([`CommitPlan::args`]) so that a preview and the executed command agree (D3).
+
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    runner::{remove_repository_environment, GitError},
+    stream::{self, CancelToken, Exit, OutputChunk, RetainedOutput},
+};
+use std::{
+    ffi::OsString,
+    fmt, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CommitMode {
+    /// A new commit on top of HEAD.
+    #[default]
+    New,
+    /// `--amend`: replace the tip with the staged changes.
+    Amend,
+    /// `--amend --only` with no paths: new message, same tree.
+    Reword,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Signing {
+    /// No flag: follow Git configuration.
+    #[default]
+    FollowConfig,
+    Sign,
+    NoSign,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+impl CoAuthor {
+    /// Parses `Name <email>`.
+    pub fn parse(text: &str) -> Result<Self, PlanError> {
+        let invalid = || PlanError::InvalidCoAuthor { index: 0 };
+        let rest = text.trim().strip_suffix('>').ok_or_else(invalid)?;
+        let (name, email) = rest.rsplit_once('<').ok_or_else(invalid)?;
+        let co_author = Self {
+            name: name.trim().into(),
+            email: email.into(),
+        };
+        if co_author.is_valid() {
+            Ok(co_author)
+        } else {
+            Err(invalid())
+        }
+    }
+
+    /// Text that cannot alter the trailer line or its `Name <email>` shape.
+    fn is_valid(&self) -> bool {
+        let plain = |text: &str| {
+            !text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '<' | '>'))
+        };
+        !self.name.is_empty()
+            && self.name == self.name.trim()
+            && plain(&self.name)
+            && !self.email.is_empty()
+            && plain(&self.email)
+            && !self.email.chars().any(char::is_whitespace)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CommitPlan {
+    pub message: String,
+    pub mode: CommitMode,
+    /// `--reset-author`; only with [`CommitMode::Amend`] or [`CommitMode::Reword`].
+    pub reset_author: bool,
+    /// `--no-verify`: skips `pre-commit` and `commit-msg` only.
+    pub skip_hooks: bool,
+    pub sign_off: bool,
+    pub signing: Signing,
+    pub allow_empty: bool,
+    pub co_authors: Vec<CoAuthor>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PlanError {
+    EmptyMessage,
+    MessageContainsNul,
+    ResetAuthorWithoutAmend,
+    /// Zero-based position in [`CommitPlan::co_authors`].
+    InvalidCoAuthor {
+        index: usize,
+    },
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyMessage => f.write_str("The commit message is empty"),
+            Self::MessageContainsNul => f.write_str("The commit message contains a NUL character"),
+            Self::ResetAuthorWithoutAmend => {
+                f.write_str("Resetting the author only applies when amending")
+            }
+            Self::InvalidCoAuthor { index } => {
+                write!(f, "Co-author {} is not in the form Name <email>", index + 1)
+            }
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+impl CommitPlan {
+    pub fn validate(&self) -> Result<(), PlanError> {
+        if self.message.trim().is_empty() {
+            return Err(PlanError::EmptyMessage);
+        }
+        if self.message.contains('\0') {
+            return Err(PlanError::MessageContainsNul);
+        }
+        if self.reset_author && self.mode == CommitMode::New {
+            return Err(PlanError::ResetAuthorWithoutAmend);
+        }
+        match self.co_authors.iter().position(|c| !c.is_valid()) {
+            Some(index) => Err(PlanError::InvalidCoAuthor { index }),
+            None => Ok(()),
+        }
+    }
+
+    /// Arguments after the global options, starting with `commit`. The message
+    /// is not among them: it travels on stdin (`-F -`).
+    pub fn args(&self) -> Result<Vec<String>, PlanError> {
+        self.validate()?;
+        let mut args: Vec<String> = ["commit", "-F", "-"].map(Into::into).into();
+        let mut flag = |on: bool, flag: &str| {
+            if on {
+                args.push(flag.into());
+            }
+        };
+        flag(self.mode != CommitMode::New, "--amend");
+        flag(self.mode == CommitMode::Reword, "--only");
+        flag(self.reset_author, "--reset-author");
+        flag(self.skip_hooks, "--no-verify");
+        flag(self.sign_off, "-s");
+        flag(self.signing == Signing::Sign, "-S");
+        flag(self.signing == Signing::NoSign, "--no-gpg-sign");
+        flag(self.allow_empty, "--allow-empty");
+        for co_author in &self.co_authors {
+            args.push("--trailer".into());
+            args.push(format!(
+                "Co-authored-by: {} <{}>",
+                co_author.name, co_author.email
+            ));
+        }
+        Ok(args)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CommitError {
+    Plan(PlanError),
+    Git(GitError),
+}
+
+impl fmt::Display for CommitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Plan(error) => error.fmt(f),
+            Self::Git(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CommitError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommitStatus {
+    Committed,
+    /// Git or a hook refused; `code` is `None` when a signal ended Git.
+    Failed {
+        code: Option<i32>,
+    },
+    /// Cancel stopped the process tree. Git may have finished the commit
+    /// before the signal arrived: read HEAD and the index to know.
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommitOutcome {
+    pub status: CommitStatus,
+    pub output: RetainedOutput,
+}
+
+/// Runs `git commit` for a [`CommitPlan`].
+#[derive(Clone, Debug)]
+pub struct CommitRunner {
+    program: PathBuf,
+    retained_limit: usize,
+}
+
+impl Default for CommitRunner {
+    fn default() -> Self {
+        Self {
+            program: PathBuf::from("git"),
+            retained_limit: 256 * 1024,
+        }
+    }
+}
+
+impl CommitRunner {
+    /// Uses Git from PATH and keeps the last 256 KiB of each output stream.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Overrides the trusted Git executable for embedding or testing. Not exposed through IPC.
+    pub fn with_program(mut self, program: PathBuf) -> Self {
+        self.program = program;
+        self
+    }
+
+    /// Sets how many bytes of each output stream the outcome retains.
+    pub fn with_retained_limit(mut self, limit: usize) -> Self {
+        self.retained_limit = limit;
+        self
+    }
+
+    /// The full argument array, without the program.
+    pub fn argv(&self, dir: &Path, plan: &CommitPlan) -> Result<Vec<OsString>, PlanError> {
+        let commit = plan.args()?;
+        let mut argv: Vec<OsString> = ["-c", "color.ui=false", "--no-pager", "-C"]
+            .map(OsString::from)
+            .into();
+        argv.push(dir.into());
+        argv.extend(commit.into_iter().map(OsString::from));
+        Ok(argv)
+    }
+
+    /// The environment rules of the read-only runner (D2) minus what a write
+    /// must not set: the locale stays the caller's so hooks run as in the
+    /// user's terminal (nothing here parses Git's text), and the optional-locks
+    /// and lazy-fetch switches are left alone because a commit takes the index
+    /// lock and runs the repository's hooks like plain Git. The child has no
+    /// TTY: stdin is the message pipe.
+    pub(crate) fn command(&self, dir: &Path, plan: &CommitPlan) -> Result<Command, PlanError> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(self.argv(dir, plan)?)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        remove_repository_environment(&mut command);
+        Ok(command)
+    }
+
+    /// Runs the commit, delivering hook and Git output to `on_output` as it
+    /// arrives. `cancel` stops the whole process tree; see
+    /// [`CommitStatus::Cancelled`]. There is no time limit.
+    pub fn commit(
+        &self,
+        dir: &Path,
+        plan: &CommitPlan,
+        cancel: &CancelToken,
+        mut on_output: impl FnMut(OutputChunk),
+    ) -> Result<CommitOutcome, CommitError> {
+        // Git treats an empty -C as a no-op, silently selecting the process cwd.
+        if dir.as_os_str().is_empty() {
+            let error = io::Error::new(io::ErrorKind::InvalidInput, "Git directory is empty");
+            return Err(CommitError::Git(error.into()));
+        }
+        let command = self.command(dir, plan).map_err(CommitError::Plan)?;
+        let input = plan.message.clone().into_bytes();
+        let (exit, output) =
+            stream::run(command, input, cancel, self.retained_limit, &mut on_output)
+                .map_err(CommitError::Git)?;
+        let status = match exit {
+            Exit::Cancelled => CommitStatus::Cancelled,
+            Exit::Exited(status) if status.success() => CommitStatus::Committed,
+            Exit::Exited(status) => CommitStatus::Failed {
+                code: status.code(),
+            },
+        };
+        Ok(CommitOutcome { status, output })
+    }
+}

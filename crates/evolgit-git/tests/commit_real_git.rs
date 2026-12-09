@@ -1,0 +1,469 @@
+//! The commit write path against real Git in disposable repositories (T1).
+// Test helpers sit outside `#[test]` functions, where clippy.toml does not apply.
+#![allow(clippy::unwrap_used)]
+
+use evolgit_git::{
+    CancelToken, CoAuthor, CommitError, CommitMode, CommitOutcome, CommitPlan, CommitRunner,
+    CommitStatus, GitError, PlanError, Signing,
+};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = env::temp_dir().join(format!("evolgit-commit-{}-{nonce}", process::id()));
+        fs::create_dir(&path).unwrap_or_else(|error| panic!("create {path:?}: {error}"));
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            assert!(
+                std::thread::panicking(),
+                "temporary repository cleanup: {error}"
+            );
+        }
+    }
+}
+
+fn git_output(cwd: &Path, args: &[&str]) -> process::Output {
+    let mut command = Command::new("git");
+    for (name, _) in env::vars_os() {
+        if name
+            .to_ascii_uppercase()
+            .as_encoded_bytes()
+            .starts_with(b"GIT_")
+        {
+            command.env_remove(name);
+        }
+    }
+    command
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap_or_else(|error| panic!("run git {args:?}: {error}"))
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let output = git_output(cwd, args);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git_bytes(cwd: &Path, args: &[&str]) -> Vec<u8> {
+    let output = git_output(cwd, args);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn git_text(cwd: &Path, args: &[&str]) -> String {
+    String::from_utf8(git_bytes(cwd, args))
+        .unwrap_or_else(|error| panic!("git {args:?} printed non-UTF-8: {error}"))
+        .trim_end()
+        .to_owned()
+}
+
+/// A repository with one commit by Example User. The configuration is local so that
+/// the developer's global Git configuration cannot change the outcome.
+fn committed_repo(root: &Path) -> PathBuf {
+    git(root, &["init", "--template=", "-b", "main", "main repo"]);
+    let repo = root.join("main repo");
+    let hooks = repo.join(".git").join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    for (key, value) in [
+        ("user.name", "Example User"),
+        ("user.email", "user@example.invalid"),
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", hooks.to_str().unwrap()),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    fs::write(repo.join("tracked.txt"), "base\n").unwrap();
+    git(&repo, &["add", "tracked.txt"]);
+    git(&repo, &["commit", "-m", "base"]);
+    repo
+}
+
+fn stage(repo: &Path, name: &str, content: &str) {
+    fs::write(repo.join(name), content).unwrap();
+    git(repo, &["add", name]);
+}
+
+fn plan(message: &str) -> CommitPlan {
+    CommitPlan {
+        message: message.into(),
+        ..CommitPlan::default()
+    }
+}
+
+fn run(repo: &Path, plan: &CommitPlan) -> CommitOutcome {
+    CommitRunner::new()
+        .commit(repo, plan, &CancelToken::new(), |_| {})
+        .unwrap_or_else(|error| panic!("commit {plan:?}: {error}"))
+}
+
+fn head(repo: &Path) -> String {
+    git_text(repo, &["rev-parse", "HEAD"])
+}
+
+/// The message exactly as stored: everything after the header block.
+fn stored_message(repo: &Path) -> String {
+    let raw = String::from_utf8(git_bytes(repo, &["cat-file", "commit", "HEAD"])).unwrap();
+    let (_, message) = raw.split_once("\n\n").unwrap();
+    message.to_owned()
+}
+
+fn co_author(name: &str, email: &str) -> CoAuthor {
+    CoAuthor {
+        name: name.into(),
+        email: email.into(),
+    }
+}
+
+#[test]
+fn commits_exactly_the_staged_set() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    stage(&repo, "staged.txt", "staged\n");
+    fs::write(repo.join("tracked.txt"), "modified, not staged\n").unwrap();
+    fs::write(repo.join("untracked.txt"), "untracked\n").unwrap();
+    let before = head(&repo);
+
+    let outcome = run(&repo, &plan("add staged file"));
+
+    assert_eq!(outcome.status, CommitStatus::Committed);
+    assert_ne!(head(&repo), before);
+    assert_eq!(git_text(&repo, &["rev-parse", "HEAD~1"]), before);
+    assert_eq!(
+        git_text(&repo, &["show", "--name-only", "--format=", "HEAD"]),
+        "staged.txt"
+    );
+    assert_eq!(
+        git_text(&repo, &["status", "--porcelain"]),
+        " M tracked.txt\n?? untracked.txt"
+    );
+    assert_eq!(stored_message(&repo), "add staged file\n");
+    assert_eq!(
+        git_text(&repo, &["log", "-1", "--format=%an <%ae>"]),
+        "Example User <user@example.invalid>"
+    );
+    // Git's own summary arrives on stdout.
+    assert!(String::from_utf8_lossy(&outcome.output.stdout).contains("add staged file"));
+}
+
+#[test]
+fn the_message_bytes_arrive_on_stdin_unchanged() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    let message = "Añadir ✓ 日本語 — ñandú\n\n# not a comment\n  indented line\n\nbody";
+    stage(&repo, "one.txt", "1\n");
+    assert_eq!(run(&repo, &plan(message)).status, CommitStatus::Committed);
+    // Git adds the final newline and keeps `#` lines, which `-F` does not strip.
+    assert_eq!(stored_message(&repo), format!("{message}\n"));
+}
+
+#[test]
+fn a_message_larger_than_a_pipe_buffer_is_written_concurrently() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    let message = format!(
+        "big\n\n{}\n",
+        "x".repeat(200) + &"\nline of body text".repeat(20_000)
+    );
+    stage(&repo, "one.txt", "1\n");
+    assert_eq!(run(&repo, &plan(&message)).status, CommitStatus::Committed);
+    assert_eq!(stored_message(&repo), message);
+}
+
+#[test]
+fn co_authors_and_sign_off_become_trailers() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    stage(&repo, "one.txt", "1\n");
+    let plan = CommitPlan {
+        message: "subject\n\nbody".into(),
+        sign_off: true,
+        co_authors: vec![
+            co_author("Example User", "user@example.invalid"),
+            co_author("Other User: QA", "other@example.invalid"),
+        ],
+        ..CommitPlan::default()
+    };
+    assert_eq!(run(&repo, &plan).status, CommitStatus::Committed);
+
+    let message = stored_message(&repo);
+    assert!(message.starts_with("subject\n\nbody\n\n"), "{message:?}");
+    let mut trailers = Command::new("git");
+    trailers
+        .arg("-C")
+        .arg(&repo)
+        .args(["log", "-1", "--format=%(trailers:only,unfold)"]);
+    let trailers = String::from_utf8(trailers.output().unwrap().stdout).unwrap();
+    let mut lines: Vec<_> = trailers.lines().filter(|line| !line.is_empty()).collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "Co-authored-by: Example User <user@example.invalid>",
+            "Co-authored-by: Other User: QA <other@example.invalid>",
+            "Signed-off-by: Example User <user@example.invalid>",
+        ]
+    );
+}
+
+#[test]
+fn sign_off_and_trailers_are_absent_unless_requested() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    stage(&repo, "one.txt", "1\n");
+    assert_eq!(run(&repo, &plan("plain")).status, CommitStatus::Committed);
+    assert_eq!(stored_message(&repo), "plain\n");
+}
+
+#[test]
+fn amend_replaces_the_tip_with_the_staged_set_and_keeps_the_author() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    let base = head(&repo);
+    git(&repo, &["config", "user.name", "Other User"]);
+    git(&repo, &["config", "user.email", "other@example.invalid"]);
+    stage(&repo, "added.txt", "added\n");
+
+    let amend = CommitPlan {
+        mode: CommitMode::Amend,
+        ..plan("amended")
+    };
+    assert_eq!(run(&repo, &amend).status, CommitStatus::Committed);
+
+    assert_eq!(git_text(&repo, &["rev-list", "--count", "HEAD"]), "1");
+    assert_ne!(head(&repo), base);
+    assert_eq!(
+        git_text(&repo, &["ls-tree", "-r", "--name-only", "HEAD"]),
+        "added.txt\ntracked.txt"
+    );
+    assert_eq!(stored_message(&repo), "amended\n");
+    assert_eq!(
+        git_text(&repo, &["log", "-1", "--format=%an <%ae> / %cn <%ce>"]),
+        "Example User <user@example.invalid> / Other User <other@example.invalid>"
+    );
+}
+
+#[test]
+fn amend_with_reset_author_takes_the_current_identity() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    git(&repo, &["config", "user.name", "Other User"]);
+    git(&repo, &["config", "user.email", "other@example.invalid"]);
+
+    let amend = CommitPlan {
+        mode: CommitMode::Amend,
+        reset_author: true,
+        ..plan("amended")
+    };
+    assert_eq!(run(&repo, &amend).status, CommitStatus::Committed);
+    assert_eq!(
+        git_text(&repo, &["log", "-1", "--format=%an <%ae>"]),
+        "Other User <other@example.invalid>"
+    );
+}
+
+#[test]
+fn reword_only_changes_the_message_and_leaves_the_staged_set_staged() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    let base_tree = git_text(&repo, &["rev-parse", "HEAD^{tree}"]);
+    stage(&repo, "later.txt", "later\n");
+
+    let reword = CommitPlan {
+        mode: CommitMode::Reword,
+        ..plan("better subject")
+    };
+    assert_eq!(run(&repo, &reword).status, CommitStatus::Committed);
+
+    assert_eq!(stored_message(&repo), "better subject\n");
+    assert_eq!(git_text(&repo, &["rev-parse", "HEAD^{tree}"]), base_tree);
+    assert_eq!(git_text(&repo, &["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(
+        git_text(&repo, &["diff", "--cached", "--name-only"]),
+        "later.txt"
+    );
+}
+
+#[test]
+fn nothing_staged_fails_without_a_commit_unless_empty_is_allowed() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    let before = head(&repo);
+
+    let outcome = run(&repo, &plan("nothing"));
+    assert_eq!(outcome.status, CommitStatus::Failed { code: Some(1) });
+    assert_eq!(head(&repo), before);
+
+    let empty = CommitPlan {
+        allow_empty: true,
+        ..plan("empty on purpose")
+    };
+    assert_eq!(run(&repo, &empty).status, CommitStatus::Committed);
+    assert_eq!(git_text(&repo, &["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(
+        git_text(&repo, &["rev-parse", "HEAD^{tree}"]),
+        git_text(&repo, &["rev-parse", "HEAD~1^{tree}"])
+    );
+}
+
+#[test]
+fn an_invalid_plan_is_refused_before_git_runs() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    stage(&repo, "one.txt", "1\n");
+    let before = head(&repo);
+
+    let result = CommitRunner::new().commit(&repo, &plan(" \n"), &CancelToken::new(), |_| {});
+
+    assert_eq!(result, Err(CommitError::Plan(PlanError::EmptyMessage)));
+    assert_eq!(head(&repo), before);
+    assert_eq!(
+        git_text(&repo, &["diff", "--cached", "--name-only"]),
+        "one.txt"
+    );
+}
+
+#[test]
+fn missing_git_and_empty_directory_are_typed_errors() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    let missing = temp.0.join("no-such-git");
+    let result = CommitRunner::new().with_program(missing.clone()).commit(
+        &repo,
+        &plan("subject"),
+        &CancelToken::new(),
+        |_| {},
+    );
+    assert_eq!(
+        result,
+        Err(CommitError::Git(GitError::GitNotFound { program: missing }))
+    );
+
+    let result =
+        CommitRunner::new().commit(Path::new(""), &plan("subject"), &CancelToken::new(), |_| {});
+    assert!(matches!(
+        result,
+        Err(CommitError::Git(GitError::Io {
+            kind: std::io::ErrorKind::InvalidInput,
+            ..
+        }))
+    ));
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    pub fn hook(repo: &Path, name: &str, body: &str) {
+        let path = repo.join(".git").join("hooks").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn hook_log(repo: &Path) -> Vec<String> {
+        let log = repo.join(".git").join("hook.log");
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(log);
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn skip_hooks_skips_only_pre_commit_and_commit_msg() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        for name in ["pre-commit", "commit-msg"] {
+            hook(
+                &repo,
+                name,
+                &format!("echo {name} >> .git/hook.log\nexit 1"),
+            );
+        }
+        for name in ["prepare-commit-msg", "post-commit"] {
+            hook(&repo, name, &format!("echo {name} >> .git/hook.log"));
+        }
+        stage(&repo, "one.txt", "1\n");
+        let before = head(&repo);
+
+        let blocked = run(&repo, &plan("hooked"));
+        assert_eq!(blocked.status, CommitStatus::Failed { code: Some(1) });
+        assert_eq!(head(&repo), before);
+        assert_eq!(hook_log(&repo), ["pre-commit"]);
+
+        let skipped = CommitPlan {
+            skip_hooks: true,
+            ..plan("hooked")
+        };
+        assert_eq!(run(&repo, &skipped).status, CommitStatus::Committed);
+        assert_ne!(head(&repo), before);
+        assert_eq!(hook_log(&repo), ["prepare-commit-msg", "post-commit"]);
+    }
+
+    #[test]
+    fn a_passing_hook_runs_and_the_commit_is_created() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        for name in ["pre-commit", "commit-msg", "post-commit"] {
+            hook(&repo, name, &format!("echo {name} >> .git/hook.log"));
+        }
+        stage(&repo, "one.txt", "1\n");
+        assert_eq!(run(&repo, &plan("hooked")).status, CommitStatus::Committed);
+        assert_eq!(hook_log(&repo), ["pre-commit", "commit-msg", "post-commit"]);
+    }
+
+    #[test]
+    fn signing_follows_config_unless_a_flag_overrides_it() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        // A signer that always fails stands in for GPG: no key or agent needed.
+        git(&repo, &["config", "gpg.program", "false"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        stage(&repo, "one.txt", "1\n");
+        let before = head(&repo);
+        let signing = |signing| CommitPlan {
+            signing,
+            ..plan("signed?")
+        };
+
+        // Config off: `-S` forces signing, which fails.
+        let forced = run(&repo, &signing(Signing::Sign));
+        assert!(matches!(forced.status, CommitStatus::Failed { .. }));
+        assert_eq!(head(&repo), before);
+
+        // Config on: following it fails, `--no-gpg-sign` overrides it.
+        git(&repo, &["config", "commit.gpgsign", "true"]);
+        let followed = run(&repo, &signing(Signing::FollowConfig));
+        assert!(matches!(followed.status, CommitStatus::Failed { .. }));
+        assert_eq!(head(&repo), before);
+        assert_eq!(
+            run(&repo, &signing(Signing::NoSign)).status,
+            CommitStatus::Committed
+        );
+        assert_eq!(git_text(&repo, &["log", "-1", "--format=%G?"]), "N");
+    }
+}

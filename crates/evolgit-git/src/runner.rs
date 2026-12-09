@@ -399,17 +399,7 @@ impl GitRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for key in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_NAMESPACE",
-            "GIT_PAGER",
-        ] {
-            command.env_remove(key);
-        }
+        remove_repository_environment(&mut command);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -417,6 +407,22 @@ impl GitRunner {
             command.creation_flags(0x0800_0000);
         }
         command
+    }
+}
+
+/// Removes the variables that would redirect Git to another repository, index
+/// or pager. Shared by the read-only runner and the commit write path (D2).
+pub(crate) fn remove_repository_environment(command: &mut Command) {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_NAMESPACE",
+        "GIT_PAGER",
+    ] {
+        command.env_remove(key);
     }
 }
 
