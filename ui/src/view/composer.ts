@@ -15,10 +15,14 @@ export function subjectCounter(subject: string): SubjectCounter {
     : { text: `${length} / ${SUBJECT_LIMIT}`, long: false };
 }
 
-// The first cause that blocks the commit, or "" when nothing does.
-export function commitBlocked(input: { running: boolean; stagedTotal: number; subject: string }): string {
+// The first cause that blocks the commit, or "" when nothing does. `allowEmpty` is the effective one (see commitPlan).
+export function commitBlocked(input: {
+  running: boolean; confirming: boolean; amend: boolean; tipChanged: boolean; stagedTotal: number; allowEmpty: boolean; subject: string;
+}): string {
   if (input.running) return "Commit in progress";
-  if (input.stagedTotal === 0) return "Stage changes to commit";
+  if (input.confirming) return "Confirm whether to skip hooks";
+  if (input.amend && input.tipChanged) return "Branch tip changed. Turn Amend off and on to load the new commit.";
+  if (!input.amend && input.stagedTotal === 0 && !input.allowEmpty) return "Stage changes to commit";
   return input.subject.trim() ? "" : "Enter a commit subject";
 }
 
@@ -30,13 +34,19 @@ export function parseCoAuthor(text: string): string | undefined {
   return match && name ? `${name} <${match[2]}>` : undefined;
 }
 
-// The options of the Commit and Signing groups are T10's: until then every commit is a new one that follows Git's configuration.
-export function commitPlan(draft: CommitDraft): CommitPlanDto {
+// Allow empty counts only for a new commit with nothing staged (the board's effectiveAllowEmpty).
+export const effectiveAllowEmpty = (draft: CommitDraft, stagedTotal: number) => !draft.amend && stagedTotal === 0 && draft.allowEmpty;
+
+const signingPlan = { follow: "followConfig", on: "sign", off: "noSign" } as const;
+export function commitPlan(draft: CommitDraft, stagedTotal: number): CommitPlanDto {
   const subject = draft.subject.trim();
   const body = draft.body.trim();
   return {
-    message: body ? `${subject}\n\n${body}` : subject, mode: "new", resetAuthor: false, skipHooks: false, signOff: false,
-    signing: "followConfig", allowEmpty: false, coAuthors: [...draft.coAuthors],
+    message: body ? `${subject}\n\n${body}` : subject,
+    mode: draft.amend ? (draft.reword ? "reword" : "amend") : "new",
+    resetAuthor: draft.amend !== null && draft.resetAuthor,
+    skipHooks: draft.skip, signOff: draft.signOff, signing: signingPlan[draft.signing],
+    allowEmpty: effectiveAllowEmpty(draft, stagedTotal), coAuthors: [...draft.coAuthors],
   };
 }
 
@@ -70,20 +80,26 @@ export function errorOutcome(error: IpcError): CommitOutcome {
   });
 }
 
-// What the editor says when the commit ends. Only the finished events of the wire are handled; hook names and
-// per-hook states are T11's.
-export function commitOutcome(result: CommitFinalDto): CommitOutcome {
+// What the editor says when the commit ends. `amendedFrom` is the short sha of the commit an amend replaced, and `signed`
+// whether the attempt asked for a signature: a refused signature is a refusal of the commit and never reads as success.
+// Only the finished events of the wire are handled; hook names and per-hook states are T11's.
+export function commitOutcome(result: CommitFinalDto, attempt: { amendedFrom: string | undefined; signed: boolean }): CommitOutcome {
+  const named = (verb: string, sha: string | undefined) => (attempt.amendedFrom
+    ? `Amended ${attempt.amendedFrom}${sha ? ` → ${sha}` : ""}` : `${verb}${sha ? ` ${sha}` : ""}`);
   switch (result.outcome) {
     case "committed": {
-      const sha = result.head.state === "commit" ? ` ${shortOid(result.head.oid)}` : "";
+      const notes = [
+        ...(result.cancelIncomplete ? ["Cancel was requested, but part of Git is still running."] : []),
+        ...(result.treeCheckFailed ? ["EvolGit could not check whether a hook changed the files of this reword."] : []),
+      ];
       return outcome({
-        committed: true, icon: "check", status: `Committed${sha}`,
-        ...(result.cancelIncomplete && { consequence: "Cancel was requested, but part of Git is still running." }),
+        committed: true, icon: "check", status: named("Committed", result.head.state === "commit" ? shortOid(result.head.oid) : undefined),
+        ...(notes.length > 0 && { consequence: notes.join(" ") }),
       });
     }
     case "rewordChangedTree":
       return outcome({
-        committed: true, icon: "alert", status: `Committed ${shortOid(result.newHead)}`,
+        committed: true, icon: "alert", status: named("Committed", shortOid(result.newHead)),
         consequence: "A hook changed the files of the commit. Nothing was undone.",
       });
     case "failed": {
@@ -93,7 +109,8 @@ export function commitOutcome(result: CommitFinalDto): CommitOutcome {
       const text = truncated && output ? `… earlier output was dropped\n${output}` : output;
       return outcome({
         committed: false, icon: "alert", status: `Git refused the commit${result.code === undefined ? "" : ` (exit ${result.code})`}`,
-        consequence: "Nothing was committed", ...(text && { detail: { label: "Output", text } }),
+        consequence: attempt.signed ? "Nothing was committed. Signing was on: check the output for the signature error." : "Nothing was committed",
+        ...(text && { detail: { label: "Output", text } }),
       });
     }
     case "cancelled": {

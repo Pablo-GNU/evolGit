@@ -55,6 +55,10 @@ const typeInto = (ev, selector, text) => ev((s, t) => {
   const field = document.querySelector(s); field.value = t; field.dispatchEvent(new Event("input", { bubbles: true }));
 }, selector, text);
 
+const choose = (ev, selector, value) => ev((s, v) => {
+  const field = document.querySelector(s); field.value = v; field.dispatchEvent(new Event("change", { bubbles: true }));
+}, selector, value);
+
 const scenarios = [
   ["empty", "", async () => {}],
   ["repository /demo/main (Linux)", "", async (ev) => { await open(ev, "/demo/main"); }],
@@ -160,6 +164,54 @@ const scenarios = [
     await click(ev, "#commit-add-coauthor");
   }],
   ["commit composer with forty staged files (the list scrolls)", "", async (ev) => { await composer(ev, "/demo/commit/many"); }],
+  ["commit composer, Amend on a local tip, reword only with Reset author", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-amend");
+    await choose(ev, "#commit-amend-mode", "reword");
+    await click(ev, "#commit-reset-author");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--amend --only --reset-author"));
+  }],
+  ["commit composer, Amend on a published tip (force-push warning)", "", async (ev) => {
+    await composer(ev, "/demo/commit/published");
+    await click(ev, "#commit-amend");
+    await until(ev, () => document.querySelector("#commit-upstream")?.textContent.includes("force push"));
+  }],
+  ["commit composer, no commit to amend", "", async (ev) => { await composer(ev, "/demo/commit/unborn"); }],
+  ["commit composer, skip-hooks question open", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-amend");
+    await click(ev, "#commit-skip-hooks");
+    await until(ev, () => !document.querySelector("#commit-confirm").hidden);
+  }],
+  ["commit composer, hooks skipped and signing forced on, Advanced open", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-skip-hooks");
+    await click(ev, "#commit-confirm-skip");
+    await click(ev, "#commit-signoff");
+    await choose(ev, "#commit-sign", "on");
+    await click(ev, "#commit-options summary");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--no-verify -s -S"));
+  }],
+  ["commit composer, Advanced open with Allow empty (nothing staged)", "", async (ev) => {
+    await composer(ev, "/demo/clean");
+    await click(ev, "#commit-options summary");
+    await click(ev, "#commit-allow-empty");
+    await typeInto(ev, "#commit-message", "chore: mark the release");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--allow-empty"));
+  }],
+  ["commit composer, the signature failed", "", async (ev) => {
+    await composer(ev, "/demo/commit/signing");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("exit 128"));
+  }],
+  ["commit composer, waiting for signing with Cancel", "", async (ev) => {
+    await composer(ev, "/demo/commit/slow");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await choose(ev, "#commit-sign", "on");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Waiting for signing"));
+  }],
   ["commit composer, nothing staged", "", async (ev) => { await composer(ev, "/demo/clean"); }],
   ["commit composer after the hook refused", "", async (ev) => {
     await composer(ev, "/demo/commit/hook");

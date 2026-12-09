@@ -137,3 +137,87 @@ it("runs /demo/commit/slow until Cancel, then reports the stop", async () => {
   expect(events.at(-1)).toMatchObject({ event: "finished", result: { outcome: "cancelled", headMoved: false } });
   expect((await mock.cancelCommit(started.value.operationId)).ok).toBe(false);
 });
+
+const tipOf = async (path: string) => {
+  const { id, raw } = await opened(path);
+  const context = await mock.commitContext(id, raw);
+  if (!context.ok) throw new Error(context.error.code);
+  return { id, raw, context: context.value };
+};
+// Runs one commit with the given plan options and resolves with its last event.
+async function run(path: string, over: Partial<CommitPlanDto>, message = "Amend the parser") {
+  const { id, raw, context } = await tipOf(path);
+  let last: CommitEventDto | undefined;
+  const done = new Promise<void>((resolve) => {
+    void mock.commit(id, raw, { ...plan, ...over, message }, context.snapshotToken, (event) => {
+      last = event;
+      if (event.event === "finished") resolve();
+    }).then((started) => { if (!started.ok) resolve(); });
+  });
+  await done;
+  return { id, raw, last };
+}
+
+it("previews the flags of every option in Git's order", async () => {
+  const { id, raw } = await opened("/demo/main");
+  const command = async (over: Partial<CommitPlanDto>) => {
+    const preview = await mock.commitPreview(id, raw, { ...plan, ...over });
+    if (!preview.ok) throw new Error(preview.error.code);
+    return preview.value.command.replace(/^.* commit /, "commit ");
+  };
+  expect(await command({})).toBe("commit -F -");
+  expect(await command({ mode: "amend" })).toBe("commit -F - --amend");
+  expect(await command({ mode: "reword", resetAuthor: true })).toBe("commit -F - --amend --only --reset-author");
+  expect(await command({ skipHooks: true, signOff: true, signing: "sign" })).toBe("commit -F - --no-verify -s -S");
+  expect(await command({ signing: "noSign", allowEmpty: true })).toBe("commit -F - --no-gpg-sign --allow-empty");
+});
+
+it("has a local tip by default, a published one in /demo/commit/published and none in /demo/commit/unborn", async () => {
+  const local = await tipOf("/demo/main");
+  expect(local.context.tip).toMatchObject({ published: false, subject: expect.any(String) });
+  expect(local.context.branch.upstream).toBeDefined();
+  expect((await tipOf("/demo/commit/published")).context.tip?.published).toBe(true);
+  expect((await tipOf("/demo/commit/unborn")).context.tip).toBeUndefined();
+});
+
+it("follows Git's configuration for signing: off by default, on in /demo/commit/signing", async () => {
+  expect((await tipOf("/demo/main")).context.signing.gpgsign).toBe(false);
+  expect((await tipOf("/demo/commit/signing")).context.signing.gpgsign).toBe(true);
+});
+
+it("an amend replaces the tip with the new message and consumes the staged changes", async () => {
+  const { id, raw, last } = await run("/demo/main", { mode: "amend" }, "Amended subject\n\nAmended body");
+  expect(last).toMatchObject({ event: "finished", result: { outcome: "committed" } });
+  const context = await mock.commitContext(id, raw);
+  if (!context.ok) throw new Error("context");
+  expect(context.value.tip).toMatchObject({ subject: "Amended subject", body: "Amended body", published: false });
+  expect(context.value.staged.counts.total).toBe(0);
+});
+
+it("a reword replaces the tip and keeps the staged changes", async () => {
+  const { id, raw } = await run("/demo/main", { mode: "reword" }, "Reworded");
+  const context = await mock.commitContext(id, raw);
+  if (!context.ok) throw new Error("context");
+  expect(context.value.tip?.subject).toBe("Reworded");
+  expect(context.value.staged.counts.total).toBeGreaterThan(0);
+});
+
+it("amending a published tip leaves a local one", async () => {
+  const { id, raw } = await run("/demo/commit/published", { mode: "amend" });
+  const context = await mock.commitContext(id, raw);
+  expect(context.ok && context.value.tip?.published).toBe(false);
+});
+
+it("a signed commit of /demo/commit/signing fails with the signature error, and an unsigned one goes through", async () => {
+  const signed = await run("/demo/commit/signing", {});
+  expect(signed.last).toMatchObject({ event: "finished", result: { outcome: "failed", code: 128 } });
+  const followed = await run("/demo/commit/signing", { signing: "followConfig" });
+  expect(followed.last).toMatchObject({ result: { outcome: "failed" } });
+  const unsigned = await run("/demo/commit/signing", { signing: "noSign" });
+  expect(unsigned.last).toMatchObject({ result: { outcome: "committed" } });
+});
+
+it("an empty commit goes through with nothing staged when it is allowed", async () => {
+  const { last } = await run("/demo/clean", { allowEmpty: true }, "An empty commit");
+  expect(last).toMatchObject({ result: { outcome: "committed" } });
+});

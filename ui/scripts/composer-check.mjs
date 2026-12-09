@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { inChrome } from "../../tests/design/lib/browser.mjs";
-import { controlLayoutIssues, mouseClick, press, renderedControlIssues, settleScroll, wait, waitFor } from "../../tests/design/lib/helpers.mjs";
+import { controlLayoutIssues, enter, mouseClick, press, renderedControlIssues, settleScroll, wait, waitFor } from "../../tests/design/lib/helpers.mjs";
 import { assertPoliteAnnouncements, clearLiveRegions, installLiveRegions, readLiveRegions } from "../../tests/design/lib/live-regions.mjs";
 
 const page = resolve("ui/dist-mock/index.html");
 assert.ok(existsSync(page), "run `pnpm --dir ui build:mock` first");
+const advanced = "#commit-options";
 const dialog = "#commit-composer", opener = "#commit-open", subject = "#commit-message", body = "#commit-body", submit = "#commit-submit";
 const command = "#commit-command-details", status = "#commit-hook-status", cancel = "#commit-cancel";
 const draft = "fix: round course progress", details = "Keep fractional values until rendering.";
@@ -19,7 +20,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
   const failures = [];
   const text = (selector) => ev((selector) => {
     const el = document.querySelector(selector);
-    return el && el.getClientRects().length ? el.innerText.replace(/[ \t]+\n/g, "\n").trim() : "";
+    return el && el.getClientRects().length ? el.innerText.replace(/\s+/g, " ").trim() : "";
   }, selector);
   const visible = (selector) => ev((selector) => Boolean(document.querySelector(selector)?.getClientRects().length), selector);
   const value = (selector) => ev((selector) => document.querySelector(selector).value, selector);
@@ -98,6 +99,34 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await waitFor(ev, () => document.querySelector("#commit-command").textContent !== "", "the command preview");
     return text("#commit-command");
   };
+
+  // S1: composer controls are at least 24×24 px, and a checkbox's whole row (its label) is the target.
+  const targetIssues = () => ev(() => {
+    const root = document.querySelector("#commit-composer");
+    const issues = [];
+    const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const measure = (el, name) => {
+      const { width, height } = el.getBoundingClientRect();
+      if (width < 23.5 || height < 23.5) issues.push(`${name} is ${width}×${height}`);
+    };
+    for (const el of root.querySelectorAll("button,summary,select,textarea,input:not([type=checkbox]),[tabindex]")) if (shown(el)) measure(el, el.id || el.localName);
+    for (const label of root.querySelectorAll("label.commit-check")) if (shown(label)) measure(label, `row of #${label.querySelector("input").id}`);
+    return issues;
+  });
+  const layoutIssues = async (label) => {
+    assert.deepEqual(await targetIssues(), [], `${label}: targets must be at least 24×24 px`);
+    assert.deepEqual(await renderedControlIssues(ev, dialog, { clipping: true }), [], `${label}: controls must not overlap or clip`);
+  };
+  const click = (selector) => ev((selector) => document.querySelector(selector).click(), selector);
+  const checked = (selector) => ev((selector) => document.querySelector(selector).checked, selector);
+  const activate = async (selector) => { await focus(selector); await key("Enter"); };
+  // The command ends exactly with `commit -F -` plus the flags of `suffix`; the preview is asked for again after every change.
+  const previewIs = async (suffix) => {
+    if (!await ev((selector) => document.querySelector(selector).open, command)) await mouseClick(ev, call, `${command} summary`);
+    const pattern = `commit -F -${suffix.replace(/[-+.*?^${}()|[\]\\]/g, "\\$&")}$`;
+    await waitFor(ev, (pattern) => new RegExp(pattern).test(document.querySelector("#commit-command").textContent), `the command to match ${pattern}`, pattern);
+  };
+  const rewordOnly = async () => { await focus("#commit-amend-mode"); assert.equal(await active(), "#commit-amend-mode"); await key("End"); };
 
   const scenario = async (label, test, { path = "/demo/main", width = 1440, height = 900 } = {}) => {
     await size(width, height);
@@ -216,7 +245,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
       assert.ok(bodyHeight >= minBody, `Body is ${bodyHeight}px, expected at least ${minBody}px`);
       for (const selector of [dialog, subject, submit, cancel]) await insideViewport(selector);
       assert.deepEqual(await controlLayoutIssues(ev, dialog, ["#commit-hook-log", "#commit-staged-list"]), [], "modal controls must not overlap or clip");
-      assert.deepEqual(await renderedControlIssues(ev, dialog, { minSize: 24, clipping: true }), [], "targets must be at least 24×24 px");
+      await layoutIssues("long draft");
       assert.ok(await ev(() => document.scrollingElement.scrollWidth <= innerWidth && document.scrollingElement.scrollHeight <= innerHeight), "the page must not scroll");
       await key("Escape");
       await closedEditor();
@@ -225,7 +254,8 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     }, { width, height });
   }
 
-  const tabOrder = [subject, body, "#commit-coauthor", "#commit-add-coauthor", `${command} summary`, cancel, submit];
+  const tabOrder = [subject, body, "#commit-coauthor", "#commit-add-coauthor", "#commit-amend", "#commit-skip-hooks", "#commit-signoff", "#commit-sign",
+    "#commit-options summary", `${command} summary`, cancel, submit];
   const expectFocus = (selector) => ev((selector) => document.activeElement === document.querySelector(selector), selector);
   for (const filled of [false, true]) {
     await scenario(`Tab order and trap ${filled ? "with" : "without"} text`, async () => {
@@ -314,6 +344,8 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.deepEqual(await draftFields(), ["", ""]);
     await commitEnabled("Stage changes to commit");
     assert.equal(await text("#commit-staged-note"), "Nothing staged");
+    await mouseClick(ev, call, "label:has(#commit-amend)");
+    assert.deepEqual(await draftFields(), [draft, details], "the committed message is loaded when amending");
   });
 
   await scenario("a hook that refuses keeps the draft and shows Git's output and the consequence", async () => {
@@ -330,7 +362,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await commitEnabled("");
     await announcements("hook failure", ["Git refused the commit (exit 1) Nothing was committed"], [modalAnnouncement]);
     await noHidden("hook failure");
-    assert.deepEqual(await renderedControlIssues(ev, dialog, { minSize: 24, clipping: true }), []);
+    await layoutIssues("outcome");
     await key("Escape");
     await closedEditor();
     assert.equal(await text("#commit-draft"), draft, "the draft survives a failed commit");
@@ -347,7 +379,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.match(await text("#commit-hook-consequence"), /Run the commands in the details/);
     assert.equal(await modalOpen(), true);
     await noHidden("identity unset");
-    assert.deepEqual(await renderedControlIssues(ev, dialog, { minSize: 24, clipping: true }), []);
+    await layoutIssues("outcome");
   }, { path: "/demo/commit/identity" });
 
   await scenario("a stale snapshot refreshes the staged summary and asks to review again; the second try commits", async () => {
@@ -386,6 +418,371 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await closedEditor();
     assert.equal(await text("#commit-draft"), draft);
   }, { path: "/demo/commit/slow" });
+
+
+  // ---- T10: the Commit group (amend, skip hooks), Signing and Advanced -------------------------------------------------
+  const stageAndDraft = async () => {
+    await openEditor();
+    await type(subject, draft);
+    await type(body, details);
+    assert.deepEqual(await draftFields(), [draft, details]);
+    await commitEnabled("");
+    await noHidden("expanded draft");
+  };
+  const scope = "Skip pre-commit and commit-msg hooks. prepare-commit-msg and post-commit still run";
+  const skipHelp = "prepare-commit-msg and post-commit still run";
+  const rowOf = (input) => `label:has(${input})`;
+
+  for (const [path, name, staged] of [["/demo/main", "one staged file", 1], ["/demo/clean", "nothing staged", 0]]) {
+    await scenario(`amend and skip hooks are available in the modal with ${name}`, async () => {
+      await openEditor();
+      assert.equal(await text("#commit-actions-title"), "Commit");
+      for (const [selector, label] of [["#commit-amend", "Amend previous commit"], ["#commit-skip-hooks", "Skip pre-commit and commit-msg hooks"]]) {
+        assert.ok(await visible(selector));
+        assert.equal(await text(rowOf(selector)), label);
+      }
+      assert.equal(await ev(() => document.querySelector("#commit-amend").disabled), false);
+      assert.equal(await visible("#commit-amend-reason"), false);
+      assert.equal(await visible("#commit-amend-target"), false);
+      assert.equal(await visible("#commit-confirm"), false);
+      assert.equal(await text("#commit-signing-title"), "Signing");
+      assert.equal(await text(`${advanced} summary`), "Advanced");
+      assert.equal(await ev(() => document.querySelectorAll("#commit-staged-list li").length), staged);
+      await noHidden(`${name} editor open`);
+    }, { path });
+  }
+
+  await scenario("a branch with no commit cannot be amended, and says why", async () => {
+    await openEditor();
+    assert.equal(await ev(() => document.querySelector("#commit-amend").disabled), true);
+    assert.equal(await text("#commit-amend-reason"), "This branch has no commit.");
+    assert.equal(await ev(() => document.querySelector("#commit-amend").getAttribute("aria-describedby")), "commit-amend-reason");
+    await noHidden("unborn");
+  }, { path: "/demo/commit/unborn" });
+
+  await scenario("a local HEAD is prefilled and reword-only replaces it without consuming the staged changes", async () => {
+    await openEditor();
+    await mouseClick(ev, call, rowOf("#commit-amend"));
+    assert.equal(await checked("#commit-amend"), true, "the whole row of the checkbox is clickable");
+    assert.equal(await text("#commit-replaces"), "Replaces 0123456 · Add the parser");
+    assert.deepEqual(await draftFields(), ["Add the parser", "It reads the input."]);
+    assert.match(await text("#commit-upstream"), /^Not on origin\/.+/);
+    assert.equal(await text(submit), "Amend commit");
+    assert.equal(await ev(() => document.querySelector("#commit-amend-mode").value), "include");
+    assert.equal(await text("label[for=commit-amend-mode]"), "Changes to include");
+    assert.equal(await text("label:has(#commit-reset-author)"), "Reset author to me (new author date)");
+    await assertTrigger();
+    await previewIs(" --amend");
+    await rewordOnly();
+    await previewIs(" --amend --only");
+    assert.equal(await text("#commit-staged-note"), "Reword only · staged changes are not included");
+    assert.equal(await visible("#commit-staged-list"), false);
+    await click("#commit-reset-author");
+    await previewIs(" --amend --only --reset-author");
+    await click("#commit-reset-author");
+    await type(subject, "fix: clarify progress calculation");
+    assert.equal(await text("#commit-draft"), "fix: clarify progress calculation");
+    assert.equal(await text("#commit-staged"), "1 file staged");
+    await noHidden("reword only");
+    await clearLiveRegions(ev);
+    await activate(submit);
+    await closedAfterCommit();
+    assert.match(await text("#status"), /^Amended 0123456 → [0-9a-f]{7}\. Showing /);
+    assert.equal(await text("#commit-draft"), "No message yet");
+    assert.equal(await text("#commit-staged"), "1 file staged", "reword-only keeps the staged file");
+    await openEditor();
+    await click("#commit-amend");
+    assert.equal(await value(subject), "fix: clarify progress calculation");
+    assert.match(await text("#commit-replaces"), /^Replaces [0-9a-f]{7} · fix: clarify progress calculation$/);
+    await noHidden("successful reword");
+  });
+
+  await scenario("turning Amend off brings back what was typed, and drops reword and reset author", async () => {
+    await openEditor();
+    await type(subject, "wip: typed first");
+    await type(body, "notes");
+    await click("#commit-amend");
+    assert.deepEqual(await draftFields(), ["Add the parser", "It reads the input."]);
+    await rewordOnly();
+    await click("#commit-reset-author");
+    await click("#commit-amend");
+    assert.deepEqual(await draftFields(), ["wip: typed first", "notes"]);
+    assert.equal(await visible("#commit-amend-target"), false);
+    assert.equal(await visible("#commit-staged-list"), true, "the staged list is back");
+    await click("#commit-amend");
+    assert.equal(await ev(() => document.querySelector("#commit-amend-mode").value), "include");
+    assert.equal(await checked("#commit-reset-author"), false);
+  });
+
+  await scenario("a published HEAD explains the force push and amending leaves a local one", async () => {
+    await openEditor();
+    await click("#commit-amend");
+    await previewIs(" --amend");
+    assert.equal(await text("#commit-replaces"), "Replaces 0123456 · Add the parser");
+    assert.match(await text("#commit-upstream"), /already on origin\/[^.]+\. Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking\./);
+    assert.equal(await ev(() => document.querySelectorAll("#commit-upstream .icon").length), 1);
+    await noHidden("published amend warning");
+    await activate(submit);
+    await closedAfterCommit();
+    assert.match(await text("#status"), /^Amended 0123456 → /);
+    await openEditor();
+    await click("#commit-amend");
+    assert.match(await text("#commit-upstream"), /^Not on origin\//, "the amended commit is local");
+  }, { path: "/demo/commit/published" });
+
+  await scenario("skip confirmation names skipped and remaining hooks, including post-rewrite for amend", async () => {
+    await stageAndDraft();
+    await clearLiveRegions(ev);
+    await click("#commit-skip-hooks");
+    assert.match(await text("#commit-confirm"), /^Skip hooks for this commit\?/);
+    assert.equal(await text("#commit-skip-scope"), `${scope}.`);
+    assert.equal(await active(), "#commit-confirm-skip", "focus goes to the answer");
+    assert.equal(await text("#commit-skip-help"), skipHelp);
+    await commitEnabled("Confirm whether to skip hooks");
+    await announcements("asking", ["Skip hooks for this commit? This skips pre-commit and commit-msg hooks only."], [modalAnnouncement]);
+    await noHidden("plain skip confirmation");
+    await clearLiveRegions(ev);
+    await activate("#commit-cancel-skip");
+    assert.equal(await checked("#commit-skip-hooks"), false);
+    assert.equal(await active(), "#commit-submit");
+    await announcements("cancelled", ["Pre-commit and commit-msg hooks will run."], [modalAnnouncement]);
+    await previewIs("");
+    await click("#commit-amend");
+    await click("#commit-skip-hooks");
+    assert.equal(await text("#commit-skip-scope"), `${scope}; post-rewrite still runs when amending.`);
+    // Visually only the first part shows; the rest is read by screen readers (the board's acquire-live span).
+    assert.equal(await text("#commit-skip-help"), `${skipHelp} ; post-rewrite still runs when amending`);
+    await noHidden("amend skip confirmation");
+    await activate("#commit-cancel-skip");
+    assert.equal(await checked("#commit-skip-hooks"), false);
+    await previewIs(" --amend");
+    await click("#commit-amend");
+    await click("#commit-skip-hooks");
+    await clearLiveRegions(ev);
+    await activate("#commit-confirm-skip");
+    assert.equal(await checked("#commit-skip-hooks"), true);
+    assert.equal(await visible("#commit-confirm"), false);
+    await announcements("confirmed", ["Pre-commit and commit-msg hooks will be skipped."], [modalAnnouncement]);
+    assert.equal(await text(submit), "Commit · hooks skipped");
+    assert.equal(await ev(() => document.querySelectorAll("#commit-submit .icon").length), 1);
+    await commitEnabled("");
+    await previewIs(" --no-verify");
+    await assertTrigger();
+    await click("#commit-amend");
+    assert.equal(await text(submit), "Amend commit · hooks skipped");
+    await previewIs(" --amend --no-verify");
+    await assertTrigger();
+    // Answered once: unchecking and checking again does not ask again.
+    await click("#commit-skip-hooks");
+    assert.equal(await text(submit), "Amend commit");
+    assert.equal(await visible("#commit-skip-help"), false, "the help is not permanent");
+    await click("#commit-skip-hooks");
+    assert.equal(await visible("#commit-confirm"), false);
+    assert.equal(await checked("#commit-skip-hooks"), true);
+    await noHidden("confirmed skip with amend");
+    await key("Escape");
+    await closedEditor();
+  });
+
+  await scenario("commit options and Advanced update the visible preview", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await commitEnabled("Stage changes to commit");
+    assert.equal(await visible("#commit-allow-empty"), false, "Advanced is closed by default");
+    assert.equal(await text(rowOf("#commit-signoff")), "Add Signed-off-by (-s)");
+    assert.equal(await text("label[for=commit-sign]"), "Sign");
+    assert.deepEqual(await ev(() => [...document.querySelectorAll("#commit-sign option")].map((option) => option.label)),
+      ["Follow Git configuration (signing is off)", "Sign this commit", "Do not sign this commit"]);
+    await click("#commit-signoff");
+    await enter(ev, "#commit-sign", "on", "change");
+    await previewIs(" -s -S");
+    await enter(ev, "#commit-sign", "off", "change");
+    await mouseClick(ev, call, `${advanced} summary`);
+    const geometry = await ev(() => {
+      const summary = document.querySelector("#commit-options summary").getBoundingClientRect();
+      const option = document.querySelector("#commit-allow-empty-option").getBoundingClientRect();
+      return { open: document.querySelector("#commit-options").open, summaryBottom: summary.bottom, optionTop: option.top, height: option.height };
+    });
+    assert.ok(geometry.open && geometry.height > 0 && geometry.optionTop >= geometry.summaryBottom, `Advanced must open downward: ${JSON.stringify(geometry)}`);
+    await mouseClick(ev, call, rowOf("#commit-allow-empty"));
+    await commitEnabled("");
+    assert.equal(await text("#commit-allow-empty-option"), "Allow empty commit");
+    assert.equal(await text("#commit-staged-note"), "Nothing staged");
+    await previewIs(" -s --no-gpg-sign --allow-empty");
+    await layoutIssues("Advanced open");
+    await noHidden("options");
+    // The state of Advanced and the options survives closing the editor.
+    await key("Escape");
+    await closedEditor();
+    await openEditor(body);
+    assert.equal(await ev(() => document.querySelector("#commit-options").open), true);
+    assert.equal(await checked("#commit-allow-empty"), true);
+    assert.equal(await checked("#commit-signoff"), true);
+    assert.equal(await value("#commit-sign"), "off");
+    await mouseClick(ev, call, `${advanced} summary`);
+    assert.equal(await visible("#commit-allow-empty"), false);
+  }, { path: "/demo/clean" });
+
+  await scenario("an allowed empty commit goes through with nothing staged", async () => {
+    await openEditor();
+    await type(subject, "chore: mark the release");
+    await mouseClick(ev, call, `${advanced} summary`);
+    await mouseClick(ev, call, rowOf("#commit-allow-empty"));
+    await key("Enter", 2);
+    await closedAfterCommit();
+    assert.match(await text("#status"), /^Committed [0-9a-f]{7}\./);
+  }, { path: "/demo/clean" });
+
+  await scenario("allow empty is only offered for a new commit with nothing staged", async () => {
+    await openEditor();
+    await mouseClick(ev, call, `${advanced} summary`);
+    assert.equal(await visible("#commit-allow-empty-option"), false);
+    assert.equal(await text("#commit-allow-empty-note"), "Allow empty is available for new commits with nothing staged.");
+    await noHidden("allow empty with staged changes");
+  });
+  await scenario("allow empty is not offered while amending, even with nothing staged", async () => {
+    await openEditor();
+    await mouseClick(ev, call, `${advanced} summary`);
+    assert.equal(await visible("#commit-allow-empty-option"), true);
+    await click("#commit-amend");
+    assert.equal(await visible("#commit-allow-empty-option"), false);
+    assert.equal(await text("#commit-allow-empty-note"), "Allow empty is available for new commits with nothing staged.");
+    await commitEnabled("");
+    await previewIs(" --amend");
+  }, { path: "/demo/clean" });
+
+  await scenario("signing: the default names Git's configuration, and a failed signature is a failure that keeps the draft", async () => {
+    await openEditor();
+    assert.deepEqual(await ev(() => [...document.querySelectorAll("#commit-sign option")].map((option) => option.label)),
+      ["Follow Git configuration (signing is on)", "Sign this commit", "Do not sign this commit"]);
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Git refused the commit (exit 128)");
+    assert.equal(await text("#commit-hook-consequence"), "Nothing was committed. Signing was on: check the output for the signature error.");
+    assert.match(await text("#commit-hook-log"), /gpg failed to sign the data/);
+    assert.equal(await modalOpen(), true, "a failed signature never closes the editor as a success");
+    assert.equal(await text("#commit-draft"), draft);
+    assert.equal(await visible("#commit-hook-status .icon"), true);
+    await layoutIssues("signature failure");
+    await noHidden("signature failure");
+    // Not signing this commit goes through.
+    await enter(ev, "#commit-sign", "off", "change");
+    await previewIs(" --no-gpg-sign");
+    await mouseClick(ev, call, submit);
+    await closedAfterCommit();
+    assert.match(await text("#status"), /^Committed [0-9a-f]{7}\./);
+  }, { path: "/demo/commit/signing" });
+
+  await scenario("a signed commit that waits can be cancelled, and the stop is a failure to commit", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await enter(ev, "#commit-sign", "on", "change");
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Waiting for signing");
+    assert.equal(await ev(() => document.querySelector("#commit-sign").closest("fieldset").disabled), true, "the options are locked while it runs");
+    await clearLiveRegions(ev);
+    await mouseClick(ev, call, cancel);
+    await waitText(status, "Commit stopped");
+    assert.equal(await text("#commit-hook-consequence"), "Nothing was committed");
+    assert.equal(await modalOpen(), true);
+    assert.deepEqual(await draftFields(), [draft, ""]);
+    assert.equal(await value("#commit-sign"), "on", "the choice is kept");
+    await mouseClick(ev, call, cancel);
+    await closedEditor();
+  }, { path: "/demo/commit/slow" });
+
+  await scenario("a commit that is not signed does not claim to wait for a signature", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText("#commit-blocked", "Commit in progress");
+    assert.equal(await visible(status), false);
+    await mouseClick(ev, call, cancel);
+    await waitText(status, "Commit stopped");
+  }, { path: "/demo/commit/slow" });
+
+  await scenario("draft, options and amend mode are kept per repository", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await type(body, details);
+    await click("#commit-signoff");
+    await enter(ev, "#commit-sign", "off", "change");
+    await click("#commit-skip-hooks");
+    await activate("#commit-confirm-skip");
+    await previewIs(" --no-verify -s --no-gpg-sign");
+    await key("Escape");
+    await closedEditor();
+    await openEditor(body);
+    assert.deepEqual(await draftFields(), [draft, details]);
+    assert.equal(await checked("#commit-skip-hooks"), true);
+    assert.equal(await checked("#commit-signoff"), true);
+    await previewIs(" --no-verify -s --no-gpg-sign");
+    await click("#commit-amend");
+    await rewordOnly();
+    await key("Escape");
+    await closedEditor();
+    await openEditor(body);
+    assert.equal(await checked("#commit-amend"), true);
+    assert.equal(await ev(() => document.querySelector("#commit-amend-mode").value), "reword");
+    await previewIs(" --amend --only --no-verify -s --no-gpg-sign");
+    await key("Escape");
+    await closedEditor();
+    // Another repository starts from the defaults.
+    await ev(() => { document.querySelector("#repo-path").value = "/demo/clean"; document.querySelector(".path-form").requestSubmit(); });
+    await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened clean"), "the other repository");
+    await wait(ev, 200);
+    await openEditor();
+    assert.deepEqual(await draftFields(), ["", ""]);
+    assert.equal(await checked("#commit-amend"), false);
+    assert.equal(await checked("#commit-skip-hooks"), false);
+    assert.equal(await checked("#commit-signoff"), false);
+    await previewIs("");
+  });
+
+  const modalStates = ["open", "local amend", "published amend", "skip confirmation", "hook refusal", "Advanced open", "Command open"];
+  for (const [width, height, minBody] of [[1440, 900, 200], [1024, 640, 100]]) {
+    for (const state of modalStates) {
+      const published = state === "published amend";
+      const path = published ? "/demo/commit/published" : state === "hook refusal" ? "/demo/commit/hook" : state === "Advanced open" ? "/demo/clean" : "/demo/main";
+      await scenario(`Commit modal: ${state} at ${width}×${height}`, async () => {
+        await openEditor();
+        assert.equal(await visible("#commit-allow-empty"), false);
+        assert.equal(await visible("#commit-command"), false);
+        const bodyHeight = await ev((selector) => document.querySelector(selector).getBoundingClientRect().height, body);
+        assert.ok(bodyHeight >= minBody, `Body is ${bodyHeight}px, expected at least ${minBody}px right after opening`);
+        if (state === "local amend" || published) {
+          await click("#commit-amend");
+          assert.match(await text("#commit-upstream"), published ? /already on origin\// : /^Not on origin\//);
+        } else if (state === "skip confirmation") {
+          await click("#commit-skip-hooks");
+          assert.match(await text("#commit-confirm"), /^Skip hooks for this commit\?/);
+        } else if (state === "hook refusal") {
+          await enter(ev, subject, draft);
+          await click(submit);
+          await waitText(status, "Git refused the commit (exit 1)");
+        } else if (state === "Advanced open") {
+          await mouseClick(ev, call, `${advanced} summary`);
+        } else if (state === "Command open") {
+          await mouseClick(ev, call, `${command} summary`);
+        }
+        await insideViewport(dialog);
+        await insideViewport(subject);
+        await insideViewport(submit);
+        assert.ok(await ev(() => document.scrollingElement.scrollWidth <= innerWidth && document.scrollingElement.scrollHeight <= innerHeight), "the page must not scroll");
+        await noHidden(state);
+        assert.deepEqual(await controlLayoutIssues(ev, dialog, ["#commit-hook-log", "#commit-staged-list"]), [], "modal controls must not overlap or clip or need extra scroll regions");
+        await layoutIssues(state);
+        if (state === "skip confirmation") {
+          assert.equal(await text("#commit-skip-help"), skipHelp);
+          await insideViewport("#commit-skip-help");
+          await insideViewport("#commit-confirm-skip");
+        } else {
+          assert.equal(await visible("#commit-skip-help"), false, "the Skip hooks help is not permanent");
+        }
+        if (state === "Advanced open") await insideViewport("#commit-allow-empty-option");
+      }, { path, width, height });
+    }
+  }
 
   await scenario("a long staged list scrolls inside the modal and takes a tab stop, and a short one does not", async () => {
     await openEditor();

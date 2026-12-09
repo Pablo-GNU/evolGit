@@ -1,5 +1,5 @@
 // Screenshots and computed-style comparison of the app mock build against the Workbench board, same theme:
-// the Commits column, and the open commit composer (closed and with its Command open).
+// the Commits column, and the open commit composer (Command open; then Amend, the skip-hooks question and Advanced open).
 // Usage, from the repository root: node ui/scripts/commits-shots.mjs [theme[,theme...]] [outDir]   (`pnpm --dir ui build:mock` first)
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -25,6 +25,13 @@ const composerParts = ["#commit-composer", "#commit-composer .dialog-head", "#co
   ".commit-staged-path", "#commit-staged-list .meta", ".commit-footer", "#commit-announcement", "#commit-blocked", "#commit-command-details",
   "#commit-command-details summary", ".commit-actions", "#commit-cancel", "#commit-submit"];
 const commandParts = ["#commit-command-details", "#commit-preview", "#commit-command", ".commit-footer", "#commit-composer"];
+// The Commit, Signing and Advanced groups with Amend on, the skip-hooks question open and Advanced open.
+const optionParts = ["[aria-labelledby=\"commit-actions-title\"]", "#commit-actions-title", ".commit-quick", ".commit-quick .commit-check", ".commit-quick .commit-check input",
+  "#commit-amend-reason", "#commit-amend-target", "#commit-replaces", "#commit-replaces .commit-target-verb", "#commit-replaces code", "#commit-replaces .commit-target-title",
+  "#commit-amend-options", "label[for=commit-amend-mode]", "#commit-amend-mode", "#commit-amend-options .commit-check", "#commit-upstream", "#commit-upstream .icon",
+  "#commit-skip-help", "#commit-confirm", "#commit-confirm > div", "#commit-confirm strong", "#commit-skip-scope", "#commit-confirm-skip", "#commit-cancel-skip",
+  "[aria-labelledby=\"commit-signing-title\"]", "#commit-signing-title", "#commit-signing", "#commit-signing .commit-check", "label[for=commit-sign]", "#commit-sign", "#commit-sign-default",
+  "#commit-options", "#commit-options summary", ".commit-options-list", "#commit-allow-empty-option", "#commit-allow-empty-note", ".commit-sidebar", "#commit-submit", "#commit-blocked"];
 const measure = (selectors, names) => selectors.map((selector) => {
   const el = document.querySelector(selector);
   if (!el) return [selector, null];
@@ -40,6 +47,13 @@ const draftIn = () => {
   set("#commit-body", "Keep fractional values until rendering.");
   set("#commit-coauthor", "Example User <user@example.invalid>");
   document.querySelector("#commit-add-coauthor").click();
+};
+
+// Amend on (the tip's message is loaded), the skip-hooks question open, Advanced open.
+const optionsIn = () => {
+  document.querySelector("#commit-amend").click();
+  document.querySelector("#commit-skip-hooks").click();
+  document.querySelector("#commit-options summary").click();
 };
 
 const report = (label, app, board) => {
@@ -79,6 +93,10 @@ await inChrome(async ({ open, size, ev, call }) => {
     await wait(300);
     const appCommand = await ev(measure, commandParts, props);
     await shot(`app-${theme}-composer-command`);
+    await ev(optionsIn);
+    await wait(300);
+    const appOptions = await ev(measure, optionParts, props);
+    await shot(`app-${theme}-composer-options`);
 
     // The board: it starts on the Working tree row of its first repository; one hunk is staged so the list has an entry.
     await open(resolve("design/evolgit-desktop/01-workbench.html"), `?theme=${theme}`);
@@ -99,11 +117,16 @@ await inChrome(async ({ open, size, ev, call }) => {
     await wait(300);
     const boardCommand = await ev(measure, commandParts, props);
     await shot(`board-${theme}-composer-command`);
+    await ev(optionsIn);
+    await wait(300);
+    const boardOptions = await ev(measure, optionParts, props);
+    await shot(`board-${theme}-composer-options`);
 
     const rows = [
       ...report("Commits column", appColumn, boardColumn),
       ...report("Composer, Command closed", appComposer, boardComposer),
       ...report("Composer, Command open", appCommand, boardCommand),
+      ...report("Composer, Amend on, skip-hooks question and Advanced open", appOptions, boardOptions),
     ];
     writeFileSync(`${out}/compare-${theme}.txt`, rows.join("\n") + "\n");
     console.log(`== ${theme}\n${rows.join("\n")}`);

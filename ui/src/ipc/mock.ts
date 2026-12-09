@@ -3,7 +3,8 @@
 // /demo/wsl (served by the Debian agent) and /demo/wsl-unc (\\wsl.localhost\Ubuntu-24.04\..., Windows Git until
 // that distribution is enabled in the environments view). The commit editor has its own: /demo/commit/hook (a hook refuses),
 // /demo/commit/identity (identity unset), /demo/commit/stale (the staged set changes under the editor once), /demo/commit/slow
-// (a hook runs until Cancel) and /demo/commit/many (40 staged files); every other path commits with a few output events.
+// (a hook runs until Cancel), /demo/commit/published (the tip is on the upstream), /demo/commit/unborn (no commit yet),
+// /demo/commit/signing (Git signs commits and the signature fails) and /demo/commit/many (40 staged files); every other path commits with a few output events.
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
@@ -120,7 +121,7 @@ function scenario(typed: string): IpcResult<Scenario> {
   const first = all.slice(0, 2);
   const unc = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i.exec(path)?.[1];
   if (unc) return ok(wslScenario(unc, all));
-  const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow)$/.exec(path)?.[1] as CommitKind | undefined;
+  const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow|published|unborn|signing)$/.exec(path)?.[1] as CommitKind | undefined;
   const served = (status: Scenario["status"], list: WorktreeDto[], kind: CommitKind = "ok"): Scenario =>
     ({ repository: repository(repositoryFixture), worktrees: list, status, commit: newCommitState(kind) });
   if (commitKind) return ok(served(mainStatus, all, commitKind));
@@ -152,6 +153,15 @@ let counter = 0;
 function lookup<T>(id: string, use: (scenario: Scenario) => IpcResult<T>): IpcResult<T> {
   const found = open.get(id);
   return found ? use(found) : fail(errorFor("unknown_repository"));
+}
+
+// The arguments after the global options, in the order of the real plan (crates/evolgit-git/src/commit.rs: args).
+function commitArguments(plan: CommitPlanDto): string {
+  const flags: [boolean, string][] = [
+    [plan.mode !== "new", "--amend"], [plan.mode === "reword", "--only"], [plan.resetAuthor, "--reset-author"], [plan.skipHooks, "--no-verify"],
+    [plan.signOff, "-s"], [plan.signing === "sign", "-S"], [plan.signing === "noSign", "--no-gpg-sign"], [plan.allowEmpty, "--allow-empty"],
+  ];
+  return ["commit", "-F", "-", ...flags.filter(([on]) => on).map(([, flag]) => flag)].join(" ");
 }
 
 // The refusals the commit commands share: the WSL path that cannot commit, an unknown worktree, a plan Rust would refuse.
@@ -208,7 +218,9 @@ export const mockIpcClient: IpcClient = {
       const count = (kind: string) => files.filter((file) => file.kind === kind).length;
       found.commit.token++;
       const context: CommitContextDto = {
-        ...base, branch: status.value.branch, snapshotToken: `${base.snapshotToken}-${found.commit.token}`,
+        branch: status.value.branch, identity: base.identity, snapshotToken: `${base.snapshotToken}-${found.commit.token}`,
+        ...(found.commit.tip && { tip: found.commit.tip }),
+        signing: { ...base.signing, gpgsign: found.commit.gpgsign },
         staged: {
           files,
           counts: {
@@ -224,7 +236,7 @@ export const mockIpcClient: IpcClient = {
     await delay();
     return lookup(repositoryId, (found) => {
       const refused = commitRefusal(found, worktreePathRaw, plan);
-      return refused ?? ok({ command: `git -c color.ui=false --no-pager -C '${found.repository.root.display}' commit -F -`, message: `${plan.message}\n` });
+      return refused ?? ok({ command: `git -c color.ui=false --no-pager -C '${found.repository.root.display}' ${commitArguments(plan)}`, message: `${plan.message}\n` });
     });
   },
   async commit(repositoryId, worktreePathRaw, plan, snapshotToken, onEvent) {
@@ -234,7 +246,7 @@ export const mockIpcClient: IpcClient = {
       if (refused) return refused;
       const [base] = Array.from(commitContextFixtures, parseCommitContextDto);
       if (snapshotToken !== `${base?.snapshotToken}-${found.commit.token}`) return fail(errorFor("stale_snapshot"));
-      return ok({ operationId: startMockCommit(found.commit, onEvent, errorFor) });
+      return ok({ operationId: startMockCommit(found.commit, plan, onEvent, errorFor) });
     });
   },
   async cancelCommit(operationId) {
