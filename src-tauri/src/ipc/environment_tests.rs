@@ -1255,7 +1255,7 @@ fn install(state: &AppState, name: &str) -> EnvironmentEntryDto {
 }
 
 /// What the probe is allowed to run in a distribution: nothing that writes.
-const READ_ONLY: [&str; 5] = ["printenv", "test", "find", "sha256sum", "cat"];
+const READ_ONLY: [&str; 5] = ["printenv", "test", "find", "sha256sum", "head"];
 
 /// An agent of `version` as the installer leaves it: the file and its marker.
 fn leave_installed(fake: &Fake, version: &str) {
@@ -1805,9 +1805,9 @@ fn a_check_that_fails_is_not_checked_and_does_not_fail_the_listing() {
 
 #[test]
 fn a_command_of_the_check_that_fails_is_not_checked_not_not_installed() {
-    // `test` cannot say that nothing is there, nor can `sha256sum` or `cat` say
+    // `test` cannot say that nothing is there, nor can `sha256sum` or `head` say
     // that what is there is not ours.
-    for (program, installed) in [("test", false), ("sha256sum", true), ("cat", true)] {
+    for (program, installed) in [("test", false), ("sha256sum", true), ("head", true)] {
         let fake = Fake::new(LISTING);
         if installed {
             leave_installed(&fake, "0.0.9");

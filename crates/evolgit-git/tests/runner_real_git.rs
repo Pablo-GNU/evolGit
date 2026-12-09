@@ -800,35 +800,49 @@ done"#,
     #[test]
     fn many_timed_out_children_are_all_reaped_without_blocking_callers() {
         const CHILDREN: usize = 40;
-        let results: Vec<(String, Duration)> = std::thread::scope(|scope| {
+        /// How far past its timeout a caller may be kept waiting.
+        const SLACK: Duration = Duration::from_millis(1400);
+        // Each result: the child's pid, how long the caller waited, its timeout.
+        let results: Vec<(String, Duration, Duration)> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..CHILDREN)
                 .map(|_| {
                     scope.spawn(|| {
-                        let timeout = Duration::from_millis(100);
-                        let (temp, runner) = fake(r#"echo $$ > "$0.pid"; sleep 5"#);
-                        let runner = runner.with_timeout(timeout);
-                        let start = Instant::now();
-                        assert_eq!(
-                            run_fake(&runner, GitRunner::version),
-                            Err(GitError::Timeout { after: timeout })
-                        );
-                        let elapsed = start.elapsed();
-                        let pid = fs::read_to_string(temp.0.join("fake git.pid")).unwrap();
-                        (pid.trim().to_owned(), elapsed)
+                        // Under load the timeout can kill the shell before its first
+                        // command, so there is no pid to check: that attempt is repeated
+                        // with a longer timeout, and a pid is still needed from each worker.
+                        let mut timeout = Duration::from_millis(100);
+                        loop {
+                            let (temp, runner) = fake(r#"echo $$ > "$0.pid"; sleep 5"#);
+                            let runner = runner.with_timeout(timeout);
+                            let start = Instant::now();
+                            assert_eq!(
+                                run_fake(&runner, GitRunner::version),
+                                Err(GitError::Timeout { after: timeout })
+                            );
+                            let elapsed = start.elapsed();
+                            if let Ok(pid) = fs::read_to_string(temp.0.join("fake git.pid")) {
+                                return (pid.trim().to_owned(), elapsed, timeout);
+                            }
+                            assert!(
+                                timeout < Duration::from_secs(5),
+                                "the fake never started within {timeout:?}"
+                            );
+                            timeout *= 4;
+                        }
                     })
                 })
                 .collect();
             workers.into_iter().map(|w| w.join().unwrap()).collect()
         });
-        for (pid, elapsed) in &results {
-            assert!(*elapsed < Duration::from_millis(1500), "{pid}: {elapsed:?}");
+        for (pid, elapsed, timeout) in &results {
+            assert!(*elapsed < *timeout + SLACK, "{pid}: {elapsed:?}");
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut zombies: Vec<&str>;
         loop {
             zombies = results
                 .iter()
-                .map(|(pid, _)| pid.as_str())
+                .map(|(pid, ..)| pid.as_str())
                 .filter(|pid| !is_not_zombie(pid))
                 .collect();
             if zombies.is_empty() || Instant::now() >= deadline {

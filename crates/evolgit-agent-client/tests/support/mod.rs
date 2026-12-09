@@ -49,6 +49,7 @@ distro=$2
 shift 3
 printf '%s\n' "$distro" >> "$state/distros.log"
 printf '%s\n' "$1" >> "$state/calls.log"
+printf '%s\n' "$*" >> "$state/args.log"
 if [ "$distro" = "NoSuchDistro" ]; then
   printf 'No hay ninguna distribución con el nombre proporcionado.\r\nCódigo de error: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\n' >&2
   exit 1

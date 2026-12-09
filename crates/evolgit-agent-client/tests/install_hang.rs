@@ -2,8 +2,8 @@
 //! deadline, the child is killed and reaped, and no helper thread is left.
 //!
 //! One test, in its own process, so that the thread count is not disturbed by
-//! other tests. NOT WSL proof.
-#![cfg(unix)]
+//! other tests. It reads Linux procfs, so it only builds on Linux. NOT WSL proof.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
 mod support;

@@ -98,6 +98,7 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
             "realpath", // the same, as a guard against a race
             "test",
             "realpath",
+            "find",      // orphaned temporary files of this directory
             "sha256sum", // is it installed already?
             "mktemp",
             "dd",
@@ -106,10 +107,11 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
             "sync",    // the data is on disk before the rename can make it the agent
             "<agent>", // the handshake with the staged file, before it is promoted
             "mv",
-            "cat", // the marker that says this directory is ours
+            "find", // is the marker that says this directory is ours a regular file...
+            "head", // ...then its first bytes
             "mktemp",
             "dd",
-            "mv", // and no `find`: install never looks at other versions
+            "mv", // and no other `find`: install never looks at other versions
         ]
     );
 }
@@ -988,7 +990,7 @@ fn the_installed_version_is_the_newest_one_the_installer_owns_and_nothing_is_wri
     // Only reading programs ran.
     for call in fixture.calls() {
         assert!(
-            ["printenv", "test", "find", "sha256sum", "cat"].contains(&call.as_str()),
+            ["printenv", "test", "find", "sha256sum", "head"].contains(&call.as_str()),
             "{call}"
         );
     }
@@ -1025,7 +1027,7 @@ fn nothing_installed_is_none_and_does_not_create_the_directories() {
 #[test]
 fn a_check_that_fails_is_an_error_not_an_absence() {
     // The agent is installed, so a command that cannot say so is not "nothing installed".
-    for program in ["sha256sum", "cat", "find"] {
+    for program in ["sha256sum", "head", "find"] {
         let fixture = Fixture::new();
         old_version(&fixture, "0.1.0");
         fixture.switch(&format!("fail-{program}"));
@@ -1059,7 +1061,7 @@ fn a_test_that_cannot_answer_does_not_make_the_agent_absent() {
 
 #[test]
 fn a_check_that_hangs_is_an_error_not_an_absence() {
-    for program in ["sha256sum", "cat"] {
+    for program in ["sha256sum", "head"] {
         let fixture = Fixture::new();
         old_version(&fixture, "0.1.0");
         fs::write(fixture.state().join("hang"), format!("{program} 1 30")).unwrap();
@@ -1139,4 +1141,197 @@ fn a_scan_that_fails_after_the_directory_exists_is_an_error_not_an_absence() {
             .unwrap(),
         None
     );
+}
+
+/// The marker of `dir` and the digest it should hold.
+fn marker_of(dir: &Path) -> (PathBuf, String) {
+    let marker = dir.join(".evolgit-installed");
+    let text = fs::read_to_string(&marker).unwrap();
+    (marker, text.trim().to_owned())
+}
+
+#[test]
+fn the_marker_is_read_with_a_bound_and_an_oversized_one_is_not_ours() {
+    let fixture = Fixture::new();
+    let dir = old_version(&fixture, "0.0.9");
+    let (marker, digest) = marker_of(&dir);
+    // The digest first, then far more than any marker holds.
+    fs::write(&marker, format!("{digest}\n{}", "x".repeat(1 << 20))).unwrap();
+    let installer = fixture.installer("Debian", "0.1.0");
+
+    assert_eq!(installer.installed_version().unwrap(), None);
+    assert!(installer.prune(None).unwrap().is_empty());
+
+    let reads: Vec<String> = fixture
+        .log("args.log")
+        .into_iter()
+        .filter(|line| line.ends_with(".evolgit-installed"))
+        .filter(|line| line.starts_with("head ") || line.starts_with("cat "))
+        .collect();
+    assert!(!reads.is_empty());
+    for line in reads {
+        let mut words = line.split(' ');
+        assert_eq!(words.next(), Some("head"), "{line}");
+        assert_eq!(words.next(), Some("-c"), "{line}");
+        let bytes: u64 = words.next().unwrap().parse().unwrap();
+        assert!((65..=1024).contains(&bytes), "{line}");
+    }
+    assert_eq!(Fixture::entries(&dir), MARKED);
+}
+
+/// Replaces the marker of `dir` with something that is not a regular file.
+fn irregular_marker(fixture: &Fixture, dir: &Path, kind: &str) {
+    let (marker, digest) = marker_of(dir);
+    fs::remove_file(&marker).unwrap();
+    match kind {
+        "directory" => fs::create_dir(&marker).unwrap(),
+        "symlink" => {
+            // A link to a file that holds exactly the right digest.
+            let target = fixture.dir.path("marker-target");
+            fs::write(&target, format!("{digest}\n")).unwrap();
+            std::os::unix::fs::symlink(&target, &marker).unwrap();
+        }
+        "fifo" => {
+            let made = Command::new("mkfifo").arg(&marker).status().unwrap();
+            assert!(made.success());
+        }
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn a_marker_that_is_not_a_regular_file_is_rejected_without_being_read() {
+    for kind in ["directory", "symlink", "fifo"] {
+        let fixture = Fixture::new();
+        let dir = old_version(&fixture, "0.1.0");
+        irregular_marker(&fixture, &dir, kind);
+        // A reader of the fifo would wait for its deadline.
+        let installer = fixture
+            .installer("Debian", "0.1.0")
+            .with_timeouts(Duration::from_millis(500), Duration::from_secs(30));
+        let started = Instant::now();
+
+        assert_eq!(installer.installed_version().unwrap(), None, "{kind}");
+        assert!(installer.prune(None).unwrap().is_empty(), "{kind}");
+
+        assert!(started.elapsed() < Duration::from_secs(5), "{kind}");
+        let read = fixture
+            .log("args.log")
+            .into_iter()
+            .any(|line| line.ends_with(".evolgit-installed") && !line.starts_with("find "));
+        assert!(!read, "{kind}: the marker was read");
+    }
+}
+
+#[test]
+fn installing_replaces_a_marker_that_is_a_link_without_reading_or_following_it() {
+    let fixture = Fixture::new();
+    let bundle = fixture.bundle("agent", 2, "a", 0);
+    let installer = fixture.installer("Debian", "0.1.0");
+    let first = installer.install(&bundle, None).unwrap();
+    assert!(first.marker_written);
+    let dir = fixture.agents().join("0.1.0");
+    irregular_marker(&fixture, &dir, "symlink");
+    let target = fixture.dir.path("marker-target");
+    fixture.forget_calls();
+
+    let again = installer.install(&bundle, None).unwrap();
+
+    assert!(!again.copied && again.marker_written);
+    let marker = dir.join(".evolgit-installed");
+    assert!(fs::symlink_metadata(&marker).unwrap().is_file());
+    // What the link pointed to was not written through.
+    assert_eq!(
+        fs::read_to_string(target).unwrap().trim(),
+        marker_of(&dir).1
+    );
+    assert_eq!(Fixture::entries(&dir), MARKED);
+}
+
+/// Makes `path` look `age` old.
+fn age(path: &Path, age: Duration) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - age)
+        .unwrap();
+}
+
+#[test]
+fn a_temporary_file_orphaned_by_a_failed_install_is_swept_by_the_next_one() {
+    let fixture = Fixture::new();
+    let bundle = fixture.bundle("agent", 2, "a", 0);
+    let installer = fixture.installer("Debian", "0.1.0");
+    let dir = fixture.agents().join("0.1.0");
+    // The copy is corrupted and the launcher cannot even remove the temporary file.
+    fixture.switch("corrupt");
+    fixture.switch("fail-rm");
+    assert!(installer.install(&bundle, None).is_err());
+    // The failure path did try to clean up.
+    assert!(fixture.calls().contains(&"rm".to_owned()));
+    let orphans: Vec<String> = Fixture::entries(&dir);
+    assert_eq!(orphans.len(), 1, "{orphans:?}");
+    assert!(orphans[0].starts_with(".evolgit-agent."));
+    fixture.switch_off("corrupt");
+    fixture.switch_off("fail-rm");
+
+    // A recent one may be another instance's install in progress: it stays.
+    installer.install(&bundle, None).unwrap();
+    assert_eq!(
+        Fixture::entries(&dir).len(),
+        3,
+        "{:?}",
+        Fixture::entries(&dir)
+    );
+
+    // An old one is an orphan.
+    age(&dir.join(&orphans[0]), Duration::from_secs(2 * 60 * 60));
+    let again = installer.install(&bundle, None).unwrap();
+    assert!(!again.copied);
+    assert_eq!(Fixture::entries(&dir), MARKED);
+}
+
+#[test]
+fn the_sweep_only_removes_old_regular_files_with_the_installers_temporary_names() {
+    let fixture = Fixture::new();
+    let bundle = fixture.bundle("agent", 2, "a", 0);
+    let installer = fixture.installer("Debian", "0.1.0");
+    installer.install(&bundle, None).unwrap();
+    let dir = fixture.agents().join("0.1.0");
+    let long_ago = Duration::from_secs(3 * 60 * 60);
+
+    // The final files, old.
+    age(&dir.join("evolgit-agent"), long_ago);
+    age(&dir.join(".evolgit-installed"), long_ago);
+    // Other names, old.
+    for name in [
+        ".evolgit-agent.",
+        ".evolgit-agent.abc",
+        ".evolgit-agent.abcdefg",
+        "notes.txt",
+    ] {
+        fs::write(dir.join(name), "keep").unwrap();
+        age(&dir.join(name), long_ago);
+    }
+    // A directory and a link with a temporary name.
+    fs::create_dir(dir.join(".evolgit-agent.dirdir")).unwrap();
+    std::os::unix::fs::symlink("evolgit-agent", dir.join(".evolgit-agent.linkln")).unwrap();
+    // The one to sweep.
+    fs::write(dir.join(".evolgit-agent.Ab3dEf"), "orphan").unwrap();
+    age(&dir.join(".evolgit-agent.Ab3dEf"), long_ago);
+
+    installer.install(&bundle, None).unwrap();
+
+    assert_eq!(
+        Fixture::entries(&dir),
+        [
+            ".evolgit-agent.",
+            ".evolgit-agent.abc",
+            ".evolgit-agent.abcdefg",
+            ".evolgit-agent.dirdir",
+            ".evolgit-agent.linkln",
+            ".evolgit-installed",
+            "evolgit-agent",
+            "notes.txt",
+        ]
+    );
+    assert!(Path::new(&installer.install(&bundle, None).unwrap().path).is_file());
 }

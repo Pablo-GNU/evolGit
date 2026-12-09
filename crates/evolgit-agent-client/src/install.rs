@@ -18,9 +18,14 @@
 //!    request deadline), and only then `mv -fT` renames it onto the final path
 //!    (atomic: same directory; a link or directory there is never followed). A
 //!    failed or interrupted step removes the temporary file and leaves an
-//!    existing agent in place;
+//!    existing agent in place. Before any of this, old `.evolgit-agent.??????`
+//!    temporary files that an earlier failed or stalled install left in the
+//!    version directory are removed (regular files older than an hour only: a
+//!    recent one may be another app instance's install in progress);
 //! 4. `.evolgit-installed` records the agent's SHA-256 (temp file, then
-//!    rename). It is bookkeeping for [`Installer::prune`]: the agent is already
+//!    rename). Only its first bytes are read, and only when it is a regular
+//!    file (never a link, directory or FIFO). It is bookkeeping for
+//!    [`Installer::prune`]: the agent is already
 //!    in place, so a failure here is reported in [`Installed::marker_written`],
 //!    not as a failed install.
 //!
@@ -79,6 +84,15 @@ const BINARY_NAME: &str = "evolgit-agent";
 /// Written after a promotion: the SHA-256 of the agent next to it. A version
 /// directory is the installer's only if this matches that agent.
 const MARKER: &str = ".evolgit-installed";
+/// A marker holds a 64-digit checksum and a newline; this is how much of one is
+/// read, so that whatever else is at that path cannot be captured whole. More
+/// than the marker can be, so a longer file never passes for a match.
+const MARKER_READ_BYTES: &str = "128";
+/// The names `mktemp` gives the installer's temporary files (see `temp_file`).
+const TEMP_PATTERN: &str = ".evolgit-agent.??????";
+/// A temporary file this old is an orphan, not another app instance's install
+/// in progress (every command of an install has a deadline of seconds).
+const ORPHAN_AGE_MINUTES: &str = "+60";
 /// The only regular files a prunable directory holds, as a `find` expression.
 const OURS: &str = "( -type f ( -name evolgit-agent -o -name .evolgit-installed ) )";
 
@@ -232,6 +246,7 @@ impl Installer {
         self.check_contained(&home, &dir)?;
         self.run("create the install directory", &["mkdir", "-p", &dir], None)?;
         self.check_contained(&home, &dir)?;
+        self.sweep_orphans(&dir);
 
         let copied = !self.is_installed(&path, bundle.sha256())?;
         if copied {
@@ -385,8 +400,8 @@ impl Installer {
     /// Writes the marker (temp file, then rename) unless it already says `sha256`.
     fn mark(&self, dir: &str, sha256: &str) -> Result<(), IpcError> {
         let marker = format!("{dir}/{MARKER}");
-        let current = self.run_unchecked("read the install marker", &["cat", &marker])?;
-        if current.success && current.text() == sha256 {
+        let current = self.read_marker(&marker)?;
+        if current.is_some_and(|read| read.success && read.text() == sha256) {
             return Ok(());
         }
         let temp = self.temp_file(dir)?;
@@ -405,6 +420,33 @@ impl Installer {
             let _ = self.run_unchecked("remove the temporary file", &["rm", "-f", &temp]);
         }
         result.map(drop)
+    }
+
+    /// Reads the first bytes of `marker`, but only when it is a regular file: a
+    /// link, directory, FIFO or device is never read (`None`). Anything else
+    /// that goes wrong is left to the caller, as it was with a plain `cat`.
+    fn read_marker(&self, marker: &str) -> Result<Option<Output>, IpcError> {
+        let step = "read the install marker";
+        // `find` does not follow a link, so `-type f` is true only for a regular file.
+        let regular = self.run_unchecked(
+            step,
+            &["find", marker, "-maxdepth", "0", "-type", "f", "-print"],
+        )?;
+        if regular.success && regular.stdout.is_empty() {
+            return Ok(None);
+        }
+        self.run_unchecked(step, &["head", "-c", MARKER_READ_BYTES, marker])
+            .map(Some)
+    }
+
+    /// Removes the installer's own temporary files that an install left in
+    /// `dir` when its launcher failed or stalled right after `mktemp`, and
+    /// whose own cleanup failed too. Only old regular files with the exact
+    /// temporary name: never the agent, the marker, or a link or directory.
+    /// Best effort: the next install tries again.
+    fn sweep_orphans(&self, dir: &str) {
+        let expression = format!("-type f -name {TEMP_PATTERN} -mmin {ORPHAN_AGE_MINUTES} -delete");
+        let _ = self.find_in("remove orphaned temporary files", dir, &expression);
     }
 
     /// A new file in `dir`, which is where the rename that follows stays atomic.
@@ -575,7 +617,10 @@ impl Installer {
         };
         let step = "read the install marker";
         let marker = format!("{dir}/{MARKER}");
-        let text = self.run_unchecked(step, &["cat", &marker])?;
+        // Not a regular file: not a marker, and not read.
+        let Some(text) = self.read_marker(&marker)? else {
+            return Ok(false);
+        };
         if !text.success && self.confirmed_absent("-e", &marker, dir)? {
             return Ok(false);
         }
@@ -826,7 +871,8 @@ fn failure(step: &str, output: &Output) -> IpcError {
 /// Whether `real_path` is the resolved home plus `rest` (`/.local/share/…`).
 fn is_agent_tree(real_home: &str, real_path: &str, rest: &str) -> bool {
     // The resolved home `/` must not turn into `//`.
-    real_path == format!("{}{rest}", real_home.trim_end_matches('/'))
+    // The resolved `/` is "" on both sides, whatever follows it.
+    real_path.trim_end_matches('/') == format!("{}{rest}", real_home.trim_end_matches('/'))
 }
 
 /// A name that is safe to be one path component under the install directory.
@@ -856,6 +902,9 @@ mod tests {
         assert!(is_agent_tree("/home/u", &format!("/home/u{rest}"), rest));
         assert!(is_agent_tree("/home/u", "/home/u", ""));
         assert!(!is_agent_tree("/home/u", "/src/evolGit/target", rest));
+        // A home of `/` with none of the install directories yet.
+        assert!(is_agent_tree("/", "/", ""));
+        assert!(!is_agent_tree("/", "/home", ""));
         assert!(!is_agent_tree(
             "/home/u",
             &format!("/home/u{rest}"),

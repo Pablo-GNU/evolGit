@@ -319,3 +319,49 @@ fn a_windows_mount_seen_through_wsl_unc_keeps_the_slow_mount_warning() {
     // Only a single drive letter is a Windows mount.
     assert!(warnings(classify_location("/mnt/cc/x")).is_empty());
 }
+
+#[test]
+fn the_injected_host_decides_whether_forward_slash_unc_is_unc() {
+    for path in [
+        "//wsl$/Debian/home/u/repo",
+        "//WSL.localhost/Debian/home/u/repo",
+    ] {
+        assert_eq!(
+            classify_location_on(Host::Windows, path),
+            LocationKind::WslUnc {
+                distro: "Debian".into()
+            },
+            "{path:?}"
+        );
+        assert_eq!(
+            classify_location_on(Host::Linux, path),
+            LocationKind::Native,
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Windows, path, &["Debian"]).unwrap(),
+            wsl("Debian", "/home/u/repo"),
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Linux, path, &["Debian"]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
+    }
+    // Backslash UNC is UNC on any host; another host name stays a plain path.
+    assert_eq!(
+        classify_location_on(Host::Linux, r"\\wsl$\Debian\repo"),
+        LocationKind::WslUnc {
+            distro: "Debian".into()
+        }
+    );
+    assert_eq!(
+        classify_location_on(Host::Windows, "//server/share/repo"),
+        LocationKind::Native
+    );
+    assert_eq!(
+        classify_location_on(Host::Windows, r"\\server\share\repo"),
+        LocationKind::OtherUnc
+    );
+}

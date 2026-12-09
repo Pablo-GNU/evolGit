@@ -57,10 +57,15 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
 /// Classifies paths without consulting the filesystem. Only Windows treats
 /// `//host/share` as UNC; elsewhere it is an ordinary local path.
 pub fn classify_location(path: &str) -> LocationKind {
-    if let Some((host, distro)) = unc_share(path) {
-        let is_unc = cfg!(windows) || path.starts_with(r"\\");
+    classify_location_on(Host::current(), path)
+}
+
+/// `classify_location` for a given host.
+pub fn classify_location_on(host: Host, path: &str) -> LocationKind {
+    if let Some((server, distro)) = unc_share(path) {
+        let is_unc = host == Host::Windows || path.starts_with(r"\\");
         if is_unc
-            && (host.eq_ignore_ascii_case("wsl$") || host.eq_ignore_ascii_case("wsl.localhost"))
+            && (server.eq_ignore_ascii_case("wsl$") || server.eq_ignore_ascii_case("wsl.localhost"))
         {
             return LocationKind::WslUnc {
                 distro: distro.into(),
@@ -117,14 +122,18 @@ pub fn route_location_on(
     if host == Host::Windows && path.starts_with('/') && unc_share(path).is_none() {
         return Err(CoreError::LinuxPathOnWindows { path: path.into() });
     }
-    Ok(route_location(path, enabled_distros))
+    Ok(route(host, path, enabled_distros))
 }
 
 /// Picks the executor for an already parsed path. A WSL UNC path goes to its
 /// distro only when that distro is enabled (compared case-insensitively); the
 /// result carries the enabled spelling. Everything else stays native.
 pub fn route_location(path: &str, enabled_distros: &[String]) -> Route {
-    if let LocationKind::WslUnc { distro } = classify_location(path) {
+    route(Host::current(), path, enabled_distros)
+}
+
+fn route(host: Host, path: &str, enabled_distros: &[String]) -> Route {
+    if let LocationKind::WslUnc { distro } = classify_location_on(host, path) {
         if let Some(enabled) = enabled_distros
             .iter()
             .find(|name| name.eq_ignore_ascii_case(&distro))
