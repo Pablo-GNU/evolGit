@@ -90,8 +90,8 @@ impl Fixture {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\ncase \" $* \" in *\" commit \"*) printf '%s\\0' \"$@\" > '{}';; esac\nexec git \"$@\"\n",
-                argv_log.display()
+                "#!/bin/sh\ncase \" $* \" in *\" commit \"*) printf '%s\\0' \"$@\" > '{log}';; *\" status \"*) [ -e '{log}' ] && [ -e '{log}.fail-status' ] && exit 1;; esac\nexec git \"$@\"\n",
+                log = argv_log.display()
             ),
         )
         .unwrap();
@@ -336,7 +336,8 @@ fn a_successful_commit_returns_the_new_head_and_records_the_message() {
         .unwrap();
     let after = fixture.head();
     assert_ne!(before, after);
-    assert_eq!(report.result, CommitResult::Committed { head: after });
+    let head = Ok(Some(after));
+    assert_eq!(report.result, CommitResult::Committed { head });
     assert_eq!(
         String::from_utf8(git(&fixture.repo, &["log", "-1", "--format=%an <%ae>%n%B"])).unwrap(),
         "Example User <user@example.invalid>\nadded new\n\nwith a body\n\n"
@@ -352,7 +353,7 @@ fn a_commit_on_an_unborn_branch_works() {
     assert_eq!(
         report.result,
         CommitResult::Committed {
-            head: fixture.head()
+            head: Ok(Some(fixture.head()))
         }
     );
 }
@@ -429,7 +430,7 @@ fn a_lock_released_during_the_retries_lets_the_commit_through() {
     assert_eq!(
         report.result,
         CommitResult::Committed {
-            head: fixture.head()
+            head: Ok(Some(fixture.head()))
         }
     );
 }
@@ -569,9 +570,51 @@ fn cancel_during_a_hook_reports_that_no_commit_was_created() {
     assert_eq!(
         report.result,
         CommitResult::Cancelled {
-            commit_created: false,
-            head: Some(before.clone())
+            head: Ok(Some(before.clone())),
+            head_moved: Some(false)
         }
     );
     assert_eq!(fixture.head(), before);
+}
+
+#[test]
+fn a_head_read_failing_after_the_commit_keeps_the_committed_outcome_and_output() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    fs::write(format!("{}.fail-status", fixture.argv_log.display()), "").unwrap();
+    let report = fixture.commit(&plan("kept"), &snapshot).unwrap();
+    assert!(matches!(
+        report.result,
+        CommitResult::Committed { head: Err(_) }
+    ));
+    assert!(!report.output.stdout.is_empty() || !report.output.stderr.is_empty());
+}
+
+#[test]
+fn cancel_after_a_soft_reset_by_another_process_reports_movement_only() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["commit", "--allow-empty", "-m", "second"]);
+    let hook = fixture.repo.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\ngit reset --soft HEAD^\nsleep 30\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let cancel = CancelToken::new();
+    let canceller = cancel.clone();
+    let stopper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1000));
+        canceller.cancel();
+    });
+    let (repo, root) = (&fixture.repository, &fixture.root);
+    let report = fixture
+        .service
+        .commit(repo, root, &plan("mine"), &snapshot, &cancel, |_| {});
+    stopper.join().unwrap();
+    let result = report.unwrap().result;
+    let CommitResult::Cancelled { head_moved, .. } = result else {
+        panic!("expected a cancelled commit");
+    };
+    assert_eq!(head_moved, Some(true));
 }

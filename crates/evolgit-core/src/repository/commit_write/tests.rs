@@ -25,16 +25,16 @@ fn quoting_keeps_plain_words_and_quotes_what_a_shell_would_split_or_expand() {
     }
 }
 
-fn head(oid: &str) -> Option<String> {
-    Some(oid.into())
+fn head(oid: &str) -> Head {
+    Ok(Some(oid.into()))
 }
 
 #[test]
 fn outcomes_map_to_typed_results() {
-    let map = |status, before: Option<&str>, after| map_status(status, before, after).unwrap();
+    let map = map_status;
     assert_eq!(
         map(CommitStatus::Committed, Some("a"), head("b")),
-        CommitResult::Committed { head: "b".into() }
+        CommitResult::Committed { head: head("b") }
     );
     assert_eq!(
         map(CommitStatus::Failed { code: Some(1) }, Some("a"), head("a")),
@@ -59,32 +59,35 @@ fn outcomes_map_to_typed_results() {
 }
 
 #[test]
-fn cancel_reports_whether_a_commit_was_created() {
-    let map = |status, before: Option<&str>, after| map_status(status, before, after).unwrap();
-    for (before, after, created) in [
-        (Some("a"), head("a"), false),
-        (Some("a"), head("b"), true),
-        (None, None, false),
-        (None, head("b"), true),
+fn cancel_reports_head_movement_not_a_created_commit() {
+    let map = map_status;
+    // A HEAD moved backwards, as by another process's soft reset, is only movement.
+    for (before, after, moved) in [
+        (Some("a"), head("a"), Some(false)),
+        (Some("a"), head("b"), Some(true)),
+        (Some("b"), head("a"), Some(true)),
+        (Some("a"), Err(CoreError::NotARepository), None),
     ] {
         assert_eq!(
             map(CommitStatus::Cancelled, before, after.clone()),
             CommitResult::Cancelled {
-                commit_created: created,
-                head: after.clone()
+                head: after.clone(),
+                head_moved: moved
             }
         );
         assert_eq!(
             map(CommitStatus::CancelIncomplete, before, after.clone()),
             CommitResult::CancelIncomplete {
-                commit_created: created,
-                head: after
+                head: after,
+                head_moved: moved
             }
         );
     }
 }
 
 #[test]
-fn a_commit_without_a_readable_head_is_an_error_not_a_success() {
-    assert!(map_status(CommitStatus::Committed, Some("a"), None).is_err());
+fn a_failed_head_read_keeps_the_write_outcome() {
+    let err = || Err(CoreError::NotARepository);
+    let committed = map_status(CommitStatus::Committed, Some("a"), err());
+    assert_eq!(committed, CommitResult::Committed { head: err() });
 }

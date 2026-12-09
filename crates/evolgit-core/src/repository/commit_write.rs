@@ -6,8 +6,7 @@ use std::ffi::OsString;
 use evolgit_git::{
     path::GitPath,
     status::{parse_status, StatusReport},
-    CancelToken, CommitError, CommitPlan, CommitStatus, GitError, OutputChunk, RetainedOutput,
-    RevParseQuery,
+    CancelToken, CommitError, CommitPlan, CommitStatus, OutputChunk, RetainedOutput, RevParseQuery,
 };
 
 use super::{native_git_path, normalize_git_path, Repository, RepositoryKind, RepositoryService};
@@ -30,23 +29,27 @@ pub struct CommitPreview {
     pub message: String,
 }
 
+pub type Head = Result<Option<String>, CoreError>;
+
+/// `head` is HEAD read after the run (`None`: unborn); a failed read never replaces the
+/// outcome. `head_moved` (`None`: unreadable) is not proof this invocation made a commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommitResult {
     Committed {
         /// HEAD after the commit.
-        head: String,
+        head: Head,
     },
     /// Git or a hook refused; `code` is `None` when a signal ended Git.
     Failed { code: Option<i32> },
     /// Cancel stopped the process tree; `head` is HEAD read afterwards.
     Cancelled {
-        commit_created: bool,
-        head: Option<String>,
+        head: Head,
+        head_moved: Option<bool>,
     },
     /// Cancel left part of the process tree alive; `head` is HEAD read afterwards.
     CancelIncomplete {
-        commit_created: bool,
-        head: Option<String>,
+        head: Head,
+        head_moved: Option<bool>,
     },
     /// A reword committed but a hook changed the tree. Nothing is undone.
     RewordChangedTree { new_head: String },
@@ -125,8 +128,8 @@ impl RepositoryService {
             LockWait::Cancelled => {
                 return Ok(CommitReport {
                     result: CommitResult::Cancelled {
-                        commit_created: false,
-                        head: snapshot.head().oid.clone(),
+                        head: Ok(snapshot.head().oid.clone()),
+                        head_moved: Some(false),
                     },
                     output: RetainedOutput::default(),
                 })
@@ -150,12 +153,9 @@ impl RepositoryService {
                     stderr: other.to_string(),
                 },
             })?;
-        let after = match outcome.status {
-            CommitStatus::Failed { .. } | CommitStatus::RewordChangedTree { .. } => None,
-            _ => self.status_report(&dir)?.branch.oid,
-        };
+        let after = self.status_report(&dir).map(|report| report.branch.oid);
         Ok(CommitReport {
-            result: map_status(outcome.status, snapshot.head().oid.as_deref(), after)?,
+            result: map_status(outcome.status, snapshot.head().oid.as_deref(), after),
             output: outcome.output,
         })
     }
@@ -166,36 +166,24 @@ impl RepositoryService {
     }
 }
 
-/// `before` is HEAD when the commit started; `after` HEAD read once it ended
-/// (not read for a refused commit or a reword).
-fn map_status(
-    status: CommitStatus,
-    before: Option<&str>,
-    after: Option<String>,
-) -> Result<CommitResult, CoreError> {
-    let commit_created = after.as_deref() != before && after.is_some();
-    Ok(match status {
-        CommitStatus::Committed => CommitResult::Committed {
-            head: after.ok_or_else(|| {
-                CoreError::from(GitError::CommandFailed {
-                    code: None,
-                    stderr: "HEAD cannot be read after the commit".into(),
-                })
-            })?,
-        },
+/// `before` is HEAD when the commit started; `after` HEAD read once it ended.
+fn map_status(status: CommitStatus, before: Option<&str>, after: Head) -> CommitResult {
+    let head_moved = after.as_ref().ok().map(|head| head.as_deref() != before);
+    match status {
+        CommitStatus::Committed => CommitResult::Committed { head: after },
         CommitStatus::Failed { code } => CommitResult::Failed { code },
         CommitStatus::Cancelled => CommitResult::Cancelled {
-            commit_created,
             head: after,
+            head_moved,
         },
         CommitStatus::CancelIncomplete => CommitResult::CancelIncomplete {
-            commit_created,
             head: after,
+            head_moved,
         },
         CommitStatus::RewordChangedTree { new_head } => {
             CommitResult::RewordChangedTree { new_head }
         }
-    })
+    }
 }
 
 /// Shell-style quoting so a reader can follow the command; nothing runs it.
