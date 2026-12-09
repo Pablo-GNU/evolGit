@@ -3,6 +3,7 @@
 // /demo/wsl (served by the Debian agent) and /demo/wsl-unc (\\wsl.localhost\Ubuntu-24.04\..., Windows Git until
 // that distribution is enabled in the environments view). `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
+import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
 import errorFixtures from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import linkedFixture from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import repositoryFixture from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
@@ -11,8 +12,8 @@ import statusFixture from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktreeFixtures from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import type { IpcClient, IpcResult } from "./client";
 import { createMockEnvironments, type MockEnvironments } from "./mock-environments";
-import { parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
-import { conflictKinds, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
+import { parseCommitContextDto, parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
+import { conflictKinds, type CommitContextDto, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
 
 interface Scenario {
   repository: RepositoryDto;
@@ -157,10 +158,33 @@ export const mockIpcClient: IpcClient = {
   enableEnvironment: (name, confirmation) => environments().enableEnvironment(name, confirmation),
   installAgent: (name, confirmation) => environments().installAgent(name, confirmation),
   disableEnvironment: (name) => environments().disableEnvironment(name),
-  // No commit scenarios yet: the mock answers like a build whose commit editor is not wired.
-  async commitContext() {
+  // The editor's read side: the staged files of the worktree status; the rest is the shared fixture. A WSL path whose
+  // distribution is not enabled is refused as the real command does. The other commit calls have no scenarios yet.
+  async commitContext(repositoryId, worktreePathRaw) {
     await delay();
-    return fail(errorFor("wsl_commit_unavailable"));
+    return lookup(repositoryId, (found) => {
+      const { environment, location } = found.repository;
+      if (environment.kind === "native" && location.kind === "wslUnc") return fail(errorFor("wsl_commit_unavailable"));
+      const worktree = found.worktrees.find((item) => item.path.raw === worktreePathRaw);
+      if (!worktree) return fail(errorFor("path_outside_repository"));
+      const status = found.status(worktree);
+      if (!status.ok) return status;
+      const [base] = Array.from(commitContextFixtures, parseCommitContextDto);
+      if (!base) return fail(errorFor("internal_error"));
+      const files = status.value.groups.staged;
+      const count = (kind: string) => files.filter((file) => file.kind === kind).length;
+      const context: CommitContextDto = {
+        ...base, branch: status.value.branch,
+        staged: {
+          files,
+          counts: {
+            total: files.length, added: count("added"), modified: count("modified"), deleted: count("deleted"),
+            renamed: count("renamed"), copied: count("copied"), typeChanged: count("typeChanged"),
+          },
+        },
+      };
+      return ok(context);
+    });
   },
   async commitPreview() {
     await delay();

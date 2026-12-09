@@ -26,7 +26,11 @@ const open = async (ev, path) => {
     document.querySelector("#repo-path").value = p;
     document.querySelector(".path-form").requestSubmit();
   }, path);
-  await until(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened") || document.querySelector(".banner.error"));
+  // "Opened" is announced with the status; the commit trigger arrives after the commit context. It is replaced by the
+  // error banner, or silently by the location note when that note already explains why a WSL path cannot commit.
+  await until(ev, () => (document.querySelector("#status")?.textContent.startsWith("Opened")
+    && (!document.querySelector("#commit-trigger")?.hidden || document.querySelector("[data-banner]")))
+    || document.querySelector(".banner.error"));
 };
 // Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
 const environments = async (ev) => {

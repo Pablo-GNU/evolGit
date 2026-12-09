@@ -24,14 +24,14 @@ export function fill(parent: Element, ...children: Child[]): void {
 }
 
 // The board's 16x16 line icons (design/evolgit-desktop/*.html); createElementNS, never markup strings.
-export function icon(path: string, rect?: Record<string, string>): SVGSVGElement {
+export function icon(path: string, rect?: Record<string, string>, tag: "rect" | "circle" = "rect"): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("class", "icon");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("aria-hidden", "true");
   if (rect) {
-    const shape = document.createElementNS(ns, "rect");
+    const shape = document.createElementNS(ns, tag);
     for (const [name, value] of Object.entries(rect)) shape.setAttribute(name, value);
     svg.append(shape);
   }
@@ -44,4 +44,6 @@ export function icon(path: string, rect?: Record<string, string>): SVGSVGElement
 const box = { x: "1.5", y: "2.5", width: "13", height: "11", rx: "1" };
 export const terminalIcon = () => icon("m4 6 2 2-2 2m4 0h3", box);
 export const settingsIcon = () => icon("M2 4h12M2 8h12M2 12h12M5 2.5v3m6 1v3m-5 1v3");
+export const checkIcon = () => icon("m3 8 3 3 7-7");
+export const infoIcon = () => icon("M8 7.5v3.5M8 5h.01", { cx: "8", cy: "8", r: "6" }, "circle");
 export const closeIcon = () => icon("m4 4 8 8m0-8-8 8");

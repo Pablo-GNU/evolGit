@@ -63,12 +63,18 @@ export function conflictsFirst(sections: StatusSection[]): StatusSection[] {
   return [...sections.filter((s) => s.id === "conflicted"), ...sections.filter((s) => s.id !== "conflicted")];
 }
 
-export function changeSummary(status: WorktreeStatusDto): string {
+// Distinct raw paths of everything that differs from HEAD: staged, unstaged, conflicted and untracked.
+export function changedPaths(status: WorktreeStatusDto): Set<string> {
   const { staged, unstaged, untracked: files, conflicted } = status.groups;
   const raws = new Set([...staged, ...unstaged, ...conflicted].map((item) => item.path.raw));
   for (const path of files) raws.add(path.raw);
-  if (raws.size === 0) return "No changes";
-  return `${raws.size} changed ${raws.size === 1 ? "file" : "files"}`;
+  return raws;
+}
+
+export function changeSummary(status: WorktreeStatusDto): string {
+  const count = changedPaths(status).size;
+  if (count === 0) return "No changes";
+  return `${count} changed ${count === 1 ? "file" : "files"}`;
 }
 
 export interface RowWindow<T> {

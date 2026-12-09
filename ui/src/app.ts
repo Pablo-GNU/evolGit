@@ -1,3 +1,4 @@
+import { createCommitsColumn } from "./components/commits";
 import { createEnableDialog } from "./components/enable-dialog";
 import { createEnvironmentsView } from "./components/environments";
 import { createSettings } from "./components/settings";
@@ -8,9 +9,11 @@ import { renderError, renderLocationBanners } from "./components/banners";
 import { h } from "./dom";
 import { ipc } from "./ipc";
 import { parseIpcError } from "./ipc/guards";
-import type { IpcError, RepositoryDto, WorktreeDto } from "./ipc/types";
+import type { CommitContextDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
 import { environmentLabel } from "./view/environments";
 import { changeSummary } from "./view/status";
+import { commitContextErrorBanner, commitsModel, isCommitShortcut } from "./view/commits";
+import { createDraftStore } from "./view/drafts";
 import { errorMessage, locationBanners } from "./view/messages";
 import { directoryName, initialSelection, worktreeItems } from "./view/worktrees";
 
@@ -33,6 +36,11 @@ export function startApp(root: HTMLElement) {
   });
   const sidebar = createSidebar((key) => void select(key));
   const panel = createMainPanel();
+  // Drafts are in memory only; T9 writes them from the composer and T13 owns the remaining settings (D14).
+  const drafts = createDraftStore();
+  // The hook where T9 plugs the commit composer. Until then the trigger and Ctrl+Enter reach it and nothing opens.
+  const openComposer = (_opener: HTMLElement): void => {};
+  const commits = createCommitsColumn((opener) => openComposer(opener));
   const locations = h("section", { class: "banners", "aria-label": "Notices" });
   const errors = h("div", { class: "banners" });
   const dialog = createEnableDialog();
@@ -45,7 +53,7 @@ export function startApp(root: HTMLElement) {
     },
   });
   const settings = createSettings({ section: environments.element, onOpen: () => void environments.refresh() });
-  const workspace = h("div", { class: "workspace" }, sidebar.element, panel.element);
+  const workspace = h("div", { class: "workspace" }, sidebar.element, commits.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(
     header.element, locations, errors, workspace, live, settings.element, dialog.element);
@@ -67,15 +75,24 @@ export function startApp(root: HTMLElement) {
   const titleOf = (raw: string | undefined) =>
     worktreeItems(worktrees, raw).find((item) => item.key === raw)?.title ?? "worktree";
 
+  // The Working tree row shows while a worktree is selected; the trigger waits for the commit context.
+  const renderCommits = (status?: WorktreeStatusDto, context?: CommitContextDto) => {
+    commits.render(repository && selected
+      ? commitsModel({ ...(status && { status }), ...(context && { context }), draftSubject: drafts.get(repository.id).subject })
+      : undefined);
+  };
+
   async function loadStatus(prefix: string) {
     const current = repository;
     const key = selected;
     if (!current || !key) {
       panel.render(current ? { kind: "message", title: "No worktree selected" } : { kind: "empty" });
+      renderCommits();
       return;
     }
     const epoch = ++statusEpoch;
     panel.render({ kind: "message", title: "Reading changes…" });
+    renderCommits();
     const result = await ipc.worktreeStatus(current.id, key);
     if (epoch !== statusEpoch || current !== repository || key !== selected) return;
     if (!result.ok) {
@@ -85,7 +102,16 @@ export function startApp(root: HTMLElement) {
       return;
     }
     panel.render({ kind: "status", status: result.value });
+    renderCommits(result.value);
     announce(`${prefix}Showing ${titleOf(key)}: ${changeSummary(result.value)}`);
+    const context = await ipc.commitContext(current.id, key);
+    if (epoch !== statusEpoch || current !== repository || key !== selected) return;
+    if (!context.ok) {
+      const notes = locationBanners(current.warnings, current.environment, enabledDistros);
+      if (commitContextErrorBanner(context.error, notes)) showError(context.error, current.root.display);
+      return;
+    }
+    renderCommits(result.value, context.value);
   }
 
   async function open(typed: string) {
@@ -117,6 +143,7 @@ export function startApp(root: HTMLElement) {
     renderNotes();
     worktrees = [];
     selected = undefined;
+    renderCommits();
     const listed = await ipc.listWorktrees(repository.id);
     if (epoch !== listEpoch) return;
     opening = false;
@@ -173,6 +200,11 @@ export function startApp(root: HTMLElement) {
       // Ctrl+, opens and closes Settings, as on the board.
       event.preventDefault();
       if (!event.repeat) settings.toggle(header.settingsButton);
+    } else if (isCommitShortcut(event)) {
+      // Ctrl+Enter opens the composer while the trigger shows, as on the board; never over another dialog.
+      if (commits.trigger.hidden || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      if (!event.repeat) openComposer(commits.opener);
     } else if (event.key === "F5") {
       event.preventDefault();
       void refresh();
