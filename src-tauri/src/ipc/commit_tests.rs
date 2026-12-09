@@ -389,35 +389,51 @@ fn a_second_commit_of_the_same_repository_is_busy() {
     receiver.recv_timeout(TIMEOUT).unwrap();
     assert_code(fixture.start(plan("Second"), &token), "commit_busy");
 
-    // Another repository is not blocked by it.
-    let other = open_repository(&fixture.state, path_string(&fixture.repo)).unwrap();
-    assert_ne!(other.id, fixture.id);
-    let other_context =
-        commit_context(&fixture.state, other.id.clone(), other.root.raw.clone()).unwrap();
-    let (second, other_receiver) = {
-        let (sender, receiver) = mpsc::channel();
-        let started = commit(
-            &fixture.state,
-            other.id,
-            other.root.raw,
-            plan("Other"),
-            other_context.snapshot_token,
-            move |event| {
-                let _ = sender.send(event);
-            },
-        )
-        .unwrap();
-        (started, receiver)
-    };
+    // The same repository opened again is the same repository: still busy.
+    let again = open_repository(&fixture.state, path_string(&fixture.repo)).unwrap();
+    assert_ne!(again.id, fixture.id);
+    let again_token =
+        commit_context(&fixture.state, again.id.clone(), again.root.raw.clone()).unwrap();
+    let busy = commit(
+        &fixture.state,
+        again.id,
+        again.root.raw,
+        plan("Again"),
+        again_token.snapshot_token,
+        |_| {},
+    );
+    assert_code(busy, "commit_busy");
 
-    cancel_commit(&fixture.state, first.operation_id).unwrap();
-    cancel_commit(&fixture.state, second.operation_id).unwrap();
-    assert!(matches!(
-        finish(&receiver).1,
-        CommitFinalDto::Cancelled { .. }
-    ));
+    // A genuinely different repository is not blocked by it.
+    let elsewhere = TempDir::new();
+    let other_repo = elsewhere.committed_repo();
+    git(&other_repo, &["config", "user.name", "Other User"]);
+    git(&other_repo, &["config", "user.email", "other@example.invalid"]);
+    fs::write(other_repo.join("other.txt"), "other\n").unwrap();
+    git(&other_repo, &["add", "other.txt"]);
+    let other = open_repository(&fixture.state, path_string(&other_repo)).unwrap();
+    let other_token =
+        commit_context(&fixture.state, other.id.clone(), other.root.raw.clone()).unwrap();
+    let (sender, other_receiver) = mpsc::channel();
+    commit(
+        &fixture.state,
+        other.id,
+        other.root.raw,
+        plan("Other"),
+        other_token.snapshot_token,
+        move |event| {
+            let _ = sender.send(event);
+        },
+    )
+    .unwrap();
     assert!(matches!(
         finish(&other_receiver).1,
+        CommitFinalDto::Committed { .. }
+    ));
+
+    cancel_commit(&fixture.state, first.operation_id).unwrap();
+    assert!(matches!(
+        finish(&receiver).1,
         CommitFinalDto::Cancelled { .. }
     ));
     // Once the final event is out the repository is free again.

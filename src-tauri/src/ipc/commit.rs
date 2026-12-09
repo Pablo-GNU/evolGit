@@ -10,6 +10,8 @@
 
 use std::{
     collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
     sync::{atomic::AtomicU64, atomic::Ordering, Arc, Mutex, MutexGuard},
     thread,
 };
@@ -34,7 +36,8 @@ struct Snapshot {
 }
 
 struct Operation {
-    repository_id: String,
+    /// The repository's identity (see [`repository_identity`]), not the open handle.
+    repository: PathBuf,
     cancel: CancelToken,
 }
 
@@ -103,12 +106,12 @@ impl CommitState {
     }
 
     /// Registers a commit unless the repository already has one running.
-    fn begin(&self, repository_id: &str) -> Result<(String, CancelToken), IpcError> {
+    fn begin(&self, repository: &Path) -> Result<(String, CancelToken), IpcError> {
         let mut registry = self.registry()?;
         if registry
             .operations
             .values()
-            .any(|operation| operation.repository_id == repository_id)
+            .any(|operation| operation.repository == repository)
         {
             return Err(IpcError::commit_busy());
         }
@@ -120,7 +123,7 @@ impl CommitState {
         registry.operations.insert(
             id.clone(),
             Operation {
-                repository_id: repository_id.into(),
+                repository: repository.into(),
                 cancel: cancel.clone(),
             },
         );
@@ -153,6 +156,18 @@ struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.state.commits.finish(&self.operation_id);
+    }
+}
+
+/// What "the same repository" means for one-commit-at-a-time: the canonical
+/// common Git directory. Opening a repository twice, or opening one of its
+/// linked worktrees, names the same directory, and refs and objects are shared
+/// there; open handles (`r1`, `r2`) would not tell.
+fn repository_identity(repository: &Repository) -> PathBuf {
+    let common = repository.common_dir.to_path_buf();
+    match common {
+        Ok(path) => fs::canonicalize(&path).unwrap_or(path),
+        Err(_) => repository.common_dir.to_string_lossy().into_owned().into(),
     }
 }
 
@@ -212,7 +227,7 @@ pub fn commit(
     let snapshot = state
         .commits
         .snapshot(&snapshot_token, &repository_id, &path)?;
-    let (operation_id, cancel) = state.commits.begin(&repository_id)?;
+    let (operation_id, cancel) = state.commits.begin(&repository_identity(&repository))?;
     let running = Running {
         state: Arc::clone(state),
         operation_id: operation_id.clone(),
