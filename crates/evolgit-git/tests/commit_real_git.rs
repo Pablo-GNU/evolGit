@@ -11,10 +11,38 @@ use std::process::{self, Command};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
+/// Points every Git these tests run (the fixtures and the runner under test)
+/// at an empty user and system configuration, so the machine running the tests
+/// decides nothing. Runs before the first Git process.
+fn isolate_git_config() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (name, _) in env::vars_os() {
+            if name
+                .to_ascii_uppercase()
+                .as_encoded_bytes()
+                .starts_with(b"GIT_")
+            {
+                env::remove_var(name);
+            }
+        }
+        let no_home = env::temp_dir().join("evolgit-git-tests-no-home");
+        env::set_var("HOME", &no_home);
+        env::set_var("USERPROFILE", &no_home);
+        env::set_var("XDG_CONFIG_HOME", no_home.join("xdg"));
+        env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        env::set_var(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    });
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
+        isolate_git_config();
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -52,6 +80,11 @@ fn git_output(cwd: &Path, args: &[&str]) -> process::Output {
         .arg(cwd)
         .args(args)
         .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .output()
         .unwrap_or_else(|error| panic!("run git {args:?}: {error}"))
 }
@@ -196,6 +229,26 @@ fn a_message_larger_than_a_pipe_buffer_is_written_concurrently() {
 }
 
 #[test]
+fn the_runner_sees_no_global_or_system_git_configuration() {
+    let temp = TempDir::new();
+    git(
+        &temp.0,
+        &["init", "--template=", "-b", "main", "bare config"],
+    );
+    let repo = temp.0.join("bare config");
+    // No identity in the repository, and Git may not guess one: only a
+    // global or system configuration could supply it.
+    git(&repo, &["config", "user.useConfigOnly", "true"]);
+    stage(&repo, "one.txt", "1\n");
+    let outcome = run(&repo, &plan("needs an identity"));
+    assert!(
+        matches!(outcome.status, CommitStatus::Failed { .. }),
+        "{:?}",
+        outcome.status
+    );
+}
+
+#[test]
 fn co_authors_and_sign_off_become_trailers() {
     let temp = TempDir::new();
     let repo = committed_repo(&temp.0);
@@ -228,6 +281,31 @@ fn co_authors_and_sign_off_become_trailers() {
             "Co-authored-by: Other User: QA <other@example.invalid>",
             "Signed-off-by: Example User <user@example.invalid>",
         ]
+    );
+}
+
+#[test]
+fn co_authors_are_trailers_even_when_the_message_starts_with_blank_lines() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    stage(&repo, "one.txt", "1\n");
+    let plan = CommitPlan {
+        message: "\n\nFix: crash".into(),
+        co_authors: vec![co_author("Example User", "user@example.invalid")],
+        ..CommitPlan::default()
+    };
+    assert_eq!(run(&repo, &plan).status, CommitStatus::Committed);
+    assert_eq!(git_text(&repo, &["log", "-1", "--format=%s"]), "Fix: crash");
+    assert_eq!(
+        git_text(
+            &repo,
+            &[
+                "log",
+                "-1",
+                "--format=%(trailers:key=Co-authored-by,valueonly)"
+            ]
+        ),
+        "Example User <user@example.invalid>"
     );
 }
 
@@ -547,6 +625,53 @@ mod unix {
         stage(&repo, "one.txt", "1\n");
         assert_eq!(run(&repo, &plan("hooked")).status, CommitStatus::Committed);
         assert_eq!(hook_log(&repo), ["pre-commit", "commit-msg", "post-commit"]);
+    }
+
+    /// A Git that runs everything, but whose `rev-parse HEAD^{tree}` fails once
+    /// a commit has been made through it.
+    fn git_failing_the_tree_read_after_a_commit(dir: &Path) -> PathBuf {
+        let program = dir.join("git-tree-read-fails");
+        let flag = dir.join("committed");
+        write_executable(
+            &program,
+            &format!(
+                "case \" $* \" in\n\
+                 *\" commit \"*) git \"$@\"; status=$?; touch '{flag}'; exit $status;;\n\
+                 *\" rev-parse HEAD^{{tree}} \"*) [ -e '{flag}' ] && {{ echo boom >&2; exit 1; }};;\n\
+                 esac\nexec git \"$@\"",
+                flag = flag.display()
+            ),
+        );
+        program
+    }
+
+    #[test]
+    fn a_failed_tree_read_after_a_reword_keeps_the_committed_outcome() {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        let reword = CommitPlan {
+            mode: CommitMode::Reword,
+            ..plan("reworded")
+        };
+        let runner =
+            CommitRunner::new().with_program(git_failing_the_tree_read_after_a_commit(&temp.0));
+        let outcome = runner
+            .commit(&repo, &reword, &CancelToken::new(), |_| {})
+            .unwrap();
+        assert_eq!(outcome.status, CommitStatus::Committed);
+        assert!(outcome.tree_check_failed);
+        assert_eq!(git_text(&repo, &["log", "-1", "--format=%s"]), "reworded");
+
+        // A readable tree: the check ran, found the tree unchanged, and says so.
+        let again = run(
+            &repo,
+            &CommitPlan {
+                mode: CommitMode::Reword,
+                ..plan("again")
+            },
+        );
+        assert_eq!(again.status, CommitStatus::Committed);
+        assert!(!again.tree_check_failed);
     }
 
     #[test]

@@ -366,6 +366,28 @@ fn co_authors_form_a_trailer_block_after_the_body() {
 }
 
 #[test]
+fn leading_blank_lines_never_make_the_subject_part_of_the_trailer_block() {
+    let example = "Co-authored-by: Example User <x@example.invalid>";
+    // Git strips leading blank lines, so "Fix: crash" is the subject.
+    for message in ["\nFix: crash", "\n\n  \nFix: crash\n", "\r\nFix: crash"] {
+        assert_eq!(
+            with_authors(message, &["Example User"]),
+            format!("Fix: crash\n\n{example}\n"),
+            "{message:?}"
+        );
+    }
+    assert_eq!(
+        with_authors("\n\ns\n\nSigned-off-by: E <e@x.invalid>", &["Example User"]),
+        format!("s\n\nSigned-off-by: E <e@x.invalid>\n{example}\n")
+    );
+    // Indentation of the first line is the user's, not a blank line.
+    assert_eq!(
+        with_authors("\n  indented", &["Example User"]),
+        format!("  indented\n\n{example}\n")
+    );
+}
+
+#[test]
 fn a_co_author_line_is_added_once() {
     let example = "Co-authored-by: Example User <x@example.invalid>";
     // Already in the message, and requested twice: nothing to add, so it is sent as typed.

@@ -5,7 +5,7 @@
 mod common;
 
 use common::{git, linked, TempDir};
-use evolgit_core::{CommitResult, CoreError, Repository, RepositoryService};
+use evolgit_core::{CommitEvent, CommitResult, CoreError, Repository, RepositoryService};
 use evolgit_git::{
     path::GitPath, CancelToken, CoAuthor, CommitMode, CommitPlan, GitCapabilities, GitRunner,
     GitVersion, PlanError, Signing,
@@ -118,7 +118,7 @@ impl Fixture {
         write_executable(
             &wrapper,
             &format!(
-                "case \" $* \" in *\" commit \"*) printf '%s\\0' \"$@\" > '{log}';; *\" status \"*) [ -e '{log}' ] && [ -e '{log}.fail-status' ] && exit 1;; esac\nexec git \"$@\"",
+                "case \" $* \" in *\" commit \"*) printf '%s\\0' \"$@\" > '{log}';; *\" status \"*) [ -e '{log}' ] && [ -e '{log}.fail-status' ] && exit 1;; *\" rev-parse HEAD^{{tree}} \"*) [ -e '{log}' ] && [ -e '{log}.fail-tree' ] && exit 1;; esac\nexec git \"$@\"",
                 log = argv_log.display()
             ),
         );
@@ -469,13 +469,28 @@ fn a_lock_released_during_the_retries_lets_the_commit_through() {
     let snapshot = fixture.snapshot();
     let lock = fixture.lock();
     fs::write(&lock, "").unwrap();
-    let release = lock.clone();
-    let releaser = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(150));
-        fs::remove_file(release).unwrap();
-    });
-    let report = fixture.commit(&plan("after the lock"), &snapshot).unwrap();
-    releaser.join().unwrap();
+    let mut attempts = vec![];
+    let (repo, root) = (&fixture.repository, &fixture.root);
+    // Another Git process finishing: the lock goes away when the second attempt is reported.
+    let report = fixture
+        .service
+        .commit_with_events(
+            repo,
+            root,
+            &plan("after the lock"),
+            &snapshot,
+            &CancelToken::new(),
+            |event| {
+                if let CommitEvent::WaitingForLock { attempt, .. } = event {
+                    attempts.push(attempt);
+                    if attempt == 2 {
+                        fs::remove_file(&lock).unwrap();
+                    }
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(attempts, [1, 2]);
     assert_eq!(
         report.result,
         CommitResult::Committed {
@@ -483,6 +498,67 @@ fn a_lock_released_during_the_retries_lets_the_commit_through() {
             cancel_incomplete: false
         }
     );
+}
+
+#[test]
+fn the_lock_wait_reports_each_attempt_with_the_lock_path() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let lock = fixture.lock();
+    fs::write(&lock, "").unwrap();
+    let mut events = vec![];
+    let (repo, root) = (&fixture.repository, &fixture.root);
+    let result = fixture.service.commit_with_events(
+        repo,
+        root,
+        &plan("blocked"),
+        &snapshot,
+        &CancelToken::new(),
+        |event| events.push(event),
+    );
+    assert_eq!(result.unwrap_err().code(), "index_locked");
+    let counter: Vec<_> = events
+        .iter()
+        .map(|event| match event {
+            CommitEvent::WaitingForLock { attempt, max, path } => {
+                assert_eq!(
+                    fs::canonicalize(path).unwrap(),
+                    fs::canonicalize(&lock).unwrap()
+                );
+                (*attempt, *max)
+            }
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert_eq!(counter, [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]);
+    assert!(lock.exists());
+}
+
+#[test]
+fn output_chunks_arrive_as_events() {
+    let fixture = Fixture::new();
+    install_hook(&fixture, "echo from the hook");
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let mut output = vec![];
+    let (repo, root) = (&fixture.repository, &fixture.root);
+    fixture
+        .service
+        .commit_with_events(
+            repo,
+            root,
+            &plan("hooked"),
+            &snapshot,
+            &CancelToken::new(),
+            |event| {
+                if let CommitEvent::Output(chunk) = event {
+                    output.extend(chunk.bytes);
+                }
+            },
+        )
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output).contains("from the hook"));
 }
 
 #[test]
@@ -645,6 +721,7 @@ fn cancel_during_a_hook_reports_that_no_commit_was_created() {
             head_moved: Some(false)
         }
     );
+    assert_eq!(report.index_changed, Some(false));
     assert_eq!(fixture.head(), before);
 }
 
@@ -718,5 +795,137 @@ fn cancel_while_waiting_for_the_lock_reads_head_instead_of_assuming_it() {
             head: Ok(Some(fixture.head())),
             head_moved: Some(true)
         }
+    );
+    // The index was read too: the terminal commit took the staged file with it.
+    assert_eq!(report.index_changed, Some(true));
+}
+
+#[test]
+fn the_identity_is_what_git_records_from_author_and_committer_settings() {
+    let fixture = Fixture::build(true, false);
+    for (key, value) in [
+        ("author.name", "Author Name"),
+        ("author.email", "author@example.invalid"),
+        ("committer.name", "Committer Name"),
+        ("committer.email", "committer@example.invalid"),
+    ] {
+        git(&fixture.repo, &["config", key, value]);
+    }
+    fixture.stage("a.txt", "a\n");
+    let context = fixture
+        .service
+        .commit_context(&fixture.repository, &fixture.root)
+        .unwrap();
+    let identity = context.identity.unwrap();
+    assert_eq!(
+        (identity.name.as_str(), identity.email.as_str()),
+        ("Author Name", "author@example.invalid")
+    );
+    let report = fixture
+        .commit(&plan("with sections"), &context.snapshot)
+        .unwrap();
+    assert!(matches!(report.result, CommitResult::Committed { .. }));
+    assert_eq!(
+        String::from_utf8(git(
+            &fixture.repo,
+            &["log", "-1", "--format=%an <%ae>|%cn <%ce>"]
+        ))
+        .unwrap(),
+        "Author Name <author@example.invalid>|Committer Name <committer@example.invalid>\n"
+    );
+}
+
+#[test]
+fn the_author_settings_win_over_the_user_settings_in_the_context() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["config", "author.name", "Author Name"]);
+    git(
+        &fixture.repo,
+        &["config", "author.email", "author@example.invalid"],
+    );
+    let context = fixture
+        .service
+        .commit_context(&fixture.repository, &fixture.root)
+        .unwrap();
+    assert_eq!(context.identity.unwrap().name, "Author Name");
+}
+
+#[test]
+fn a_blank_name_is_an_unset_identity_with_the_how_to_message() {
+    let fixture = Fixture::build(true, false);
+    git(&fixture.repo, &["config", "user.name", " "]);
+    git(
+        &fixture.repo,
+        &["config", "user.email", "x@example.invalid"],
+    );
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let error = fixture.commit(&plan("blank"), &snapshot).unwrap_err();
+    assert_eq!(error.code(), "identity_unset");
+    assert!(error.to_string().contains("git config"));
+}
+
+#[test]
+fn cancel_reports_that_a_hook_changed_the_staged_set() {
+    let fixture = Fixture::new();
+    let (staged, finished) = (
+        fixture.marker("hook-staged"),
+        fixture.marker("hook-finished"),
+    );
+    install_hook(
+        &fixture,
+        &format!(
+            "echo extra > extra.txt\ngit add extra.txt\ntouch '{}'\nsleep 30\ntouch '{}'",
+            staged.display(),
+            finished.display()
+        ),
+    );
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let cancel = CancelToken::new();
+    let stopper = cancel_when_exists(staged, &cancel);
+    let (repo, root) = (&fixture.repository, &fixture.root);
+    let report = fixture
+        .service
+        .commit(repo, root, &plan("mine"), &snapshot, &cancel, |_| {})
+        .unwrap();
+    assert!(stopper.join().unwrap(), "the hook never staged the file");
+    assert!(!finished.exists(), "the hook ran to the end");
+    assert_eq!(
+        report.result,
+        CommitResult::Cancelled {
+            head: Ok(Some(fixture.head())),
+            head_moved: Some(false)
+        }
+    );
+    assert_eq!(report.index_changed, Some(true));
+}
+
+#[test]
+fn only_a_cancel_reports_the_index_state() {
+    let fixture = Fixture::new();
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let report = fixture.commit(&plan("plain"), &snapshot).unwrap();
+    assert_eq!(report.index_changed, None);
+    assert!(!report.tree_check_failed);
+}
+
+#[test]
+fn a_reword_whose_tree_cannot_be_read_afterwards_is_still_committed() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot();
+    // The wrapper fails `rev-parse HEAD^{tree}` once the commit has run.
+    fs::write(format!("{}.fail-tree", fixture.argv_log.display()), "").unwrap();
+    let reword = CommitPlan {
+        mode: CommitMode::Reword,
+        ..plan("reworded")
+    };
+    let report = fixture.commit(&reword, &snapshot).unwrap();
+    assert!(matches!(report.result, CommitResult::Committed { .. }));
+    assert!(report.tree_check_failed);
+    assert_eq!(
+        String::from_utf8(git(&fixture.repo, &["log", "-1", "--format=%s"])).unwrap(),
+        "reworded\n"
     );
 }

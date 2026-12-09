@@ -29,6 +29,13 @@ pub struct GitIdentity {
     pub email: Option<String>,
 }
 
+/// The name and email of an identity line (`Name <email> time zone`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Ident {
+    pub name: String,
+    pub email: String,
+}
+
 /// Signing configuration. The key itself is never read into this type.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SigningConfig {
@@ -104,6 +111,30 @@ impl GitRunner {
         })
     }
 
+    /// The author Git would record, from `git var GIT_AUTHOR_IDENT`: it honours
+    /// `author.*`, `user.*` and the `GIT_AUTHOR_*` / `GIT_COMMITTER_*`
+    /// variables. `None` when Git cannot determine the author or the
+    /// committer (a non-zero exit). Git is not allowed to guess an identity from
+    /// the machine (`user.useConfigOnly`): that would be a silent default (D9).
+    pub fn effective_identity(
+        &self,
+        repo_dir: impl AsRef<Path>,
+    ) -> Result<Option<Ident>, GitError> {
+        let dir = repo_dir.as_ref();
+        let ident =
+            |name: &str| match self.execute(dir, &["-c", "user.useConfigOnly=true", "var", name]) {
+                Ok(output) => Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned())),
+                Err(GitError::CommandFailed { .. }) => Ok(None),
+                Err(error) => Err(error),
+            };
+        let author = ident("GIT_AUTHOR_IDENT")?;
+        let committer = ident("GIT_COMMITTER_IDENT")?;
+        Ok(match (author, committer) {
+            (Some(author), Some(_)) => parse_ident(&author),
+            _ => None,
+        })
+    }
+
     /// `commit.gpgsign`, `gpg.format` and whether `user.signingkey` is set.
     pub fn signing_config(&self, repo_dir: impl AsRef<Path>) -> Result<SigningConfig, GitError> {
         let dir = repo_dir.as_ref();
@@ -139,4 +170,15 @@ impl GitRunner {
             Err(error) => Err(error),
         }
     }
+}
+
+/// `Name <email> 1700000000 +0100`: the name is everything before the last ` <`.
+fn parse_ident(line: &str) -> Option<Ident> {
+    let line = line.trim_end();
+    let (name, rest) = line.rsplit_once('<')?;
+    let (email, _time_zone) = rest.split_once('>')?;
+    Some(Ident {
+        name: name.trim_end().to_owned(),
+        email: email.to_owned(),
+    })
 }

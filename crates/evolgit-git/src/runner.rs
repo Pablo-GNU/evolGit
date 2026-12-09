@@ -21,7 +21,7 @@ mod process;
 #[cfg(test)]
 mod tests;
 
-pub use commit_context::{GitIdentity, GpgFormat, SigningConfig, TipCommit};
+pub use commit_context::{GitIdentity, GpgFormat, Ident, SigningConfig, TipCommit};
 
 use std::{
     fmt, io,

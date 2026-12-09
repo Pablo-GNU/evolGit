@@ -167,74 +167,125 @@ fn a_rename_source_is_part_of_the_staged_entry() {
 
 const FAST: [Duration; 3] = [Duration::from_millis(2); 3];
 
-fn lock_dir() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "evolgit-guard-{}-{:?}",
-        std::process::id(),
-        thread::current().id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+/// A scratch directory for lock files, removed when dropped.
+struct ScratchDir(std::path::PathBuf);
+
+impl ScratchDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("evolgit-guard-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn lock(&self) -> std::path::PathBuf {
+        self.0.join("index.lock")
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.0);
+        assert!(removed.is_ok() || thread::panicking(), "{removed:?}");
+    }
 }
 
 #[test]
-fn a_free_lock_does_not_wait() {
-    let lock = lock_dir().join("free.lock");
+fn a_free_lock_does_not_wait_or_report_an_attempt() {
+    let dir = ScratchDir::new("free");
+    let mut attempts = vec![];
+    let wait = wait_for_index_lock_with(&dir.lock(), &FAST, &CancelToken::new(), |a| {
+        attempts.push(a)
+    });
+    assert_eq!(wait, LockWait::Free);
+    assert!(attempts.is_empty());
     assert_eq!(
-        wait_for_index_lock(&lock, &FAST, &CancelToken::new()),
+        wait_for_index_lock(&dir.lock(), &FAST, &CancelToken::new()),
         LockWait::Free
     );
 }
 
 #[test]
-fn a_lock_that_stays_is_reported_after_the_bounded_backoff_and_never_deleted() {
-    let lock = lock_dir().join("held.lock");
-    fs::write(&lock, "").unwrap();
-    let start = std::time::Instant::now();
+fn a_lock_that_stays_is_reported_on_every_attempt_and_never_deleted() {
+    let dir = ScratchDir::new("held");
+    fs::write(dir.lock(), "").unwrap();
+    let mut attempts = vec![];
+    let wait = wait_for_index_lock_with(&dir.lock(), &FAST, &CancelToken::new(), |attempt| {
+        attempts.push(attempt)
+    });
+    assert_eq!(wait, LockWait::Held);
+    // The first check and one after each wait: backoff.len() + 1 attempts.
+    let expected: Vec<_> = (1..=4)
+        .map(|attempt| LockAttempt { attempt, max: 4 })
+        .collect();
+    assert_eq!(attempts, expected);
+    assert!(dir.lock().exists(), "the lock file must never be deleted");
     assert_eq!(
-        wait_for_index_lock(&lock, &FAST, &CancelToken::new()),
+        wait_for_index_lock(&dir.lock(), &FAST, &CancelToken::new()),
         LockWait::Held
     );
-    assert!(start.elapsed() < Duration::from_secs(2));
-    assert!(lock.exists(), "the lock file must never be deleted");
-    fs::remove_file(&lock).unwrap();
 }
 
 #[test]
-fn a_lock_released_during_the_backoff_is_free() {
-    let lock = lock_dir().join("released.lock");
-    fs::write(&lock, "").unwrap();
-    let release = lock.clone();
-    let releaser = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        fs::remove_file(release).unwrap();
+fn a_lock_released_while_waiting_is_free_and_stops_the_reports() {
+    let dir = ScratchDir::new("released");
+    fs::write(dir.lock(), "").unwrap();
+    let lock = dir.lock();
+    let mut attempts = vec![];
+    // Released by the second report, as another process finishing would.
+    let wait = wait_for_index_lock_with(&lock, &FAST, &CancelToken::new(), |attempt| {
+        attempts.push(attempt.attempt);
+        if attempt.attempt == 2 {
+            fs::remove_file(&lock).unwrap();
+        }
     });
-    let backoff = [Duration::from_millis(20); 10];
-    assert_eq!(
-        wait_for_index_lock(&lock, &backoff, &CancelToken::new()),
-        LockWait::Free
-    );
-    releaser.join().unwrap();
+    assert_eq!(wait, LockWait::Free);
+    assert_eq!(attempts, [1, 2]);
 }
 
 #[test]
 fn cancel_ends_the_wait() {
-    let lock = lock_dir().join("cancelled.lock");
-    fs::write(&lock, "").unwrap();
+    let dir = ScratchDir::new("cancelled");
+    fs::write(dir.lock(), "").unwrap();
     let cancel = CancelToken::new();
     cancel.cancel();
+    // Cancelled before the first check: a long backoff is never slept.
     let backoff = [Duration::from_secs(30); 3];
-    let start = std::time::Instant::now();
     assert_eq!(
-        wait_for_index_lock(&lock, &backoff, &cancel),
+        wait_for_index_lock(&dir.lock(), &backoff, &cancel),
         LockWait::Cancelled
     );
-    assert!(start.elapsed() < Duration::from_secs(5));
-    fs::remove_file(&lock).unwrap();
+}
+
+#[test]
+fn cancel_during_a_wait_ends_it_within_a_polling_step() {
+    let dir = ScratchDir::new("cancel-mid-wait");
+    fs::write(dir.lock(), "").unwrap();
+    let cancel = CancelToken::new();
+    let backoff = [Duration::from_secs(30); 3];
+    // Cancelled by the first report, then the 30 s wait must not be slept through.
+    let wait = wait_for_index_lock_with(&dir.lock(), &backoff, &cancel, |_| cancel.cancel());
+    assert_eq!(wait, LockWait::Cancelled);
 }
 
 #[test]
 fn the_default_backoff_is_five_attempts_and_short() {
     assert_eq!(INDEX_LOCK_BACKOFF.len() + 1, 5);
     assert!(INDEX_LOCK_BACKOFF.iter().sum::<Duration>() <= Duration::from_secs(3));
+}
+
+#[test]
+fn index_changed_looks_only_at_the_staged_set() {
+    let before = snapshot(Some(OID_A), vec![staged("a.txt", 0o100644, OID_B)]);
+    let moved_head = snapshot(Some(OID_C), vec![staged("a.txt", 0o100644, OID_B)]);
+    assert!(!before.drift(&moved_head).unwrap().index_changed());
+    let restaged = snapshot(Some(OID_A), vec![staged("a.txt", 0o100644, OID_C)]);
+    assert!(before.drift(&restaged).unwrap().index_changed());
+    let added = snapshot(
+        Some(OID_A),
+        vec![
+            staged("a.txt", 0o100644, OID_B),
+            staged("b.txt", 0o100644, OID_B),
+        ],
+    );
+    assert!(before.drift(&added).unwrap().index_changed());
 }

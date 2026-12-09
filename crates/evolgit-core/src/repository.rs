@@ -24,7 +24,7 @@ use crate::{
 };
 
 mod commit_write;
-pub use commit_write::{CommitPreview, CommitReport, CommitResult};
+pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
 
 pub struct RepositoryService {
     runner: GitRunner,
@@ -263,6 +263,28 @@ impl RepositoryService {
         Ok((report, entry))
     }
 
+    /// The author Git would record (`git var`), or why there is none. With
+    /// Git unable to determine it, the config tells which part to ask for.
+    pub(crate) fn git_identity(
+        &self,
+        dir: &Path,
+    ) -> Result<Result<AuthorIdentity, IdentityUnset>, CoreError> {
+        if let Some(ident) = self.runner.effective_identity(dir)? {
+            return Ok(Ok(AuthorIdentity {
+                name: ident.name,
+                email: ident.email,
+            }));
+        }
+        let configured = self.runner.identity(dir)?;
+        let (missing_name, missing_email) = (configured.name.is_none(), configured.email.is_none());
+        // Both configured but Git still refuses (a blank or invalid value): ask for both.
+        let both = !missing_name && !missing_email;
+        Ok(Err(IdentityUnset {
+            missing_name: missing_name || both,
+            missing_email: missing_email || both,
+        }))
+    }
+
     /// Reads what the commit editor shows for a worktree: the staged set, the
     /// tip, Git's identity and the signing configuration. Read-only.
     ///
@@ -277,14 +299,7 @@ impl RepositoryService {
         let (report, entry) = self.read_status(repo, worktree_path)?;
         let snapshot = WriteSnapshot::from_status(&report);
         let dir = native_git_path(&entry.worktree.path)?;
-        let identity = self.runner.identity(&dir)?;
-        let identity = match (identity.name, identity.email) {
-            (Some(name), Some(email)) => Ok(AuthorIdentity { name, email }),
-            (name, email) => Err(IdentityUnset {
-                missing_name: name.is_none(),
-                missing_email: email.is_none(),
-            }),
-        };
+        let identity = self.git_identity(&dir)?;
         Ok(CommitContext {
             staged: StagedSummary::new(report.groups().staged),
             branch: report.branch,

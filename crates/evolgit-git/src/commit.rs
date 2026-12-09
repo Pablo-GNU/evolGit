@@ -133,7 +133,9 @@ impl CommitPlan {
     /// the end. The block is separated from the body by a blank line unless the
     /// message already ends in a trailer block, which is then extended. A line
     /// is skipped only when the identical line is already in the message (or
-    /// was just added). Without co-authors the message is returned as typed.
+    /// was just added). Leading blank lines, which Git strips, are dropped so
+    /// the subject is never taken for part of the trailer block. Without
+    /// co-authors the message is returned as typed.
     pub fn final_message(&self) -> Result<String, PlanError> {
         self.validate()?;
         let mut lines: Vec<String> = Vec::new();
@@ -146,7 +148,14 @@ impl CommitPlan {
         if lines.is_empty() {
             return Ok(self.message.clone());
         }
-        let body = self.message.trim_end();
+        // Git strips leading blank lines: the first line left is the subject.
+        let blank = self
+            .message
+            .split_inclusive('\n')
+            .take_while(|line| line.trim().is_empty())
+            .map(str::len)
+            .sum();
+        let body = self.message[blank..].trim_end();
         let mut message = body.to_owned();
         message.push_str(if ends_in_trailer_block(body) {
             "\n"
@@ -261,6 +270,9 @@ pub struct CommitOutcome {
     /// Set whatever `status` is: a commit that finished before the cancel
     /// stays `Committed`.
     pub cancel_incomplete: bool,
+    /// A reword committed, but the tree could not be read afterwards to see
+    /// whether a hook changed it: the status stays `Committed`, unverified.
+    pub tree_check_failed: bool,
 }
 
 /// Runs `git commit` for a [`CommitPlan`].
@@ -378,16 +390,27 @@ impl CommitRunner {
             },
         };
         // A hook can edit and stage files, changing what `--amend --only` records.
+        // The commit exists whatever the check finds: a failed read never turns
+        // it into an error, it is reported as `tree_check_failed`.
+        let mut tree_check_failed = false;
         if let Some(before) = tip_tree.filter(|_| status == CommitStatus::Committed) {
-            if self.rev_parse(dir, "HEAD^{tree}")? != before {
-                let new_head = self.rev_parse(dir, "HEAD")?;
-                status = CommitStatus::RewordChangedTree { new_head };
+            let changed = self.rev_parse(dir, "HEAD^{tree}").and_then(|after| {
+                if after == before {
+                    return Ok(None);
+                }
+                self.rev_parse(dir, "HEAD").map(Some)
+            });
+            match changed {
+                Ok(Some(new_head)) => status = CommitStatus::RewordChangedTree { new_head },
+                Ok(None) => {}
+                Err(_) => tree_check_failed = true,
             }
         }
         Ok(CommitOutcome {
             status,
             output,
             cancel_incomplete,
+            tree_check_failed,
         })
     }
 

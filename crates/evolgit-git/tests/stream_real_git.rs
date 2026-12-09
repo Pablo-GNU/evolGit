@@ -16,10 +16,38 @@ use std::process::{self, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, thread};
 
+/// Points every Git these tests run (the fixtures and the runner under test)
+/// at an empty user and system configuration, so the machine running the tests
+/// decides nothing. Runs before the first Git process.
+fn isolate_git_config() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (name, _) in env::vars_os() {
+            if name
+                .to_ascii_uppercase()
+                .as_encoded_bytes()
+                .starts_with(b"GIT_")
+            {
+                env::remove_var(name);
+            }
+        }
+        let no_home = env::temp_dir().join("evolgit-git-tests-no-home");
+        env::set_var("HOME", &no_home);
+        env::set_var("USERPROFILE", &no_home);
+        env::set_var("XDG_CONFIG_HOME", no_home.join("xdg"));
+        env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        env::set_var(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    });
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
+        isolate_git_config();
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -57,6 +85,11 @@ fn git_output(cwd: &Path, args: &[&str]) -> process::Output {
         .arg(cwd)
         .args(args)
         .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .output()
         .unwrap_or_else(|error| panic!("run git {args:?}: {error}"))
 }
@@ -195,37 +228,74 @@ fn assert_gone(pid: u32, what: &str) {
 }
 
 #[test]
+fn the_runner_sees_no_global_or_system_git_configuration() {
+    let temp = TempDir::new();
+    git(
+        &temp.0,
+        &["init", "--template=", "-b", "main", "bare config"],
+    );
+    let repo = temp.0.join("bare config");
+    // No identity in the repository, and Git may not guess one: only a
+    // global or system configuration could supply it.
+    git(&repo, &["config", "user.useConfigOnly", "true"]);
+    fs::write(repo.join("one.txt"), "1\n").unwrap();
+    git(&repo, &["add", "one.txt"]);
+    let outcome = run(
+        &repo,
+        &plan("needs an identity"),
+        &CancelToken::new(),
+        |_| {},
+    );
+    assert!(
+        matches!(outcome.status, CommitStatus::Failed { .. }),
+        "{:?}",
+        outcome.status
+    );
+}
+
+#[test]
 fn hook_output_is_delivered_in_order_while_the_hook_runs() {
     let temp = TempDir::new();
     let repo = repo_with_staged_file(&temp.0);
+    // The hook cannot go on until the callback has seen its first line (it
+    // waits, bounded, for `ack`), so no timing is involved: output that is
+    // only delivered at the end would leave the hook without an ack.
     hook(
         &repo,
         "pre-commit",
-        "echo one\nsleep 0.2\necho two >&2\nsleep 0.2\necho three\ntouch .git/hook-done",
+        "echo one\n\
+         n=0; while [ ! -e .git/ack ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n\
+         [ -e .git/ack ] && touch .git/hook-saw-ack\n\
+         echo two >&2\n\
+         echo three",
     );
-    let done = repo.join(".git").join("hook-done");
+    let ack = repo.join(".git").join("ack");
     let mut chunks = Vec::new();
-    let mut seen_while_running = Vec::new();
 
     let outcome = run(&repo, &plan("streamed"), &CancelToken::new(), |chunk| {
-        seen_while_running.push(!done.exists());
+        if text(&chunk).contains("one") {
+            fs::write(&ack, "").unwrap();
+        }
         chunks.push(chunk);
     });
 
     assert_eq!(outcome.status, CommitStatus::Committed);
-    // Git sends a commit hook's stdout to its own stderr, in hook order.
-    let stderr: Vec<_> = chunks
+    assert!(
+        repo.join(".git").join("hook-saw-ack").exists(),
+        "the first line was not delivered while the hook was running"
+    );
+    // Git sends a commit hook's stdout to its own stderr, in hook order. How the
+    // bytes are split into chunks is up to the pipe, so only the order is pinned.
+    let stderr: String = chunks
         .iter()
         .filter(|chunk| chunk.stream == OutputStream::Stderr)
         .map(text)
         .collect();
-    assert_eq!(stderr, ["one\n", "two\n", "three\n"]);
-    // The first chunk reached the callback while the hook was still sleeping.
-    assert_eq!(seen_while_running.first(), Some(&true));
+    assert_eq!(stderr, "one\ntwo\nthree\n");
     assert_eq!(outcome.output.stderr, b"one\ntwo\nthree\n");
-    // Git's own summary is on stdout, after the hook output.
+    // Git's own summary is on stdout, after the hook output began.
     let summary = chunks.iter().position(|c| c.stream == OutputStream::Stdout);
-    assert!(summary.is_some_and(|at| at >= 3), "{chunks:?}");
+    assert!(summary.is_some_and(|at| at >= 1), "{chunks:?}");
     assert!(String::from_utf8_lossy(&outcome.output.stdout).contains("streamed"));
     assert!(!outcome.output.truncated);
 }
@@ -270,6 +340,9 @@ fn a_failing_hook_reports_its_output_and_creates_no_commit() {
 fn a_hook_waiting_for_input_sees_end_of_file_and_the_message_does_not_leak() {
     let temp = TempDir::new();
     let repo = repo_with_staged_file(&temp.0);
+    // Known limit: this proves stdin only. A hook that opens /dev/tty reaches
+    // the terminal this app was started from, because the child cannot get a
+    // new session without `unsafe` (forbidden here); it then waits until Cancel.
     let body = "if read line; then echo \"got: $line\" >&2; else echo eof >&2; fi";
     hook(&repo, "pre-commit", body);
     hook(&repo, "commit-msg", body);
@@ -313,8 +386,9 @@ fn retained_output_is_a_tail_while_every_byte_is_delivered_and_stdin_does_not_de
 fn a_background_child_holding_the_pipes_does_not_hold_the_commit() {
     let temp = TempDir::new();
     let repo = repo_with_staged_file(&temp.0);
-    hook(&repo, "post-commit", "sleep 3 &\necho $! > .git/child.pid");
-    let started = Instant::now();
+    // The child outlives the commit by far: if the commit waited for the pipes
+    // to close it would not return while the child is alive.
+    hook(&repo, "post-commit", "sleep 60 &\necho $! > .git/child.pid");
 
     let outcome = run(
         &repo,
@@ -324,15 +398,17 @@ fn a_background_child_holding_the_pipes_does_not_hold_the_commit() {
     );
 
     assert_eq!(outcome.status, CommitStatus::Committed);
+    let child = pid_of(&repo.join(".git").join("child.pid"));
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
+        !is_gone(child),
+        "the commit returned only after the child ended"
     );
-    assert_gone(
-        pid_of(&repo.join(".git").join("child.pid")),
-        "lingering child",
-    );
+    // Clean up: the child is not Git's to stop once the commit has returned.
+    Command::new("kill")
+        .arg(child.to_string())
+        .status()
+        .unwrap();
+    assert_gone(child, "lingering child");
 }
 
 #[test]

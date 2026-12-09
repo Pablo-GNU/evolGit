@@ -58,6 +58,15 @@ pub struct SnapshotDrift {
     pub staged_changed: Vec<GitPath>,
 }
 
+impl SnapshotDrift {
+    /// The staged set differs, whatever HEAD did.
+    pub fn index_changed(&self) -> bool {
+        !(self.staged_added.is_empty()
+            && self.staged_removed.is_empty()
+            && self.staged_changed.is_empty())
+    }
+}
+
 impl WriteSnapshot {
     pub fn from_status(report: &StatusReport) -> Self {
         let mut staged = BTreeMap::new();
@@ -161,18 +170,39 @@ pub enum LockWait {
     Cancelled,
 }
 
-/// Checks `lock` (Git's `index.lock`), sleeping through `backoff` while it
-/// exists. Cancel ends the wait within one polling step. Never touches the file.
+/// One check that found the lock present: attempt `attempt` of `max`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LockAttempt {
+    pub attempt: u32,
+    pub max: u32,
+}
+
+/// [`wait_for_index_lock_with`] without a report of the attempts.
 pub fn wait_for_index_lock(lock: &Path, backoff: &[Duration], cancel: &CancelToken) -> LockWait {
+    wait_for_index_lock_with(lock, backoff, cancel, |_| {})
+}
+
+/// Checks `lock` (Git's `index.lock`), sleeping through `backoff` while it
+/// exists, and calls `on_held` for each check that finds it there, so a
+/// counter can be shown (`backoff.len() + 1` checks at most). Cancel ends the
+/// wait within one polling step. Never touches the file.
+pub fn wait_for_index_lock_with(
+    lock: &Path,
+    backoff: &[Duration],
+    cancel: &CancelToken,
+    mut on_held: impl FnMut(LockAttempt),
+) -> LockWait {
     const STEP: Duration = Duration::from_millis(20);
+    let max = u32::try_from(backoff.len() + 1).unwrap_or(u32::MAX);
     let held = || fs::symlink_metadata(lock).is_ok();
-    for delay in backoff {
+    for (attempt, delay) in (1..).zip(backoff) {
         if cancel.is_cancelled() {
             return LockWait::Cancelled;
         }
         if !held() {
             return LockWait::Free;
         }
+        on_held(LockAttempt { attempt, max });
         let until = Instant::now() + *delay;
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             if cancel.is_cancelled() {
@@ -184,6 +214,7 @@ pub fn wait_for_index_lock(lock: &Path, backoff: &[Duration], cancel: &CancelTok
     if cancel.is_cancelled() {
         LockWait::Cancelled
     } else if held() {
+        on_held(LockAttempt { attempt: max, max });
         LockWait::Held
     } else {
         LockWait::Free

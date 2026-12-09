@@ -1,7 +1,10 @@
 //! The commit write path of [`RepositoryService`]: the side-effect-free
 //! preview (D3) and the guarded commit (D6, D7, D9).
 
-use std::ffi::OsString;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use evolgit_git::{
     path::GitPath,
@@ -11,8 +14,7 @@ use evolgit_git::{
 
 use super::{native_git_path, normalize_git_path, Repository, RepositoryKind, RepositoryService};
 use crate::{
-    commit_context::IdentityUnset,
-    write_guard::{wait_for_index_lock, LockWait, WriteSnapshot, INDEX_LOCK_BACKOFF},
+    write_guard::{wait_for_index_lock_with, LockWait, WriteSnapshot, INDEX_LOCK_BACKOFF},
     CoreError,
 };
 
@@ -58,11 +60,31 @@ pub enum CommitResult {
     RewordChangedTree { new_head: String },
 }
 
+/// What a running commit tells the caller, in order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CommitEvent {
+    /// Output of Git or a hook.
+    Output(OutputChunk),
+    /// `index.lock` exists: attempt `attempt` of `max` to find it gone. The
+    /// last one is followed by `index_locked`; EvolGit never removes the lock.
+    WaitingForLock {
+        attempt: u32,
+        max: u32,
+        path: PathBuf,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommitReport {
     pub result: CommitResult,
     /// The retained tail of Git's and the hooks' output.
     pub output: RetainedOutput,
+    /// After a cancel only (`None` otherwise or when unreadable): the staged
+    /// set differs from the snapshot, for example because a hook staged files.
+    pub index_changed: Option<bool>,
+    /// A reword was committed but the tree could not be read afterwards, so
+    /// whether a hook changed it is unknown.
+    pub tree_check_failed: bool,
 }
 
 impl RepositoryService {
@@ -110,34 +132,53 @@ impl RepositoryService {
         plan: &CommitPlan,
         snapshot: &WriteSnapshot,
         cancel: &CancelToken,
-        on_output: impl FnMut(OutputChunk),
+        mut on_output: impl FnMut(OutputChunk),
+    ) -> Result<CommitReport, CoreError> {
+        self.commit_with_events(repo, worktree_path, plan, snapshot, cancel, |event| {
+            if let CommitEvent::Output(chunk) = event {
+                on_output(chunk);
+            }
+        })
+    }
+
+    /// [`commit`](Self::commit), also reporting each wait for `index.lock`
+    /// ([`CommitEvent::WaitingForLock`]) so a retry counter can be shown.
+    pub fn commit_with_events(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+        plan: &CommitPlan,
+        snapshot: &WriteSnapshot,
+        cancel: &CancelToken,
+        mut on_event: impl FnMut(CommitEvent),
     ) -> Result<CommitReport, CoreError> {
         plan.validate().map_err(CoreError::InvalidCommitPlan)?;
         let entry = self.resolve_worktree(repo, worktree_path)?;
         let dir = native_git_path(&entry.worktree.path)?;
-        let identity = self.runner.identity(&dir)?;
-        if identity.name.is_none() || identity.email.is_none() {
-            return Err(IdentityUnset {
-                missing_name: identity.name.is_none(),
-                missing_email: identity.email.is_none(),
-            }
-            .into());
-        }
+        self.git_identity(&dir)??;
 
         let git_dir = self.rev_parse_path(&dir, RevParseQuery::GitDir)?;
         let lock_path = native_git_path(&git_dir)?.join("index.lock");
-        match wait_for_index_lock(&lock_path, &INDEX_LOCK_BACKOFF, cancel) {
+        let wait = wait_for_index_lock_with(&lock_path, &INDEX_LOCK_BACKOFF, cancel, |held| {
+            on_event(CommitEvent::WaitingForLock {
+                attempt: held.attempt,
+                max: held.max,
+                path: lock_path.clone(),
+            });
+        });
+        match wait {
             LockWait::Free => {}
             LockWait::Held => return Err(CoreError::IndexLocked { lock_path }),
-            // Nothing ran, but anything may have moved HEAD meanwhile: read it.
+            // Nothing ran, but anything may have moved HEAD or the index meanwhile: read them.
             LockWait::Cancelled => {
-                let before = snapshot.head().oid.as_deref();
-                return Ok(CommitReport {
-                    result: map_status(CommitStatus::Cancelled, false, before, || {
-                        self.status_report(&dir).map(|report| report.branch.oid)
-                    }),
-                    output: RetainedOutput::default(),
-                });
+                return Ok(self.observe(
+                    &dir,
+                    snapshot,
+                    CommitStatus::Cancelled,
+                    false,
+                    RetainedOutput::default(),
+                    false,
+                ));
             }
         }
         let current = WriteSnapshot::from_status(&self.status_report(&dir)?);
@@ -149,7 +190,9 @@ impl RepositoryService {
 
         let outcome = self
             .commit_runner
-            .commit(&dir, plan, cancel, on_output)
+            .commit(&dir, plan, cancel, |chunk| {
+                on_event(CommitEvent::Output(chunk));
+            })
             .map_err(|error| match error {
                 CommitError::Plan(error) => CoreError::InvalidCommitPlan(error),
                 CommitError::Git(error) => error.into(),
@@ -158,17 +201,57 @@ impl RepositoryService {
                     stderr: other.to_string(),
                 },
             })?;
-        let before = snapshot.head().oid.as_deref();
-        let result = map_status(outcome.status, outcome.cancel_incomplete, before, || {
-            self.status_report(&dir).map(|report| report.branch.oid)
-        });
-        Ok(CommitReport {
-            result,
-            output: outcome.output,
-        })
+        Ok(self.observe(
+            &dir,
+            snapshot,
+            outcome.status,
+            outcome.cancel_incomplete,
+            outcome.output,
+            outcome.tree_check_failed,
+        ))
     }
 
-    fn status_report(&self, dir: &std::path::Path) -> Result<StatusReport, CoreError> {
+    /// Reads what the run left behind (HEAD for the outcomes that report it,
+    /// and the staged set after a cancel) and builds the report. The write
+    /// outcome stands whatever the reads find.
+    fn observe(
+        &self,
+        dir: &Path,
+        snapshot: &WriteSnapshot,
+        status: CommitStatus,
+        cancel_incomplete: bool,
+        output: RetainedOutput,
+        tree_check_failed: bool,
+    ) -> CommitReport {
+        let mut staged_now = None;
+        let result = map_status(
+            status,
+            cancel_incomplete,
+            snapshot.head().oid.as_deref(),
+            || {
+                let report = self.status_report(dir)?;
+                staged_now = Some(WriteSnapshot::from_status(&report));
+                Ok(report.branch.oid)
+            },
+        );
+        let cancelled = matches!(
+            result,
+            CommitResult::Cancelled { .. } | CommitResult::CancelIncomplete { .. }
+        );
+        let index_changed = staged_now.filter(|_| cancelled).map(|now| {
+            snapshot
+                .drift(&now)
+                .is_some_and(|drift| drift.index_changed())
+        });
+        CommitReport {
+            result,
+            output,
+            index_changed,
+            tree_check_failed,
+        }
+    }
+
+    fn status_report(&self, dir: &Path) -> Result<StatusReport, CoreError> {
         let output = self.runner.status(dir)?;
         parse_status(&output.stdout).map_err(CoreError::ParseStatus)
     }

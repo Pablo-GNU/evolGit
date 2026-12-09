@@ -1,12 +1,16 @@
 //! Real-Git proof of the commit editor's read side (T3): tip commit, published
 //! state, effective identity and signing configuration, on disposable repositories.
 
+// Test helpers sit outside `#[test]` functions, where clippy.toml does not apply.
+#![allow(clippy::unwrap_used)]
+
 use evolgit_git::{
-    runner::{GitIdentity, GpgFormat, SigningConfig, TipCommit},
+    runner::{GitIdentity, GpgFormat, Ident, SigningConfig, TipCommit},
     GitError, GitRunner,
 };
 use std::{
     env, fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{self, Command, Output},
     sync::Once,
@@ -327,4 +331,119 @@ fn an_invalid_boolean_is_a_git_failure_not_a_default() {
             ..
         })
     ));
+}
+
+fn ident(name: &str, email: &str) -> Ident {
+    Ident {
+        name: name.into(),
+        email: email.into(),
+    }
+}
+
+#[test]
+fn effective_identity_is_unknown_when_git_cannot_determine_it() {
+    let temp = TempDir::new();
+    let repo = temp.repo("repo");
+    let runner = GitRunner::new();
+    // Nothing configured: Git is not allowed to guess one from the machine.
+    assert_eq!(runner.effective_identity(&repo), Ok(None));
+    git(&repo, &["config", "user.name", "Example User"]);
+    assert_eq!(runner.effective_identity(&repo), Ok(None));
+    // Git refuses a blank name.
+    git(&repo, &["config", "user.email", "user@example.invalid"]);
+    git(&repo, &["config", "user.name", " "]);
+    assert_eq!(runner.effective_identity(&repo), Ok(None));
+    // Both the author and the committer must be determinable.
+    git(&repo, &["config", "user.name", "Example User"]);
+    assert_eq!(
+        runner.effective_identity(&repo),
+        Ok(Some(ident("Example User", "user@example.invalid")))
+    );
+}
+
+#[test]
+fn effective_identity_is_the_author_git_would_record() {
+    let temp = TempDir::new();
+    let repo = temp.repo("repo");
+    for (key, value) in [
+        ("user.name", "User Name"),
+        ("user.email", "user@example.invalid"),
+        ("author.name", "Author Name"),
+        ("author.email", "author@example.invalid"),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    assert_eq!(
+        GitRunner::new().effective_identity(&repo),
+        Ok(Some(ident("Author Name", "author@example.invalid")))
+    );
+}
+
+#[test]
+fn author_and_committer_sections_alone_are_enough() {
+    let temp = TempDir::new();
+    let repo = temp.repo("repo");
+    let runner = GitRunner::new();
+    git(&repo, &["config", "author.name", "Author Name"]);
+    git(&repo, &["config", "author.email", "author@example.invalid"]);
+    // The committer is still unknown.
+    assert_eq!(runner.effective_identity(&repo), Ok(None));
+    git(&repo, &["config", "committer.name", "Committer Name"]);
+    git(
+        &repo,
+        &["config", "committer.email", "committer@example.invalid"],
+    );
+    assert_eq!(
+        runner.effective_identity(&repo),
+        Ok(Some(ident("Author Name", "author@example.invalid")))
+    );
+}
+
+/// Writes an executable script and returns once the kernel accepts exec'ing it
+/// (a fork in another test thread can hold the write fd open: ETXTBSY).
+fn write_executable(path: &Path, body: &str) {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".staging");
+    let staging = PathBuf::from(staging);
+    let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
+    fs::write(&staging, script).unwrap();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&staging, path).unwrap();
+    for _ in 0..400 {
+        let mut command = Command::new(path);
+        Command::env(&mut command, "EVOLGIT_WARMUP", "1");
+        match command.status() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(_) => return,
+            Err(error) => panic!("run {path:?}: {error}"),
+        }
+    }
+    panic!("{path:?} is still busy for writing after 10 s");
+}
+
+#[test]
+fn effective_identity_honours_the_identity_environment_variables() {
+    let temp = TempDir::new();
+    let repo = temp.repo("repo");
+    let git_with_environment = temp.0.join("git-with-identity");
+    write_executable(
+        &git_with_environment,
+        "export GIT_AUTHOR_NAME='Env Author' GIT_AUTHOR_EMAIL=env-author@example.invalid\n\
+         export GIT_COMMITTER_NAME='Env Committer' GIT_COMMITTER_EMAIL=env-committer@example.invalid\n\
+         exec git \"$@\"",
+    );
+    // Nothing in any configuration file: only the variables.
+    assert_eq!(
+        GitRunner::new().effective_identity(&repo),
+        Ok(None),
+        "the plain runner has no variables"
+    );
+    assert_eq!(
+        GitRunner::new()
+            .with_program(git_with_environment)
+            .effective_identity(&repo),
+        Ok(Some(ident("Env Author", "env-author@example.invalid")))
+    );
 }

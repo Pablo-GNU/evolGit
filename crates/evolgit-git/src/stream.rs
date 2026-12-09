@@ -11,6 +11,12 @@
 //! forceful at once; that path is unverified.
 //!
 //! Known limits, by design:
+//! - The child has no stdin terminal (stdin is the message pipe), but it keeps
+//!   the controlling terminal of this process: when the app is started from a
+//!   terminal, a hook that opens `/dev/tty` reads or prompts there and waits
+//!   until Cancel. Detaching it needs `setsid`, which cannot be called without
+//!   `unsafe` (forbidden in this workspace) and no dependency may be added.
+//!   Unverified for a desktop app launched outside a terminal.
 //! - A hook worker that called `setsid` is found only through its parent
 //!   links while the parent is alive when Cancel starts; one whose parent has
 //!   already exited is outside Git's group and tree and is not stopped (it is
