@@ -2098,17 +2098,53 @@ fn a_rescan_has_a_total_time_budget_and_reports_the_rest_not_checked() {
 }
 
 #[test]
-fn a_rescan_with_no_time_left_looks_at_nothing() {
+fn a_rescan_with_no_time_left_lists_and_looks_at_nothing() {
     let fake = Fake::new(LISTING);
     leave_installed(&fake, "0.0.9");
     let state = fake.app().with_scan_budget(Duration::ZERO);
 
+    // Not even the listing fits: the degraded answer, as for a failed listing.
     let entries = rescan_environments(&state, false).unwrap();
 
-    let debian = entry(&entries, "Debian");
-    assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
-    assert_unknown_agent(debian);
+    assert_eq!(names(&entries), ["Windows"]);
+    assert_eq!(
+        entries[0].wsl_problem.clone().unwrap().code,
+        "wsl_list_failed"
+    );
     assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+}
+
+/// R3-001 / R4-001: the budget starts when the rescan does, so a slow initial
+/// listing (held by the gate) cannot outlast it: the rescan answers with the
+/// degraded result within the budget and never starts a probe.
+#[test]
+fn a_slow_initial_listing_counts_against_the_scan_budget_and_no_probe_starts() {
+    let fake = Fake::new(LISTING);
+    leave_installed(&fake, "0.0.9");
+    let state = fake.app().with_scan_budget(Duration::from_millis(400));
+    fs::write(fake.state().join("gate-list"), "").unwrap();
+
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(|| {
+            let done = done;
+            let _ = done.send(rescan_environments(&state, false));
+        });
+        let started = std::time::Instant::now();
+        let entries = answer
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the rescan outlived its budget in the listing")
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        assert_eq!(names(&entries), ["Windows"]);
+        assert_eq!(
+            entries[0].wsl_problem.clone().unwrap().code,
+            "wsl_list_failed"
+        );
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    });
 }
 
 /// T6a R4-004: enabling again keeps the client that works until the replacement

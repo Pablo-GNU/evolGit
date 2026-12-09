@@ -362,12 +362,17 @@ pub fn rescan_environments(
     state: &AppState,
     include_tool_owned: bool,
 ) -> Result<Vec<EnvironmentEntryDto>, IpcError> {
+    // The budget covers the whole rescan, the initial listing included.
+    let began = Instant::now();
     let (detected, problem) = match state.host {
         Host::Linux => (Vec::new(), None),
-        Host::Windows => match detect(state) {
-            Ok((detected, _)) => (scan(state, detected), None),
-            Err(error) => (Vec::new(), Some(wsl_problem(error)?)),
-        },
+        Host::Windows => {
+            let listing = state.scan_budget.min(DEFAULT_REQUEST_TIMEOUT);
+            match detect_within(state, listing) {
+                Ok((detected, _)) => (scan(state, detected, began), None),
+                Err(error) => (Vec::new(), Some(wsl_problem(error)?)),
+            }
+        }
     };
     Ok(entries(state, &detected, include_tool_owned, problem))
 }
@@ -692,14 +697,14 @@ fn detect_within(
 
 /// A scan: forgets what earlier ones found, looks (`check_agents`) and answers
 /// with the newest detection, which a probe's own listing may have refreshed.
-fn scan(state: &AppState, detected: Vec<Distribution>) -> Vec<Distribution> {
+fn scan(state: &AppState, detected: Vec<Distribution>, began: Instant) -> Vec<Distribution> {
     let scan = {
         let mut inner = state.environments.lock();
         inner.scan += 1;
         inner.probes.clear();
         inner.scan
     };
-    check_agents(state, &detected, scan);
+    check_agents(state, &detected, scan, began);
     let newest = state.environments.lock().detected.clone();
     newest.unwrap_or(detected)
 }
@@ -712,13 +717,13 @@ fn scan(state: &AppState, detected: Vec<Distribution>) -> Vec<Distribution> {
 /// distribution that listing reports as Running is looked at. Only
 /// `rescan_environments` calls this; a cached detection never leads to a probe.
 ///
-/// The whole scan has `state.scan_budget`. When it is spent the rest is left
+/// The whole rescan has `state.scan_budget`, counted from `began` (its start,
+/// the initial listing included). When it is spent the rest is left
 /// unchecked (reported "not checked") and this returns, also while a probe is
 /// still running: that probe works on its own thread, ends by its own command
 /// deadlines (which never exceed what was left of the budget when it began) and
 /// its late result is dropped.
-fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64) {
-    let began = Instant::now();
+fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64, began: Instant) {
     let left = || state.scan_budget.saturating_sub(began.elapsed());
     for distro in snapshot {
         let name = &distro.name;
