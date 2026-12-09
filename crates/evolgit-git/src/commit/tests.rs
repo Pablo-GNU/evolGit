@@ -105,10 +105,7 @@ fn each_option_maps_to_exactly_its_flag() {
                 co_authors: vec![co_author("Example User", "user@example.invalid")],
                 ..base.clone()
             },
-            vec![
-                "--trailer",
-                "Co-authored-by: Example User <user@example.invalid>",
-            ],
+            vec![],
         ),
     ];
     for (plan, flags) in cases {
@@ -119,7 +116,7 @@ fn each_option_maps_to_exactly_its_flag() {
 }
 
 #[test]
-fn every_option_together_keeps_a_fixed_order_and_one_trailer_per_co_author() {
+fn every_option_together_keeps_a_fixed_order_and_co_authors_never_reach_the_argv() {
     let plan = CommitPlan {
         message: "subject".into(),
         mode: CommitMode::Reword,
@@ -146,10 +143,6 @@ fn every_option_together_keeps_a_fixed_order_and_one_trailer_per_co_author() {
             "-s",
             "-S",
             "--allow-empty",
-            "--trailer",
-            "Co-authored-by: Example User <user@example.invalid>",
-            "--trailer",
-            "Co-authored-by: Other User <other@example.invalid>",
         ]
     );
 }
@@ -314,8 +307,76 @@ fn co_author_parses_name_and_email() {
         "Example User <user@example.invalid> trailing",
         "Example User <a@x.invalid>\nBob <b@x.invalid>",
     ] {
-        assert!(CoAuthor::parse(bad).is_err(), "{bad:?}");
+        assert_eq!(
+            CoAuthor::parse(bad),
+            Err(PlanError::CoAuthorFormat),
+            "{bad:?}"
+        );
     }
+}
+
+fn with_authors(message: &str, names: &[&str]) -> String {
+    let co_authors = names
+        .iter()
+        .map(|name| co_author(name, "x@example.invalid"))
+        .collect();
+    CommitPlan {
+        co_authors,
+        ..plan(message)
+    }
+    .final_message()
+    .unwrap()
+}
+
+#[test]
+fn the_final_message_is_the_typed_message_when_there_are_no_co_authors() {
+    for message in ["subject", "subject\n", "s\n\n  indented\n\n\n", "s\r\nb"] {
+        assert_eq!(with_authors(message, &[]), message);
+    }
+}
+
+#[test]
+fn co_authors_form_a_trailer_block_after_the_body() {
+    let (example, other) = (
+        "Co-authored-by: Example User <x@example.invalid>",
+        "Co-authored-by: Other User <x@example.invalid>",
+    );
+    for (message, expected) in [
+        ("subject", format!("subject\n\n{example}\n{other}\n")),
+        ("s\n\nbody\n\n\n", format!("s\n\nbody\n\n{example}\n{other}\n")),
+        // A first paragraph that looks like a trailer is still a subject.
+        ("Fixes: 1", format!("Fixes: 1\n\n{example}\n{other}\n")),
+        // An existing trailer block is extended, not followed by a second one.
+        (
+            "s\n\nbody\n\nSigned-off-by: Signing User <e@example.invalid>\n  more",
+            format!("s\n\nbody\n\nSigned-off-by: Signing User <e@example.invalid>\n  more\n{example}\n{other}\n"),
+        ),
+        // Prose in the last paragraph is not a trailer block.
+        (
+            "s\n\nSee Fixes: 1 now",
+            format!("s\n\nSee Fixes: 1 now\n\n{example}\n{other}\n"),
+        ),
+    ] {
+        assert_eq!(
+            with_authors(message, &["Example User", "Other User"]),
+            expected,
+            "{message:?}"
+        );
+    }
+}
+
+#[test]
+fn a_co_author_line_is_added_once() {
+    let example = "Co-authored-by: Example User <x@example.invalid>";
+    // Already in the message, and requested twice: nothing to add, so it is sent as typed.
+    let typed = format!("s\n\nb\n\n{example}");
+    assert_eq!(with_authors(&typed, &["Example User", "Example User"]), typed);
+    assert_eq!(with_authors("s", &["Example User", "Example User"]), format!("s\n\n{example}\n"));
+}
+
+#[test]
+fn an_invalid_plan_has_no_final_message() {
+    assert_eq!(plan(" ").final_message(), Err(PlanError::EmptyMessage));
 }
 
 #[test]

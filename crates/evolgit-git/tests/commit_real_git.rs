@@ -232,30 +232,90 @@ fn co_authors_and_sign_off_become_trailers() {
 }
 
 #[test]
-fn co_authors_survive_the_trailer_policy_of_the_repository() {
-    let temp = TempDir::new();
-    let repo = committed_repo(&temp.0);
-    for key in [
-        "trailer.ifexists",
-        "trailer.ifmissing",
-        "trailer.co-authored-by.ifexists",
-    ] {
-        git(&repo, &["config", key, "doNothing"]);
-    }
-    stage(&repo, "one.txt", "1\n");
-    let co_authors = vec![
-        co_author("Example User", "user@example.invalid"),
-        co_author("Other User", "other@example.invalid"),
+fn co_authors_are_stored_once_whatever_the_trailer_configuration() {
+    let example = "Co-authored-by: Example User <user@example.invalid>";
+    let grace = "Co-authored-by: Other User <other@example.invalid>";
+    let configurations: [&[(&str, &str)]; 4] = [
+        &[
+            ("trailer.cab.key", "Co-authored-by"),
+            ("trailer.cab.ifexists", "doNothing"),
+        ],
+        &[
+            ("trailer.cab.key", "Co-authored-by"),
+            ("trailer.cab.ifexists", "replace"),
+        ],
+        &[("trailer.Co-authored-by.cmd", "echo hijacked")],
+        &[
+            ("trailer.ifexists", "doNothing"),
+            ("trailer.ifmissing", "doNothing"),
+            ("trailer.co-authored-by.ifexists", "doNothing"),
+        ],
     ];
-    let outcome = run(
-        &repo,
-        &CommitPlan {
-            co_authors,
-            ..plan("subject")
-        },
+    for configuration in configurations {
+        let temp = TempDir::new();
+        let repo = committed_repo(&temp.0);
+        for (key, value) in configuration {
+            git(&repo, &["config", key, value]);
+        }
+        stage(&repo, "one.txt", "1\n");
+        let plan = CommitPlan {
+            sign_off: true,
+            co_authors: vec![
+                co_author("Example User", "user@example.invalid"),
+                co_author("Other User", "other@example.invalid"),
+            ],
+            ..plan("subject\n\nbody")
+        };
+        assert_eq!(run(&repo, &plan).status, CommitStatus::Committed);
+        let message = stored_message(&repo);
+        assert_eq!(
+            message.matches(example).count(),
+            1,
+            "{configuration:?}: {message}"
+        );
+        assert_eq!(
+            message.matches(grace).count(),
+            1,
+            "{configuration:?}: {message}"
+        );
+        assert!(
+            !message.contains("hijacked"),
+            "{configuration:?}: {message}"
+        );
+        assert!(message.starts_with("subject\n\nbody\n\n"), "{message:?}");
+    }
+}
+
+#[test]
+fn a_reword_needs_a_readable_tip_and_a_runnable_git() {
+    let temp = TempDir::new();
+    git(&temp.0, &["init", "--template=", "-b", "main", "unborn"]);
+    let unborn = temp.0.join("unborn");
+    stage(&unborn, "one.txt", "1\n");
+    let reword = CommitPlan {
+        mode: CommitMode::Reword,
+        ..plan("reworded")
+    };
+    let result = CommitRunner::new().commit(&unborn, &reword, &CancelToken::new(), |_| {});
+    assert!(
+        matches!(
+            result,
+            Err(CommitError::Git(GitError::CommandFailed { .. }))
+        ),
+        "{result:?}"
     );
-    assert_eq!(outcome.status, CommitStatus::Committed);
-    assert_eq!(stored_message(&repo).matches("Co-authored-by: ").count(), 2);
+
+    let missing = temp.0.join("no-such-git");
+    let result = CommitRunner::new().with_program(missing.clone()).commit(
+        &unborn,
+        &reword,
+        &CancelToken::new(),
+        |_| {},
+    );
+    assert_eq!(
+        result,
+        Err(CommitError::Git(GitError::GitNotFound { program: missing }))
+    );
 }
 
 #[test]
@@ -409,8 +469,34 @@ mod unix {
 
     pub fn hook(repo: &Path, name: &str, body: &str) {
         let path = repo.join(".git").join("hooks").join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, body);
+    }
+
+    /// Writes an executable shell script and returns only once the kernel accepts
+    /// exec'ing it. A fork in another test thread can hold the write fd open until
+    /// its own exec, and exec then fails with ETXTBSY. The script exits at once when
+    /// `EVOLGIT_WARMUP` is set; it is run that way until the exec succeeds, which
+    /// proves no writer is left, and nothing opens it for writing afterwards.
+    fn write_executable(path: &Path, body: &str) {
+        let mut staging = path.as_os_str().to_owned();
+        staging.push(".staging");
+        let staging = PathBuf::from(staging);
+        let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
+        fs::write(&staging, script).unwrap();
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&staging, path).unwrap();
+        for _ in 0..400 {
+            let mut command = Command::new(path);
+            Command::env(&mut command, "EVOLGIT_WARMUP", "1");
+            match command.status() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Ok(_) => return,
+                Err(error) => panic!("run {path:?}: {error}"),
+            }
+        }
+        panic!("{path:?} is still busy for writing after 10 s");
     }
 
     fn hook_log(repo: &Path) -> Vec<String> {

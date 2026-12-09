@@ -2,7 +2,11 @@
 //!
 //! The message travels on stdin (`git commit -F -`), never as an argument or a
 //! file (D2). The argv is built from a typed [`CommitPlan`] in one function
-//! ([`CommitPlan::args`]) so that a preview and the executed command agree (D3).
+//! ([`CommitPlan::args`]) and the stdin text in another
+//! ([`CommitPlan::final_message`]) so that a preview and the executed command
+//! agree (D3). Co-authors are lines of that text, never `--trailer` arguments
+//! (D16): no repository trailer configuration (aliases, `ifExists`, `cmd`) can
+//! drop or rewrite them.
 
 #[cfg(test)]
 mod tests;
@@ -47,7 +51,7 @@ pub struct CoAuthor {
 impl CoAuthor {
     /// Parses `Name <email>`.
     pub fn parse(text: &str) -> Result<Self, PlanError> {
-        let invalid = || PlanError::InvalidCoAuthor { index: 0 };
+        let invalid = || PlanError::CoAuthorFormat;
         let rest = text.trim().strip_suffix('>').ok_or_else(invalid)?;
         let (name, email) = rest.rsplit_once('<').ok_or_else(invalid)?;
         let co_author = Self {
@@ -101,6 +105,8 @@ pub enum PlanError {
     InvalidCoAuthor {
         index: usize,
     },
+    /// Text given to [`CoAuthor::parse`] that is not `Name <email>`.
+    CoAuthorFormat,
 }
 
 impl fmt::Display for PlanError {
@@ -111,6 +117,7 @@ impl fmt::Display for PlanError {
             Self::ResetAuthorWithoutAmend => {
                 f.write_str("Resetting the author only applies when amending")
             }
+            Self::CoAuthorFormat => f.write_str("A co-author must be written as Name <email>"),
             Self::InvalidCoAuthor { index } => {
                 write!(f, "Co-author {} is not in the form Name <email>", index + 1)
             }
@@ -121,6 +128,38 @@ impl fmt::Display for PlanError {
 impl std::error::Error for PlanError {}
 
 impl CommitPlan {
+    /// The message as sent on stdin: the typed message with one
+    /// `Co-authored-by: Name <email>` line per co-author, in a trailer block at
+    /// the end. The block is separated from the body by a blank line unless the
+    /// message already ends in a trailer block, which is then extended. A line
+    /// is skipped only when the identical line is already in the message (or
+    /// was just added). Without co-authors the message is returned as typed.
+    pub fn final_message(&self) -> Result<String, PlanError> {
+        self.validate()?;
+        let mut lines: Vec<String> = Vec::new();
+        for co_author in &self.co_authors {
+            let line = format!("Co-authored-by: {} <{}>", co_author.name, co_author.email);
+            if !self.message.lines().any(|l| l == line) && !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        if lines.is_empty() {
+            return Ok(self.message.clone());
+        }
+        let body = self.message.trim_end();
+        let mut message = body.to_owned();
+        message.push_str(if ends_in_trailer_block(body) {
+            "\n"
+        } else {
+            "\n\n"
+        });
+        for line in lines {
+            message.push_str(&line);
+            message.push('\n');
+        }
+        Ok(message)
+    }
+
     pub fn validate(&self) -> Result<(), PlanError> {
         if self.message.trim().is_empty() {
             return Err(PlanError::EmptyMessage);
@@ -155,15 +194,27 @@ impl CommitPlan {
         flag(self.signing == Signing::Sign, "-S");
         flag(self.signing == Signing::NoSign, "--no-gpg-sign");
         flag(self.allow_empty, "--allow-empty");
-        for co_author in &self.co_authors {
-            args.push("--trailer".into());
-            args.push(format!(
-                "Co-authored-by: {} <{}>",
-                co_author.name, co_author.email
-            ));
-        }
         Ok(args)
     }
+}
+
+/// Whether the last paragraph, which is not the first, is made only of
+/// `Token: value` lines and their indented continuations.
+fn ends_in_trailer_block(body: &str) -> bool {
+    let lines: Vec<&str> = body.lines().collect();
+    let Some(blank) = lines.iter().rposition(|line| line.trim().is_empty()) else {
+        return false;
+    };
+    let block = &lines[blank + 1..];
+    !block.is_empty()
+        && block.iter().enumerate().all(|(at, line)| {
+            if line.starts_with([' ', '\t']) {
+                return at > 0;
+            }
+            line.split_once(':').is_some_and(|(token, _)| {
+                !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -206,6 +257,10 @@ pub enum CommitStatus {
 pub struct CommitOutcome {
     pub status: CommitStatus,
     pub output: RetainedOutput,
+    /// Cancel was requested but part of Git's process tree is still alive.
+    /// Set whatever `status` is: a commit that finished before the cancel
+    /// stays `Committed`.
+    pub cancel_incomplete: bool,
 }
 
 /// Runs `git commit` for a [`CommitPlan`].
@@ -262,14 +317,6 @@ impl CommitRunner {
             .map(OsString::from)
             .into();
         argv.push(dir.into());
-        if !plan.co_authors.is_empty() {
-            // A configured trailer policy must not silently drop a co-author.
-            for key in ["trailer", "trailer.Co-authored-by"] {
-                for rule in ["ifexists", "ifmissing"] {
-                    argv.extend(["-c".into(), format!("{key}.{rule}=add").into()]);
-                }
-            }
-        }
         argv.extend(commit.into_iter().map(OsString::from));
         Ok(argv)
     }
@@ -305,12 +352,15 @@ impl CommitRunner {
             return Err(CommitError::Git(error.into()));
         }
         let command = self.command(dir, plan).map_err(CommitError::Plan)?;
-        let input = plan.message.clone().into_bytes();
+        let input = plan
+            .final_message()
+            .map_err(CommitError::Plan)?
+            .into_bytes();
         let tip_tree = match plan.mode {
             CommitMode::Reword => Some(self.rev_parse(dir, "HEAD^{tree}")?),
             _ => None,
         };
-        let (exit, output) = stream::run(
+        let (exit, output, cancel_incomplete) = stream::run(
             command,
             input,
             cancel,
@@ -334,14 +384,26 @@ impl CommitRunner {
                 status = CommitStatus::RewordChangedTree { new_head };
             }
         }
-        Ok(CommitOutcome { status, output })
+        Ok(CommitOutcome {
+            status,
+            output,
+            cancel_incomplete,
+        })
     }
 
     fn rev_parse(&self, dir: &Path, rev: &str) -> Result<String, CommitError> {
         let mut command = Command::new(&self.program);
         command.arg("-C").arg(dir).args(["rev-parse", rev]);
         remove_repository_environment(&mut command);
-        let output = command.output().map_err(|e| CommitError::Git(e.into()))?;
+        let output = command
+            .output()
+            .map_err(|error| CommitError::Git(stream::spawn_error(error, &self.program)))?;
+        if !output.status.success() {
+            return Err(CommitError::Git(GitError::CommandFailed {
+                code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }));
+        }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 }

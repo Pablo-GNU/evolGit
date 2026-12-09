@@ -9,6 +9,19 @@
 //! through `kill(1)` because the workspace forbids `unsafe` and adds no
 //! dependencies. On Windows the tree is stopped with `taskkill /T /F`, which is
 //! forceful at once; that path is unverified.
+//!
+//! Known limits, by design:
+//! - A hook worker that called `setsid` is found only through its parent
+//!   links while the parent is alive when Cancel starts; one whose parent has
+//!   already exited is outside Git's group and tree and is not stopped (it is
+//!   reported only if it is still in the group or tree).
+//! - After Git exits, output is drained until no chunk arrives for
+//!   [`DRAIN_GAP`] (or [`DRAIN_TOTAL`] passes). A background child that keeps
+//!   a pipe open and writes later is not read: that output is lost and
+//!   `truncated` stays `false` for it, because a silent pipe holder cannot be
+//!   told from one about to write.
+//! - Cancel reports only what happened to the process tree. What HEAD and the
+//!   index hold afterwards is read and reported by the core layer.
 
 use crate::runner::GitError;
 use std::{
@@ -70,6 +83,19 @@ pub(crate) enum Exit {
     CancelIncomplete,
 }
 
+/// Maps a failure to start `program` to the typed Git error.
+pub(crate) fn spawn_error(error: io::Error, program: &Path) -> GitError {
+    match error.kind() {
+        io::ErrorKind::NotFound => GitError::GitNotFound {
+            program: program.into(),
+        },
+        io::ErrorKind::PermissionDenied => GitError::NotExecutable {
+            program: program.into(),
+        },
+        _ => error.into(),
+    }
+}
+
 /// How often Cancel is looked at while no output arrives.
 const POLL: Duration = Duration::from_millis(10);
 /// After SIGTERM, how long Git and its hooks get to stop before SIGKILL.
@@ -85,7 +111,8 @@ const QUEUE: usize = 64;
 
 /// Runs `command` with `input` on stdin (closed afterwards) and no TTY,
 /// handing output to `on_output` as it arrives and keeping the last `retain`
-/// bytes of each stream.
+/// bytes of each stream. The last element is true when a Cancel left part of
+/// the process tree alive, whatever the exit.
 pub(crate) fn run(
     mut command: Command,
     input: Vec<u8>,
@@ -93,9 +120,9 @@ pub(crate) fn run(
     retain: usize,
     kill: &Path,
     on_output: &mut dyn FnMut(OutputChunk),
-) -> Result<(Exit, RetainedOutput), GitError> {
+) -> Result<(Exit, RetainedOutput, bool), GitError> {
     if cancel.is_cancelled() {
-        return Ok((Exit::Cancelled, RetainedOutput::default()));
+        return Ok((Exit::Cancelled, RetainedOutput::default(), false));
     }
     command
         .stdin(Stdio::piped())
@@ -113,14 +140,9 @@ pub(crate) fn run(
         // CREATE_NO_WINDOW prevents a console flash in the desktop app. Unverified on Windows.
         command.creation_flags(0x0800_0000);
     }
-    let mut child = command.spawn().map_err(|error| {
-        let program = || command.get_program().into();
-        match error.kind() {
-            io::ErrorKind::NotFound => GitError::GitNotFound { program: program() },
-            io::ErrorKind::PermissionDenied => GitError::NotExecutable { program: program() },
-            _ => error.into(),
-        }
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| spawn_error(error, Path::new(command.get_program())))?;
     let (sender, receiver) = mpsc::sync_channel(QUEUE);
     if let Err(error) = start_io(&mut child, input, sender) {
         stop_tree(&mut child, kill);
@@ -145,13 +167,16 @@ pub(crate) fn run(
         match child.try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => {
-                // Cancel during the drain still stops the remaining tree.
+                // Cancel during the drain still stops the remaining tree, once;
+                // the drain itself ends by `DRAIN_TOTAL` at the latest.
+                let mut survivors = None;
                 drain(&receiver, &mut sink, || {
-                    if cancel.is_cancelled() {
-                        stop_tree(&mut child, kill);
+                    if survivors.is_none() && cancel.is_cancelled() {
+                        survivors = Some(!stop_tree(&mut child, kill).1);
                     }
                 });
-                return Ok((Exit::Exited(status), sink.retained));
+                let survivors = survivors.unwrap_or(false);
+                return Ok((Exit::Exited(status), sink.retained, survivors));
             }
             Err(error) => {
                 stop_tree(&mut child, kill);
@@ -245,14 +270,15 @@ fn cancelled(
     kill: &Path,
     receiver: &Receiver<OutputChunk>,
     mut sink: Sink<'_>,
-) -> (Exit, RetainedOutput) {
-    let exit = match stop_tree(child, kill) {
-        (Some(status), _) if status.success() => Exit::Exited(status),
-        (_, true) => Exit::Cancelled,
+) -> (Exit, RetainedOutput, bool) {
+    let (status, complete) = stop_tree(child, kill);
+    let exit = match status {
+        Some(status) if status.success() => Exit::Exited(status),
+        _ if complete => Exit::Cancelled,
         _ => Exit::CancelIncomplete,
     };
     drain(receiver, &mut sink, || {});
-    (exit, sink.retained)
+    (exit, sink.retained, !complete)
 }
 
 /// Terminates Git and everything it started, and reaps Git. Returns its exit
@@ -260,8 +286,11 @@ fn cancelled(
 /// process group plus the descendants found before the first signal (a hook
 /// worker may have left the group with `setsid`).
 fn stop_tree(child: &mut Child, kill: &Path) -> (Option<ExitStatus>, bool) {
+    let running = matches!(child.try_wait(), Ok(None));
     let mut tree = live_tree(child.id(), &[]);
-    signal_tree(child, kill, &tree, false);
+    // Where `/proc` does not exist (Windows) the tree is empty and survivors
+    // cannot be seen, so a `taskkill` that failed on a running Git counts.
+    let refused = !signal_tree(child, kill, &tree, false) && cfg!(windows) && running;
     let deadline = Instant::now() + TERMINATE_GRACE;
     let status = loop {
         match child.try_wait() {
@@ -286,7 +315,7 @@ fn stop_tree(child: &mut Child, kill: &Path) -> (Option<ExitStatus>, bool) {
         thread::sleep(POLL);
         left = live_tree(child.id(), &tree);
     }
-    (status, left.is_empty())
+    (status, left.is_empty() && !refused)
 }
 
 /// Live processes that are `root`, in its group, among `known`, or descend
@@ -323,29 +352,33 @@ fn live_tree(root: u32, known: &[u32]) -> Vec<u32> {
     }
 }
 
+/// Signals the group and `tree`; true when the helper ran and exited zero.
+/// On Unix that is not required: some targets may be gone already, and the
+/// caller checks what is left alive instead.
 #[cfg(unix)]
-fn signal_tree(child: &Child, kill: &Path, tree: &[u32], force: bool) {
+fn signal_tree(child: &Child, kill: &Path, tree: &[u32], force: bool) -> bool {
     let signal = if force { "KILL" } else { "TERM" };
-    // Some targets may be gone already; the caller checks what is left alive.
-    let _ = Command::new(kill)
+    Command::new(kill)
         .args(["-s", signal, "--"])
         .arg(format!("-{}", child.id()))
         .args(tree.iter().map(u32::to_string))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(windows)]
-fn signal_tree(child: &Child, _kill: &Path, _tree: &[u32], _force: bool) {
+fn signal_tree(child: &Child, _kill: &Path, _tree: &[u32], _force: bool) -> bool {
     use std::os::windows::process::CommandExt;
-    let _ = Command::new("taskkill")
+    Command::new("taskkill")
         .args(["/T", "/F", "/PID"])
         .arg(child.id().to_string())
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|status| status.success())
 }

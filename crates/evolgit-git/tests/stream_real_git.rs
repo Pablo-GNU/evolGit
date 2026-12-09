@@ -109,8 +109,34 @@ fn repo_with_staged_file(root: &Path) -> PathBuf {
 
 fn hook(repo: &Path, name: &str, body: &str) {
     let path = repo.join(".git").join("hooks").join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&path, body);
+}
+
+/// Writes an executable shell script and returns only once the kernel accepts
+/// exec'ing it. A fork in another test thread can hold the write fd open until
+/// its own exec, and exec then fails with ETXTBSY. The script exits at once when
+/// `EVOLGIT_WARMUP` is set; it is run that way until the exec succeeds, which
+/// proves no writer is left, and nothing opens it for writing afterwards.
+fn write_executable(path: &Path, body: &str) {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".staging");
+    let staging = PathBuf::from(staging);
+    let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
+    fs::write(&staging, script).unwrap();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&staging, path).unwrap();
+    for _ in 0..400 {
+        let mut command = Command::new(path);
+        Command::env(&mut command, "EVOLGIT_WARMUP", "1");
+        match command.status() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(_) => return,
+            Err(error) => panic!("run {path:?}: {error}"),
+        }
+    }
+    panic!("{path:?} is still busy for writing after 10 s");
 }
 
 fn plan(message: &str) -> CommitPlan {
@@ -426,16 +452,14 @@ fn cancel_escalates_to_kill_when_git_itself_ignores_termination() {
     // A stand-in Git that ignores SIGTERM and spawns a child.
     let fake = temp.0.join("fake-git");
     let (pid_file, child_file) = (temp.0.join("fake.pid"), temp.0.join("fake-child.pid"));
-    fs::write(
+    write_executable(
         &fake,
-        format!(
-            "#!/bin/sh\ntrap '' TERM\necho $$ > {}\nsleep 20 &\necho $! > {}\necho started\nwait\n",
+        &format!(
+            "trap '' TERM\necho $$ > {}\nsleep 20 &\necho $! > {}\necho started\nwait",
             pid_file.display(),
             child_file.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let cancel = CancelToken::new();
     let began = Instant::now();
 
@@ -518,6 +542,7 @@ fn cancel_during_the_drain_kills_a_background_worker() {
     });
 
     assert_eq!(outcome.status, CommitStatus::Committed);
+    assert!(!outcome.cancel_incomplete);
     assert!(
         began.elapsed() < Duration::from_secs(4),
         "{:?}",
@@ -526,6 +551,37 @@ fn cancel_during_the_drain_kills_a_background_worker() {
     assert_gone(
         pid_of(&repo.join(".git").join("child.pid")),
         "background worker",
+    );
+}
+
+#[test]
+fn cancel_during_the_drain_without_a_kill_helper_reports_survivors_but_keeps_the_commit() {
+    let temp = TempDir::new();
+    let repo = repo_with_staged_file(&temp.0);
+    hook(
+        &repo,
+        "post-commit",
+        "(while :; do echo tick >&2; sleep 0.05; done) &",
+    );
+    let (cancel, began, mut chunks) = (CancelToken::new(), Instant::now(), 0);
+
+    let outcome = CommitRunner::new()
+        .with_kill_program(temp.0.join("no-kill"))
+        .commit(&repo, &plan("done"), &cancel, |_| {
+            chunks += 1;
+            if chunks == 30 {
+                cancel.cancel();
+            }
+        })
+        .unwrap();
+
+    assert_eq!(outcome.status, CommitStatus::Committed);
+    assert!(outcome.cancel_incomplete);
+    // The drain stays bounded even though the worker keeps writing.
+    assert!(
+        began.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        began.elapsed()
     );
 }
 
