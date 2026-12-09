@@ -107,6 +107,10 @@ pub(super) enum Entry {
         distro: String,
         client: Arc<AgentClient>,
         remote: RepositoryHandle,
+        /// The repository's common Git directory as the agent reported it (raw
+        /// path bytes in base64): with the distribution, what makes one repository
+        /// the same one however it was opened.
+        common_dir: String,
     },
 }
 
@@ -222,6 +226,19 @@ impl AppState {
         Ok(())
     }
 
+    /// Tests: makes the native repository `id` look like one reached through the
+    /// WSL share of `distro`, which no native open can produce on Linux.
+    #[cfg(test)]
+    pub(super) fn insert_unc_for_test(&self, id: &str, distro: &str) {
+        if let Some(Entry::Native(repository)) =
+            self.repos().ok().as_mut().and_then(|r| r.get_mut(id))
+        {
+            repository.location = evolgit_core::LocationKind::WslUnc {
+                distro: distro.into(),
+            };
+        }
+    }
+
     fn repos(&self) -> Result<MutexGuard<'_, HashMap<RepositoryId, Entry>>, IpcError> {
         self.repos
             .lock()
@@ -260,6 +277,7 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
                 distro: distro.clone(),
                 client: Arc::clone(&client),
                 remote: opened.handle,
+                common_dir: opened.repository.common_dir.raw.clone(),
             };
             let mut dto = opened.repository;
             dto.environment = EnvironmentDto::Wsl { distro };
@@ -273,6 +291,7 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
         distro,
         client,
         remote,
+        ..
     } = &entry
     {
         let enabled = state.wsl.get(distro);

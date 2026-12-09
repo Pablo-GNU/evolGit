@@ -327,6 +327,21 @@ pub enum CommitEventDto {
     },
 }
 
+/// The JSON-RPC notification method with which the agent streams a running
+/// commit's events; its `params` are a [`CommitEventNotificationDto`].
+pub const COMMIT_EVENT_METHOD: &str = "commit/event";
+
+/// The `params` of a `commit/event` notification of the agent: the event, which
+/// is never `Finished` (that is the response to `commit`), and the commit it
+/// belongs to.
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitEventNotificationDto {
+    pub operation_id: String,
+    #[serde(flatten)]
+    pub event: CommitEventDto,
+}
+
 /// HEAD after the run. `Unreadable`: Git could not be asked.
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -447,6 +462,16 @@ impl CommitFinalDto {
                 index_changed,
             },
             CommitResult::RewordChangedTree { new_head } => Self::RewordChangedTree { new_head },
+        }
+    }
+
+    /// A commit that could not finish for a reason outside Git (the agent failed).
+    pub fn from_ipc_error(error: IpcError) -> Self {
+        Self::Error {
+            code: error.code,
+            message: error.message,
+            lock_path: None,
+            drift: None,
         }
     }
 

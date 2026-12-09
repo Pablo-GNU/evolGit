@@ -114,8 +114,8 @@ const messages: Record<string, Entry> = {
     hint: "Wait for it to finish, or cancel it, before starting another commit in this repository.",
   }),
   wsl_commit_unavailable: () => ({
-    title: "Commits are not available in WSL yet",
-    hint: "This repository is served by a WSL distribution and EvolGit does not commit there yet; it will not run Windows Git on a WSL path. Commit from a terminal in the distribution for now.",
+    title: "Enable this WSL distribution to commit here",
+    hint: "This repository is on a WSL distribution that is not enabled for EvolGit, and EvolGit will not run Windows Git on a WSL path. Enable the distribution in Settings, under SSH & Environments, then try again.",
   }),
   unknown_operation: () => ({
     title: "That commit is no longer running",

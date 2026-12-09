@@ -33,12 +33,12 @@ impl IpcError {
         )
     }
 
-    /// Commits through a WSL distribution's agent do not exist yet; Windows
-    /// Git is never run on a WSL path instead.
+    /// The repository is on a WSL distribution that is not enabled for EvolGit,
+    /// so no agent can commit there; Windows Git is never run on a WSL path instead.
     pub fn wsl_commit_unavailable() -> Self {
         Self::new(
             "wsl_commit_unavailable",
-            "Committing in a repository served by a WSL distribution is not available yet",
+            "Committing in a repository on a WSL distribution that is not enabled for EvolGit is not available; enable the distribution first",
         )
     }
 

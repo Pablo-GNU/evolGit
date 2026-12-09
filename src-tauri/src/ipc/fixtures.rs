@@ -250,7 +250,7 @@ fn error_fixture() {
         ),
         IpcError::agent_failed("The EvolGit agent did not answer within 30s"),
         IpcError::protocol_mismatch(
-            "The EvolGit agent speaks protocol version 1; this app needs version 2",
+            "The EvolGit agent speaks protocol version 2; this app needs version 3",
         ),
         IpcError::from(CoreError::LinuxPathOnWindows {
             path: "/home/u/repo".into(),

@@ -12,6 +12,14 @@
 //! `unknown_repository` and never reaches the new process. Any output the agent
 //! sends without being asked ends the session (`agent_failed`).
 //!
+//! The commit calls are the exception to "one request at a time": a commit has
+//! no overall time limit (only the user's Cancel, or the session dying, ends
+//! it), so it does not hold the client while it waits. Its `commit/event`
+//! notifications and its response go to a queue of their own, routed by the
+//! operation id and the request id the caller registered; every other call,
+//! `cancel_commit` among them, is served meanwhile. Output that belongs to no
+//! commit in flight is still a violation.
+//!
 //! Core errors from the agent keep their slice 1 `IpcError` codes; transport
 //! failures use `wsl_unavailable`, `distro_not_found`, `agent_not_installed`,
 //! `agent_failed` and `protocol_mismatch`.
@@ -27,12 +35,16 @@ use std::{
     ffi::OsString,
     io, mem,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     thread,
     time::{Duration, Instant},
 };
 
 use evolgit_wire::{
+    commit::{
+        CommitContextDto, CommitEventDto, CommitEventNotificationDto, CommitFinalDto,
+        CommitPlanDto, CommitPreviewDto,
+    },
     dto::{GitDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
 };
@@ -43,13 +55,14 @@ pub use install::{install_path_hint, AgentBundle, Installed, Installer, AGENT_VE
 pub use list::{list_verbose, ListOutput};
 use policy::{classify_stderr, stderr_text, Backoff, Hint};
 use ring::Ring;
-use session::{Fault, Session};
+use session::{Fault, Registration, Session, Streamed};
 
 /// The protocol version this client speaks; `hello` must answer the same, so an
 /// agent built before a change of the wire types fails the handshake with
 /// `protocol_mismatch` (which asks for a reinstall) instead of failing every
-/// call. 2: `RepositoryDto` gained `environment`.
-pub const PROTOCOL_VERSION: u64 = 2;
+/// call. 2: `RepositoryDto` gained `environment`. 3: the commit methods and the
+/// `commit/event` notifications.
+pub const PROTOCOL_VERSION: u64 = 3;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer than a request: starting a stopped distribution boots it.
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -171,6 +184,16 @@ impl Inner {
 pub struct RepositoryHandle {
     pub id: String,
     pub session: u64,
+}
+
+/// A commit that was sent to the agent and has not ended; give it to
+/// [`AgentClient::wait_commit`]. Dropping it forgets the commit on the client
+/// side only: the agent keeps running it until it ends or is cancelled.
+pub struct RunningCommit {
+    events: mpsc::Receiver<Streamed>,
+    registration: Registration,
+    request_id: u64,
+    session: u64,
 }
 
 #[derive(Debug)]
@@ -315,6 +338,193 @@ impl AgentClient {
             Some(json!({ "repositoryId": repository.id })),
         )
         .map(|_| ())
+    }
+
+    /// What the commit editor shows for a worktree; the snapshot token in it is
+    /// the agent's, opaque to the app.
+    pub fn commit_context(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+    ) -> Result<CommitContextDto, IpcError> {
+        self.call(
+            Some(repository.session),
+            "commit_context",
+            Some(json!({ "repositoryId": repository.id, "worktreePathRaw": worktree_path_raw })),
+        )
+        .map(|(context, _)| context)
+    }
+
+    /// The command and message a commit would use, for display only.
+    pub fn commit_preview(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        plan: &CommitPlanDto,
+    ) -> Result<CommitPreviewDto, IpcError> {
+        self.call(
+            Some(repository.session),
+            "commit_preview",
+            Some(json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "plan": plan,
+            })),
+        )
+        .map(|(preview, _)| preview)
+    }
+
+    /// Sends the `commit` request and returns at once; [`wait_commit`](Self::wait_commit)
+    /// follows it to its end. `operation_id` is the caller's own, unique among the
+    /// commits running on this client; `snapshot_token` is the agent's.
+    pub fn start_commit(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        plan: &CommitPlanDto,
+        snapshot_token: &str,
+        operation_id: &str,
+    ) -> Result<RunningCommit, IpcError> {
+        let mut inner = self.lock_within(self.request_timeout).ok_or_else(|| {
+            IpcError::agent_failed(format!(
+                "The EvolGit agent timed out: the request waited {:?} for another one to finish",
+                self.request_timeout
+            ))
+        })?;
+        if inner.session != repository.session || !inner.running() {
+            return Err(IpcError::unknown_repository());
+        }
+        self.start(&mut inner)?;
+        inner.last_id += 1;
+        let request_id = inner.last_id;
+        let session = inner.session;
+        let State::Ready(running) = &inner.state else {
+            return Err(IpcError::agent_failed("The EvolGit agent is not running"));
+        };
+        let line = request_line(
+            request_id,
+            "commit",
+            Some(json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "plan": plan,
+                "snapshotToken": snapshot_token,
+                "operationId": operation_id,
+            })),
+        );
+        match running.start_operation(operation_id, request_id, line) {
+            Ok(Some((events, registration))) => Ok(RunningCommit {
+                events,
+                registration,
+                request_id,
+                session,
+            }),
+            Ok(None) => Err(IpcError::new(
+                "internal_error",
+                "A commit with this operation id is already running",
+            )),
+            Err(fault) => Err(self.fail(&mut inner, fault)),
+        }
+    }
+
+    /// Waits for a started commit, handing each output and lock event to
+    /// `on_event` in order, and returns how it ended. There is no time limit:
+    /// the wait ends with the agent's response, with the agent's refusal (an
+    /// `Err` with its stable code) or when the session dies (`agent_failed`,
+    /// outcome unknown). Holds no lock, so other calls are served meanwhile.
+    pub fn wait_commit(
+        &self,
+        running: RunningCommit,
+        mut on_event: impl FnMut(CommitEventDto),
+    ) -> Result<CommitFinalDto, IpcError> {
+        let RunningCommit {
+            events,
+            registration,
+            request_id,
+            session,
+        } = running;
+        let fault = loop {
+            match events.recv() {
+                Ok(Streamed::Event(line)) => match parse_event(&line, &registration.operation_id) {
+                    Ok(event) => on_event(event),
+                    Err(fault) => break fault,
+                },
+                Ok(Streamed::Final(Ok(line))) => {
+                    drop(registration);
+                    return match parse_reply(&line, request_id) {
+                        Ok(Reply::Result(value)) => match serde_json::from_value(value) {
+                            Ok(result) => {
+                                self.record_success(session);
+                                Ok(result)
+                            }
+                            Err(error) => Err(self.commit_fault(
+                                session,
+                                Fault::Malformed(format!("unexpected result for commit: {error}")),
+                            )),
+                        },
+                        // The agent answered: the process is healthy even if it refused.
+                        Ok(Reply::Error(error)) => {
+                            self.record_success(session);
+                            Err(map_rpc_error(error))
+                        }
+                        Err(fault) => Err(self.commit_fault(session, fault)),
+                    };
+                }
+                Ok(Streamed::Final(Err(fault))) => break fault,
+                Err(mpsc::RecvError) => break Fault::Closed,
+            }
+        };
+        drop(registration);
+        Err(self.commit_fault(session, fault))
+    }
+
+    /// Asks the agent to stop a running commit. Unlike the commit, this call has
+    /// the request timeout: an agent that does not answer it is killed.
+    pub fn cancel_commit(
+        &self,
+        repository: &RepositoryHandle,
+        operation_id: &str,
+    ) -> Result<(), IpcError> {
+        self.call::<()>(
+            Some(repository.session),
+            "cancel_commit",
+            Some(json!({ "operationId": operation_id })),
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            // A handle of an earlier session cannot have a commit running.
+            if error.code == "unknown_repository" {
+                IpcError::unknown_operation()
+            } else {
+                error
+            }
+        })
+    }
+
+    fn record_success(&self, session: u64) {
+        let mut inner = self.lock();
+        if inner.session == session {
+            inner.backoff.record_success();
+        }
+    }
+
+    /// A transport failure while a commit was pending. The session is failed
+    /// unless it was already replaced; either way the outcome of the commit
+    /// is unknown and the message says so.
+    fn commit_fault(&self, session: u64, fault: Fault) -> IpcError {
+        let mut inner = self.lock();
+        let error = if inner.session == session && matches!(inner.state, State::Ready(_)) {
+            self.fail(&mut inner, fault)
+        } else {
+            IpcError::agent_failed(format!("The EvolGit agent failed: {fault}"))
+        };
+        IpcError::new(
+            &error.code,
+            format!(
+                "{}; the commit was running, so its outcome is unknown: check the repository's history before committing again",
+                error.message
+            ),
+        )
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -585,6 +795,16 @@ fn map_rpc_error(error: RpcError) -> IpcError {
     }
 }
 
+fn request_line(id: u64, method: &str, params: Option<Value>) -> Vec<u8> {
+    let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
+    if let Some(params) = params {
+        message["params"] = params;
+    }
+    let mut line = message.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
 fn request(
     session: &Session,
     id: u64,
@@ -592,13 +812,29 @@ fn request(
     params: Option<Value>,
     timeout: Duration,
 ) -> Result<Reply, Fault> {
-    let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
-    if let Some(params) = params {
-        message["params"] = params;
+    parse_reply(
+        &session.exchange(request_line(id, method, params), timeout)?,
+        id,
+    )
+}
+
+/// The event of a `commit/event` line routed to `operation_id`. `Finished` is
+/// the response to `commit` and never a notification.
+fn parse_event(line: &[u8], operation_id: &str) -> Result<CommitEventDto, Fault> {
+    #[derive(Deserialize)]
+    struct Line {
+        params: CommitEventNotificationDto,
     }
-    let mut line = message.to_string().into_bytes();
-    line.push(b'\n');
-    parse_reply(&session.exchange(line, timeout)?, id)
+    let Line { params } = serde_json::from_slice(line)
+        .map_err(|error| Fault::Malformed(format!("invalid commit event: {error}")))?;
+    if params.operation_id != operation_id
+        || matches!(params.event, CommitEventDto::Finished { .. })
+    {
+        return Err(Fault::Malformed(
+            "a commit event does not belong to its commit".into(),
+        ));
+    }
+    Ok(params.event)
 }
 
 fn parse_reply(bytes: &[u8], id: u64) -> Result<Reply, Fault> {

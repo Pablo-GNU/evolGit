@@ -58,7 +58,7 @@ impl Drop for TempDir {
 const PRELUDE: &str = r#"
 rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
-HELLO='{"agentVersion":"0.0.0","protocolVersion":2}'
+HELLO='{"agentVersion":"0.0.0","protocolVersion":3}'
 hello() { read -r line; reply "$(rid "$line")" "$HELLO"; }
 "#;
 
@@ -212,7 +212,7 @@ fn full_round_trip_against_the_real_agent() {
     assert_eq!(client.state(), AgentState::Ready);
 }
 
-const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":2,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;
+const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":3,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;
 
 #[test]
 fn the_git_of_hello_is_kept_from_the_latest_handshake() {
@@ -223,7 +223,7 @@ fn the_git_of_hello_is_kept_from_the_latest_handshake() {
         &dir,
         r#"read -r line
 if [ -e "$1" ]; then
-  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":2}'
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":3}'
 else
   : > "$1"
   reply "$(rid "$line")" "$2"
@@ -262,7 +262,7 @@ fn a_snapshot_reads_state_git_version_and_error_of_one_agent() {
         &dir,
         r#"read -r line
 if [ -e "$1" ]; then
-  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":2}'
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":3}'
 else
   : > "$1"
   reply "$(rid "$line")" "$2"
@@ -300,7 +300,7 @@ fn a_git_in_hello_that_is_not_a_git_dto_is_absent_and_does_not_fail_the_handshak
     let launcher = fake(
         &dir,
         r#"read -r line
-reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":2,"git":"2.47.3"}'
+reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":3,"git":"2.47.3"}'
 read -r _"#,
         &[],
     );
@@ -455,12 +455,12 @@ fn an_unexplained_exit_before_hello_is_agent_failed_with_stderr() {
 }
 
 #[test]
-fn an_older_protocol_version_is_a_mismatch() {
+fn an_agent_of_protocol_2_is_a_mismatch_that_asks_for_a_reinstall() {
     let dir = TempDir::new();
     let launcher = fake(
         &dir,
         r#"read -r line
-reply "$(rid "$line")" '{"agentVersion":"9.9.9","protocolVersion":1}'
+reply "$(rid "$line")" '{"agentVersion":"9.9.9","protocolVersion":2}'
 read -r _"#,
         &[],
     );
@@ -468,7 +468,7 @@ read -r _"#,
     let error = client.ensure_started().unwrap_err();
     assert_eq!(error.code, "protocol_mismatch");
     assert!(
-        error.message.contains("version 1") && error.message.contains("needs version 2"),
+        error.message.contains("version 2") && error.message.contains("needs version 3"),
         "{}",
         error.message
     );

@@ -572,5 +572,52 @@ fn a_replacement_character_made_at_the_end_respects_the_cap_too() {
     let mut events = relay.push(chunk(OutputStream::Stdout, b"12345678\xe2\x9c"));
     events.extend(relay.finish());
     assert!(emitted_bytes(&events) <= 10, "{events:?}");
-    assert!(events.iter().any(|event| matches!(event, CommitEventDto::OutputCapped { .. })));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, CommitEventDto::OutputCapped { .. })));
+}
+
+#[test]
+fn an_agent_notification_names_its_operation_and_flattens_the_event() {
+    let notification = CommitEventNotificationDto {
+        operation_id: "op7".into(),
+        event: CommitEventDto::Output {
+            seq: 0,
+            stream: OutputStreamDto::Stdout,
+            text: "hi\n".into(),
+        },
+    };
+    let value = serde_json::to_value(&notification).unwrap();
+    assert_eq!(
+        value,
+        json!({ "operationId": "op7", "event": "output", "seq": 0, "stream": "stdout", "text": "hi\n" })
+    );
+    assert_eq!(
+        serde_json::from_value::<CommitEventNotificationDto>(value).unwrap(),
+        notification
+    );
+    let waiting = json!({ "operationId": "op8", "event": "waitingForLock", "attempt": 1, "max": 5, "path": "/r/.git/index.lock" });
+    let parsed: CommitEventNotificationDto = serde_json::from_value(waiting).unwrap();
+    assert_eq!(parsed.operation_id, "op8");
+    assert!(matches!(
+        parsed.event,
+        CommitEventDto::WaitingForLock {
+            attempt: 1,
+            max: 5,
+            ..
+        }
+    ));
+    assert_eq!(COMMIT_EVENT_METHOD, "commit/event");
+}
+
+#[test]
+fn a_transport_error_is_a_final_error_with_its_own_code_and_message() {
+    let result = CommitFinalDto::from_ipc_error(crate::error::IpcError::new(
+        "agent_failed",
+        "The EvolGit agent failed",
+    ));
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        json!({ "outcome": "error", "code": "agent_failed", "message": "The EvolGit agent failed" })
+    );
 }

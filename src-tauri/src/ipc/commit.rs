@@ -7,6 +7,12 @@
 //! reports through a sink (a Tauri channel in the app, a queue in tests):
 //! output events in order, then `Finished` last. The repository is free again
 //! before `Finished` is sent, so the UI may start the next commit from it.
+//!
+//! A repository of an enabled WSL distribution goes through that distribution's
+//! agent with the same contract: the agent runs the same core code, the app
+//! keeps its own snapshot tokens (each maps to the agent's) and its own
+//! one-commit guard, and the agent's notifications reach the same sink.
+//! Windows Git is never run on a WSL path.
 
 use std::{
     collections::HashMap,
@@ -16,7 +22,8 @@ use std::{
     thread,
 };
 
-use evolgit_core::{Repository, WriteSnapshot};
+use evolgit_agent_client::{AgentClient, RepositoryHandle};
+use evolgit_core::{LocationKind, Repository, WriteSnapshot};
 use evolgit_git::{path::GitPath, CancelToken};
 use evolgit_wire::input::decode_worktree_path;
 
@@ -29,16 +36,34 @@ use super::{
     handlers::{AppState, Entry},
 };
 
+/// What a token stands for: the snapshot itself (native), or the token the
+/// agent issued for it (WSL), which is never shown to the UI.
+#[derive(Clone)]
+enum Reviewed {
+    Native(WriteSnapshot),
+    Agent(String),
+}
+
 struct Snapshot {
     repository_id: String,
     worktree: GitPath,
-    snapshot: WriteSnapshot,
+    snapshot: Reviewed,
+}
+
+/// How a running commit is stopped.
+#[derive(Clone)]
+enum Cancel {
+    Native(CancelToken),
+    Agent {
+        client: Arc<AgentClient>,
+        remote: RepositoryHandle,
+    },
 }
 
 struct Operation {
     /// The repository's identity (see [`repository_identity`]), not the open handle.
     repository: PathBuf,
-    cancel: CancelToken,
+    cancel: Cancel,
 }
 
 #[derive(Default)]
@@ -68,7 +93,7 @@ impl CommitState {
         &self,
         repository_id: &str,
         worktree: GitPath,
-        snapshot: WriteSnapshot,
+        snapshot: Reviewed,
         still_open: impl FnOnce() -> Result<(), IpcError>,
     ) -> Result<String, IpcError> {
         let mut bytes = [0u8; 16];
@@ -101,7 +126,7 @@ impl CommitState {
         token: &str,
         repository_id: &str,
         worktree: &GitPath,
-    ) -> Result<WriteSnapshot, IpcError> {
+    ) -> Result<Reviewed, IpcError> {
         self.registry()?
             .snapshots
             .get(token)
@@ -111,7 +136,7 @@ impl CommitState {
     }
 
     /// Registers a commit unless the repository already has one running.
-    fn begin(&self, repository: &Path) -> Result<(String, CancelToken), IpcError> {
+    fn begin(&self, repository: &Path, cancel: Cancel) -> Result<String, IpcError> {
         let mut registry = self.registry()?;
         if registry
             .operations
@@ -124,15 +149,14 @@ impl CommitState {
             "op{}",
             self.next_operation.fetch_add(1, Ordering::Relaxed) + 1
         );
-        let cancel = CancelToken::new();
         registry.operations.insert(
             id.clone(),
             Operation {
                 repository: repository.into(),
-                cancel: cancel.clone(),
+                cancel,
             },
         );
-        Ok((id, cancel))
+        Ok(id)
     }
 
     fn finish(&self, operation_id: &str) {
@@ -176,12 +200,39 @@ fn repository_identity(repository: &Repository) -> PathBuf {
     }
 }
 
-/// Commits are served by the native service only: a WSL repository is refused
-/// rather than run with Windows Git on a WSL path.
-fn native(state: &AppState, repository_id: &str) -> Result<Repository, IpcError> {
-    match state.repository(repository_id)? {
-        Entry::Native(repository) => Ok(repository),
-        Entry::Wsl { .. } => Err(IpcError::wsl_commit_unavailable()),
+/// The repository's identity on the WSL route: the distribution and the common
+/// Git directory the agent reported, which Git has already made absolute.
+fn wsl_identity(distro: &str, common_dir: &str) -> PathBuf {
+    format!("wsl:{}:{common_dir}", distro.to_ascii_lowercase()).into()
+}
+
+/// Who runs a commit of a repository. A path of a WSL distribution that is not
+/// enabled has no agent, and Windows Git is never run on it instead.
+enum Served {
+    Native(Repository),
+    Wsl {
+        client: Arc<AgentClient>,
+        remote: RepositoryHandle,
+        identity: PathBuf,
+    },
+}
+
+fn served(entry: Entry) -> Result<Served, IpcError> {
+    match entry {
+        Entry::Native(repository) if matches!(repository.location, LocationKind::WslUnc { .. }) => {
+            Err(IpcError::wsl_commit_unavailable())
+        }
+        Entry::Native(repository) => Ok(Served::Native(repository)),
+        Entry::Wsl {
+            distro,
+            client,
+            remote,
+            common_dir,
+        } => Ok(Served::Wsl {
+            client,
+            remote,
+            identity: wsl_identity(&distro, &common_dir),
+        }),
     }
 }
 
@@ -191,15 +242,31 @@ pub fn commit_context(
     worktree_path_raw: String,
 ) -> Result<CommitContextDto, IpcError> {
     let path = decode_worktree_path(&worktree_path_raw)?;
-    let repository = native(state, &repository_id)?;
-    let context = state.service.commit_context(&repository, &path)?;
-    let token = state.commits.remember(
-        &repository_id,
-        path,
-        context.snapshot.clone(),
-        || state.repository(&repository_id).map(|_| ()),
-    )?;
-    Ok(CommitContextDto::new(context, token))
+    let still_open = || state.repository(&repository_id).map(|_| ());
+    match served(state.repository(&repository_id)?)? {
+        Served::Native(repository) => {
+            let context = state.service.commit_context(&repository, &path)?;
+            let token = state.commits.remember(
+                &repository_id,
+                path,
+                Reviewed::Native(context.snapshot.clone()),
+                still_open,
+            )?;
+            Ok(CommitContextDto::new(context, token))
+        }
+        Served::Wsl { client, remote, .. } => {
+            let mut context = client.commit_context(&remote, &worktree_path_raw)?;
+            // The agent's token stays here; the UI gets the app's own.
+            let agent_token = std::mem::take(&mut context.snapshot_token);
+            context.snapshot_token = state.commits.remember(
+                &repository_id,
+                path,
+                Reviewed::Agent(agent_token),
+                still_open,
+            )?;
+            Ok(context)
+        }
+    }
 }
 
 pub fn commit_preview(
@@ -209,12 +276,17 @@ pub fn commit_preview(
     plan: CommitPlanDto,
 ) -> Result<CommitPreviewDto, IpcError> {
     let path = decode_worktree_path(&worktree_path_raw)?;
-    let repository = native(state, &repository_id)?;
-    let plan = plan.to_plan()?;
-    Ok(state
-        .service
-        .commit_preview(&repository, &path, &plan)?
-        .into())
+    let served = served(state.repository(&repository_id)?)?;
+    let typed = plan.to_plan()?;
+    match served {
+        Served::Native(repository) => Ok(state
+            .service
+            .commit_preview(&repository, &path, &typed)?
+            .into()),
+        Served::Wsl { client, remote, .. } => {
+            client.commit_preview(&remote, &worktree_path_raw, &plan)
+        }
+    }
 }
 
 /// Starts the commit and returns at once. Refused here, before anything runs:
@@ -230,36 +302,95 @@ pub fn commit(
     sink: impl Fn(CommitEventDto) + Send + 'static,
 ) -> Result<CommitStartedDto, IpcError> {
     let path = decode_worktree_path(&worktree_path_raw)?;
-    let repository = native(state, &repository_id)?;
-    let plan = plan.to_plan()?;
-    let snapshot = state
+    let served = served(state.repository(&repository_id)?)?;
+    let typed = plan.to_plan()?;
+    let reviewed = state
         .commits
         .snapshot(&snapshot_token, &repository_id, &path)?;
-    let (operation_id, cancel) = state.commits.begin(&repository_identity(&repository))?;
-    let running = Running {
-        state: Arc::clone(state),
-        operation_id: operation_id.clone(),
-    };
+    match (served, reviewed) {
+        (Served::Native(repository), Reviewed::Native(snapshot)) => {
+            let cancel = CancelToken::new();
+            let operation_id = state.commits.begin(
+                &repository_identity(&repository),
+                Cancel::Native(cancel.clone()),
+            )?;
+            let running = Running {
+                state: Arc::clone(state),
+                operation_id: operation_id.clone(),
+            };
+            spawn(operation_id, move || {
+                let mut relay = OutputRelay::new();
+                let result = running.state.service.commit_with_events(
+                    &repository,
+                    &path,
+                    &typed,
+                    &snapshot,
+                    &cancel,
+                    |event| relay.event(event).into_iter().for_each(&sink),
+                );
+                relay.finish().into_iter().for_each(&sink);
+                let result = match result {
+                    Ok(report) => CommitFinalDto::from_report(report),
+                    Err(error) => CommitFinalDto::from_error(error),
+                };
+                drop(running);
+                sink(CommitEventDto::Finished { result });
+            })
+        }
+        (
+            Served::Wsl {
+                client,
+                remote,
+                identity,
+            },
+            Reviewed::Agent(agent_token),
+        ) => {
+            let cancel = Cancel::Agent {
+                client: Arc::clone(&client),
+                remote: remote.clone(),
+            };
+            let operation_id = state.commits.begin(&identity, cancel)?;
+            let running = Running {
+                state: Arc::clone(state),
+                operation_id: operation_id.clone(),
+            };
+            // The request is on its way to the agent before this returns, so a Cancel
+            // that follows is read after it.
+            let remote_commit = client.start_commit(
+                &remote,
+                &worktree_path_raw,
+                &plan,
+                &agent_token,
+                &operation_id,
+            )?;
+            let started = spawn(operation_id.clone(), {
+                let client = Arc::clone(&client);
+                move || {
+                    let result = client.wait_commit(remote_commit, &sink);
+                    let result = result.unwrap_or_else(CommitFinalDto::from_ipc_error);
+                    drop(running);
+                    sink(CommitEventDto::Finished { result });
+                }
+            });
+            if started.is_err() {
+                // Nobody will wait for it: stop what the agent started (best effort).
+                let _ = client.cancel_commit(&remote, &operation_id);
+            }
+            started
+        }
+        // A token is issued by the route that serves its repository.
+        _ => Err(IpcError::unknown_snapshot()),
+    }
+}
+
+/// Runs a commit's thread and answers with its operation id.
+fn spawn(
+    operation_id: String,
+    work: impl FnOnce() + Send + 'static,
+) -> Result<CommitStartedDto, IpcError> {
     thread::Builder::new()
         .name(format!("evolgit-commit-{operation_id}"))
-        .spawn(move || {
-            let mut relay = OutputRelay::new();
-            let result = running.state.service.commit_with_events(
-                &repository,
-                &path,
-                &plan,
-                &snapshot,
-                &cancel,
-                |event| relay.event(event).into_iter().for_each(&sink),
-            );
-            relay.finish().into_iter().for_each(&sink);
-            let result = match result {
-                Ok(report) => CommitFinalDto::from_report(report),
-                Err(error) => CommitFinalDto::from_error(error),
-            };
-            drop(running);
-            sink(CommitEventDto::Finished { result });
-        })
+        .spawn(work)
         .map_err(|error| {
             IpcError::new(
                 "internal_error",
@@ -271,11 +402,19 @@ pub fn commit(
 
 /// Asks the running commit to stop; its outcome arrives as its final event.
 pub fn cancel_commit(state: &AppState, operation_id: String) -> Result<(), IpcError> {
-    state
+    // Not under the registry lock: asking the agent waits for its answer.
+    let cancel = state
         .commits
         .registry()?
         .operations
         .get(&operation_id)
-        .map(|operation| operation.cancel.cancel())
-        .ok_or_else(IpcError::unknown_operation)
+        .map(|operation| operation.cancel.clone())
+        .ok_or_else(IpcError::unknown_operation)?;
+    match cancel {
+        Cancel::Native(token) => {
+            token.cancel();
+            Ok(())
+        }
+        Cancel::Agent { client, remote } => client.cancel_commit(&remote, &operation_id),
+    }
 }

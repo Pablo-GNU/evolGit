@@ -91,7 +91,7 @@ it("explains each commit error with its own title and next step", () => {
     stale_snapshot: ["The staged changes changed", /review.*again/i],
     index_locked: ["Another Git process is using this repository", /does not remove.*lock|wait.*retry/i],
     commit_busy: ["A commit is already running", /wait.*cancel/i],
-    wsl_commit_unavailable: ["Commits are not available in WSL yet", /not available yet|windows git/i],
+    wsl_commit_unavailable: ["Enable this WSL distribution to commit here", /enable the distribution|windows git/i],
     unknown_operation: ["That commit is no longer running", /already finished|nothing to cancel/i],
   } as const;
   for (const [code, [title, hint]] of Object.entries(expected)) {

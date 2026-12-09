@@ -25,7 +25,8 @@ export interface IpcClient {
   // its own confirmations.
   installAgent(name: string, confirmation?: string): Promise<IpcResult<InstallAgentDto>>;
   disableEnvironment(name: string): Promise<IpcResult<void>>;
-  // Commit editor, native repositories only (a WSL one answers wsl_commit_unavailable for now).
+  // Commit editor: native repositories and those of an enabled WSL distribution (through its agent); a WSL path of a
+  // distribution that is not enabled answers wsl_commit_unavailable.
   // Reads what the editor shows and issues the snapshot token that commit sends back.
   commitContext(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<CommitContextDto>>;
   // The command and final message the plan would use, for display only; nothing runs.

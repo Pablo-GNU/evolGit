@@ -742,6 +742,7 @@ name = "evolgit-agent"
 version = "0.0.0"
 dependencies = [
  "evolgit-core",
+ "evolgit-git",
  "evolgit-wire",
  "serde",
  "serde_json",

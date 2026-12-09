@@ -421,6 +421,22 @@ pub(super) mod wsl {
         client(Launcher::new(agent_binary(), ["--stdio"]))
     }
 
+    /// The real agent with the user's and the system's Git configuration out of
+    /// its way (the identity is whatever the repository sets), launched by a script
+    /// that records its pid in `temp/agent.pid` (`exec` keeps it).
+    pub(in crate::ipc) fn isolated_agent(temp: &TempDir) -> AgentClient {
+        let script = temp.0.join("launch-agent.sh");
+        fs::write(
+            &script,
+            "echo $$ > \"$1\"\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexec \"$2\" --stdio\n",
+        )
+        .unwrap();
+        client(Launcher::new(
+            "/bin/sh",
+            [script, temp.0.join("agent.pid"), agent_binary()],
+        ))
+    }
+
     /// A launcher that runs `body` under `/bin/sh`; the script is an argument,
     /// never executed directly.
     fn script(temp: &TempDir, body: &str) -> AgentClient {
@@ -633,7 +649,7 @@ pub(super) mod wsl {
         let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
         let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
         let body = format!(
-            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":2}}'\n\
+            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":3}}'\n\
              read -r line\nprintf '%s\\n' \"$line\" > '{log}'\n{reply} \"{id}\" \"$(cat '{result}')\"\n\
              read -r line\n",
             log = log.display(),
@@ -688,7 +704,7 @@ n=0
 while read -r line; do
   id="$(rid "$line")"
   case "$line" in
-    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":2}}' ;;
+    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":3}}' ;;
     *open_repository*)
       n=$((n + 1))
       reply "$id" "$(tr -d '\n' < '{}' | sed "s/\"id\": \"r3\"/\"id\": \"r$n\"/")" ;;

@@ -351,7 +351,7 @@ fn hello_has_no_git_when_git_cannot_run() {
     command.env("PATH", "");
     let mut agent = Agent::spawn_command(command);
     let hello = agent.result("hello", json!({}));
-    assert_eq!(hello["protocolVersion"], 2);
+    assert_eq!(hello["protocolVersion"], 3);
     assert!(hello.get("git").is_none(), "{hello}");
 }
 
@@ -363,7 +363,7 @@ fn agent_serves_the_read_only_methods_against_real_repositories() {
 
     let hello = agent.result("hello", json!({}));
     assert!(hello["agentVersion"].is_string());
-    assert_eq!(hello["protocolVersion"], 2);
+    assert_eq!(hello["protocolVersion"], 3);
 
     let main = agent.result("open_repository", json!({"path": path_str(&fixture.main)}));
     assert_shape(&main, "repository-main.json");
@@ -516,7 +516,10 @@ fn agent_serves_the_read_only_methods_against_real_repositories() {
         .result("list_worktrees", json!({"repositoryId": topic_id}))
         .is_array());
 
-    assert_eq!(agent.error("commit", json!({}))["code"], -32601);
+    // `commit` exists now (see tests/commit.rs) and refuses what is not a complete request;
+    // nothing else that writes does.
+    assert_eq!(agent.error("commit", json!({}))["code"], -32602);
+    assert_eq!(agent.error("stage", json!({}))["code"], -32601);
     assert_eq!(agent.finish().code(), Some(0));
     assert_eq!(
         snapshot(&fixture.main),

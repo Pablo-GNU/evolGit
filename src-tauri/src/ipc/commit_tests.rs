@@ -25,10 +25,45 @@ use super::{
     handlers::{close_repository, list_worktrees, open_repository, AppState},
     tests::{
         assert_code, git, git_output, path_string,
-        wsl::{debian, real_agent, unc},
+        wsl::{debian, isolated_agent, unc},
         TempDir,
     },
 };
+
+/// Who serves the repository: the native service, or the real agent behind a
+/// `\\wsl.localhost\Debian\...` path of an enabled distribution. The same tests run
+/// on both, because the IPC contract is the same.
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    Native,
+    Wsl,
+}
+
+impl Route {
+    /// How a path of the disposable repositories is opened on this route.
+    fn location(self, path: &Path) -> String {
+        match self {
+            Self::Native => path_string(path),
+            Self::Wsl => unc("wsl.localhost", "Debian", path),
+        }
+    }
+}
+
+/// Runs `$name(route)` once per route, as `$name::native` and `$name::wsl`.
+macro_rules! on_both_routes {
+    ($($name:ident),* $(,)?) => {$(
+        mod $name {
+            #[test]
+            fn native() {
+                super::$name(super::Route::Native);
+            }
+            #[test]
+            fn wsl() {
+                super::$name(super::Route::Wsl);
+            }
+        }
+    )*};
+}
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -71,25 +106,31 @@ struct Fixture {
 
 impl Fixture {
     /// A repository with one commit, an identity and `staged.txt` staged.
-    fn new() -> Self {
-        let fixture = Self::without_identity();
+    fn new(route: Route) -> Self {
+        let fixture = Self::without_identity(route);
         git(&fixture.repo, &["config", "user.name", "Example User"]);
         git(&fixture.repo, &["config", "user.email", "user@example.invalid"]);
         fixture
     }
 
-    fn without_identity() -> Self {
+    fn without_identity(route: Route) -> Self {
         let temp = TempDir::new();
         let repo = temp.committed_repo();
-        let wrapper = temp.0.join("git-isolated.sh");
-        write_executable(
-            &wrapper,
-            "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexec git \"$@\"",
-        );
-        let state = Arc::new(AppState::with_service(RepositoryService::with_runner(
-            GitRunner::new().with_program(wrapper),
-        )));
-        let opened = open_repository(&state, path_string(&repo)).unwrap();
+        let state = match route {
+            Route::Native => {
+                let wrapper = temp.0.join("git-isolated.sh");
+                write_executable(
+                    &wrapper,
+                    "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexec git \"$@\"",
+                );
+                AppState::with_service(RepositoryService::with_runner(
+                    GitRunner::new().with_program(wrapper),
+                ))
+            }
+            Route::Wsl => debian(isolated_agent(&temp)),
+        };
+        let state = Arc::new(state);
+        let opened = open_repository(&state, route.location(&repo)).unwrap();
         let fixture = Self {
             temp,
             repo,
@@ -183,9 +224,8 @@ fn error_code(result: &CommitFinalDto) -> &str {
     }
 }
 
-#[test]
-fn a_commit_starts_at_once_and_finishes_with_the_new_head() {
-    let fixture = Fixture::new();
+fn a_commit_starts_at_once_and_finishes_with_the_new_head(route: Route) {
+    let fixture = Fixture::new(route);
     let context = fixture.context();
     assert_eq!(context.staged.counts.added, 1);
     assert_eq!(context.tip.as_ref().unwrap().subject, "base");
@@ -238,9 +278,8 @@ fn a_commit_starts_at_once_and_finishes_with_the_new_head() {
     ));
 }
 
-#[test]
-fn the_preview_shows_the_command_and_the_final_message_without_writing() {
-    let fixture = Fixture::new();
+fn the_preview_shows_the_command_and_the_final_message_without_writing(route: Route) {
+    let fixture = Fixture::new(route);
     let before = fixture.head();
     let preview = commit_preview(
         &fixture.state,
@@ -286,9 +325,8 @@ fn the_preview_shows_the_command_and_the_final_message_without_writing() {
     );
 }
 
-#[test]
-fn hook_output_is_streamed_in_order_and_a_refusal_keeps_its_tail() {
-    let fixture = Fixture::new();
+fn hook_output_is_streamed_in_order_and_a_refusal_keeps_its_tail(route: Route) {
+    let fixture = Fixture::new(route);
     fixture.hook(
         "pre-commit",
         "echo checking; echo lint: 2 problems >&2; echo done; exit 1",
@@ -349,9 +387,8 @@ fn hook_output_is_streamed_in_order_and_a_refusal_keeps_its_tail() {
     assert!(matches!(result, CommitFinalDto::Committed { .. }));
 }
 
-#[test]
-fn cancel_stops_a_running_hook_and_reports_head() {
-    let fixture = Fixture::new();
+fn cancel_stops_a_running_hook_and_reports_head(route: Route) {
+    let fixture = Fixture::new(route);
     fixture.hook("pre-commit", "echo ready; sleep 60");
     let before = fixture.head();
     let token = fixture.context().snapshot_token;
@@ -380,9 +417,8 @@ fn cancel_stops_a_running_hook_and_reports_head() {
     assert!(!fixture.repo.join(".git/index.lock").exists());
 }
 
-#[test]
-fn a_second_commit_of_the_same_repository_is_busy() {
-    let fixture = Fixture::new();
+fn a_second_commit_of_the_same_repository_is_busy(route: Route) {
+    let fixture = Fixture::new(route);
     fixture.hook("pre-commit", "echo ready; sleep 60");
     let token = fixture.context().snapshot_token;
     let (first, receiver) = fixture.start(plan("First"), &token).unwrap();
@@ -390,7 +426,7 @@ fn a_second_commit_of_the_same_repository_is_busy() {
     assert_code(fixture.start(plan("Second"), &token), "commit_busy");
 
     // The same repository opened again is the same repository: still busy.
-    let again = open_repository(&fixture.state, path_string(&fixture.repo)).unwrap();
+    let again = open_repository(&fixture.state, route.location(&fixture.repo)).unwrap();
     assert_ne!(again.id, fixture.id);
     let again_token =
         commit_context(&fixture.state, again.id.clone(), again.root.raw.clone()).unwrap();
@@ -411,7 +447,7 @@ fn a_second_commit_of_the_same_repository_is_busy() {
     git(&other_repo, &["config", "user.email", "other@example.invalid"]);
     fs::write(other_repo.join("other.txt"), "other\n").unwrap();
     git(&other_repo, &["add", "other.txt"]);
-    let other = open_repository(&fixture.state, path_string(&other_repo)).unwrap();
+    let other = open_repository(&fixture.state, route.location(&other_repo)).unwrap();
     let other_token =
         commit_context(&fixture.state, other.id.clone(), other.root.raw.clone()).unwrap();
     let (sender, other_receiver) = mpsc::channel();
@@ -445,9 +481,8 @@ fn a_second_commit_of_the_same_repository_is_busy() {
     ));
 }
 
-#[test]
-fn a_changed_staged_set_is_stale_and_nothing_is_written() {
-    let fixture = Fixture::new();
+fn a_changed_staged_set_is_stale_and_nothing_is_written(route: Route) {
+    let fixture = Fixture::new(route);
     let token = fixture.context().snapshot_token;
     fixture.stage("late.txt", "late\n");
     let before = fixture.head();
@@ -475,9 +510,8 @@ fn a_changed_staged_set_is_stale_and_nothing_is_written() {
     ));
 }
 
-#[test]
-fn a_held_index_lock_is_reported_and_never_removed() {
-    let fixture = Fixture::new();
+fn a_held_index_lock_is_reported_and_never_removed(route: Route) {
+    let fixture = Fixture::new(route);
     let token = fixture.context().snapshot_token;
     let lock = fixture.repo.join(".git/index.lock");
     fs::write(&lock, "").unwrap();
@@ -510,9 +544,8 @@ fn a_held_index_lock_is_reported_and_never_removed() {
     assert_eq!(fixture.head(), before);
 }
 
-#[test]
-fn an_unset_identity_is_explained_in_the_context_and_refuses_the_commit() {
-    let fixture = Fixture::without_identity();
+fn an_unset_identity_is_explained_in_the_context_and_refuses_the_commit(route: Route) {
+    let fixture = Fixture::without_identity(route);
     let context = fixture.context();
     let IdentityDto::Unset {
         code,
@@ -541,9 +574,8 @@ fn an_unset_identity_is_explained_in_the_context_and_refuses_the_commit() {
     assert_eq!(fixture.head(), before);
 }
 
-#[test]
-fn unknown_forged_foreign_and_replaced_tokens_are_refused_before_a_process_starts() {
-    let fixture = Fixture::new();
+fn unknown_forged_foreign_and_replaced_tokens_are_refused_before_a_process_starts(route: Route) {
+    let fixture = Fixture::new(route);
     let first = fixture.context().snapshot_token;
     let before = fixture.head();
 
@@ -556,7 +588,7 @@ fn unknown_forged_foreign_and_replaced_tokens_are_refused_before_a_process_start
     assert_code(fixture.start(plan("x"), &first), "stale_snapshot");
 
     // A token of another repository id.
-    let other = open_repository(&fixture.state, path_string(&fixture.repo)).unwrap();
+    let other = open_repository(&fixture.state, route.location(&fixture.repo)).unwrap();
     let foreign = commit_context(&fixture.state, other.id.clone(), other.root.raw.clone()).unwrap();
     assert_code(
         fixture.start(plan("x"), &foreign.snapshot_token),
@@ -625,12 +657,16 @@ fn cancelling_an_unknown_operation_is_a_stable_error() {
     assert_code(cancel_commit(&state, String::new()), "unknown_operation");
 }
 
+/// A WSL repository whose distribution is not enabled has no agent, and Windows
+/// Git is never run on a WSL path: the commit operations answer a stable error.
 #[test]
-fn a_wsl_repository_is_refused_until_the_agent_route_exists() {
+fn a_wsl_path_served_natively_is_refused_and_nothing_runs() {
     let temp = TempDir::new();
     let repo = temp.committed_repo();
-    let state = Arc::new(debian(real_agent()));
-    let opened = open_repository(&state, unc("wsl.localhost", "Debian", &repo)).unwrap();
+    let state = Arc::new(AppState::default());
+    let opened = open_repository(&state, path_string(&repo)).unwrap();
+    // The path now stands for one that Windows would reach through `\\wsl.localhost`.
+    state.insert_unc_for_test(&opened.id, "Debian");
     let raw = opened.root.raw.clone();
     let id = opened.id;
     assert_code(
@@ -649,6 +685,38 @@ fn a_wsl_repository_is_refused_until_the_agent_route_exists() {
     assert_eq!(
         String::from_utf8(git_output(&repo, &["log", "--format=%s"]).stdout).unwrap(),
         "base\n"
+    );
+}
+
+/// The agent process dying while a hook runs: the commit ends with an explicit
+/// error that says its outcome is unknown, and the repository is free again.
+#[test]
+fn the_agent_dying_mid_commit_ends_it_with_an_explicit_error() {
+    let fixture = Fixture::new(Route::Wsl);
+    fixture.hook("pre-commit", "echo ready; sleep 60");
+    let token = fixture.context().snapshot_token;
+    let (_, receiver) = fixture.start(plan("Orphaned"), &token).unwrap();
+    // The hook is running once its first line arrives.
+    receiver.recv_timeout(TIMEOUT).unwrap();
+    let pid = fs::read_to_string(fixture.temp.0.join("agent.pid")).unwrap();
+    let killed = Command::new("kill")
+        .args(["-9", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+
+    let (_, result) = finish(&receiver);
+    let CommitFinalDto::Error { code, message, .. } = result else {
+        panic!("not an error: {result:?}");
+    };
+    assert_eq!(code, "agent_failed");
+    assert!(message.contains("outcome is unknown"), "{message}");
+    // Nothing keeps the repository busy: the next commit is refused only for what
+    // it is (the agent is backing off), not as `commit_busy`.
+    let again = fixture.start(plan("Again"), &token);
+    assert_ne!(
+        again.err().map(|error| error.code),
+        Some("commit_busy".into())
     );
 }
 
@@ -674,7 +742,11 @@ fn a_repository_closed_during_a_context_read_leaves_no_usable_token() {
     fs::write(gates.join("gate"), "").unwrap();
 
     let reader = {
-        let (state, id, raw) = (Arc::clone(&state), opened.id.clone(), opened.root.raw.clone());
+        let (state, id, raw) = (
+            Arc::clone(&state),
+            opened.id.clone(),
+            opened.root.raw.clone(),
+        );
         std::thread::spawn(move || commit_context(&state, id, raw))
     };
     let started = Instant::now();
@@ -687,7 +759,26 @@ fn a_repository_closed_during_a_context_read_leaves_no_usable_token() {
     fs::write(gates.join("release"), "").unwrap();
     assert_code(reader.join().unwrap(), "unknown_repository");
     assert_code(
-        commit(&state, opened.id, opened.root.raw, plan("x"), "any".into(), |_| {}),
+        commit(
+            &state,
+            opened.id,
+            opened.root.raw,
+            plan("x"),
+            "any".into(),
+            |_| {},
+        ),
         "unknown_repository",
     );
 }
+
+on_both_routes!(
+    a_commit_starts_at_once_and_finishes_with_the_new_head,
+    the_preview_shows_the_command_and_the_final_message_without_writing,
+    hook_output_is_streamed_in_order_and_a_refusal_keeps_its_tail,
+    cancel_stops_a_running_hook_and_reports_head,
+    a_second_commit_of_the_same_repository_is_busy,
+    a_changed_staged_set_is_stale_and_nothing_is_written,
+    a_held_index_lock_is_reported_and_never_removed,
+    an_unset_identity_is_explained_in_the_context_and_refuses_the_commit,
+    unknown_forged_foreign_and_replaced_tokens_are_refused_before_a_process_starts,
+);

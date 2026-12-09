@@ -38,7 +38,7 @@ fn main() -> ExitCode {
 fn serve_stdio() -> io::Result<()> {
     server::serve(
         BufReader::new(io::stdin().lock()),
-        io::stdout().lock(),
+        io::stdout(),
         &mut server::AgentHandler::default(),
     )
 }

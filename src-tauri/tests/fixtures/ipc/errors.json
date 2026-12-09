@@ -73,7 +73,7 @@
   },
   {
     "code": "protocol_mismatch",
-    "message": "The EvolGit agent speaks protocol version 1; this app needs version 2"
+    "message": "The EvolGit agent speaks protocol version 2; this app needs version 3"
   },
   {
     "code": "linux_path_on_windows",
@@ -113,7 +113,7 @@
   },
   {
     "code": "wsl_commit_unavailable",
-    "message": "Committing in a repository served by a WSL distribution is not available yet"
+    "message": "Committing in a repository on a WSL distribution that is not enabled for EvolGit is not available; enable the distribution first"
   },
   {
     "code": "unknown_operation",
