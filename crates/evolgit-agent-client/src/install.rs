@@ -30,10 +30,10 @@
 //!    not as a failed install.
 //!
 //! Installing never removes another version: another app instance may have
-//! just installed one and handed its launcher to a client. Old versions are
-//! removed only by [`Installer::prune`], which the desktop side calls after a
-//! successful install (best effort) and which never breaks another app
-//! instance:
+//! just installed one and handed its launcher to a client, which can relaunch
+//! it at any time (D10). The app never prunes on its own. [`Installer::prune`]
+//! stays as an API that nothing in the app calls; it is the only thing that
+//! removes old versions, with these safeguards:
 //!
 //! - it applies the containment check of an install to the agents directory
 //!   first, so a link above it never makes it list or delete outside the home;
@@ -50,8 +50,9 @@
 //!   with the binary's exact absolute path (regular-expression characters
 //!   escaped), which is how every client starts it. `pgrep` exists in procps
 //!   (GNU) and BusyBox, takes the same options in both, and sees every process
-//!   of the distribution. Only "no match, nothing printed" means unused: a
-//!   match, a missing `pgrep` or any other failure keeps the version. This is
+//!   of the distribution. Only "no match" (exit status 1, nothing printed)
+//!   means unused: a match, a missing `pgrep`, any other status or output, or a
+//!   signal keeps the version. This is
 //!   the last check before the delete; a process that starts in between is the
 //!   one gap left (the grace period makes it unlikely: an old version is no
 //!   longer the one an app hands out).
@@ -189,6 +190,8 @@ pub struct Installer {
 
 pub(crate) struct Output {
     pub(crate) success: bool,
+    /// `None` when the process was killed by a signal.
+    pub(crate) code: Option<i32>,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
 }
@@ -296,8 +299,9 @@ impl Installer {
     /// keeps a version (not owned, not older, marker younger than the grace
     /// period, a process running its binary). A directory that cannot be removed
     /// or checked is skipped, not an error. An agents directory that resolves
-    /// outside the home is an error and nothing is listed or removed. Never
-    /// called by [`Installer::install`]: the desktop side calls it after one.
+    /// outside the home is an error and nothing is listed or removed. Nothing
+    /// in the app calls it (D10): a running-process check cannot know which
+    /// versions another app instance's client may still relaunch.
     pub fn prune(&self, running: Option<&str>) -> Result<Vec<String>, IpcError> {
         let home = self.home(self.start_timeout)?;
         let agents = format!("{home}/{INSTALL_DIR}");
@@ -653,16 +657,18 @@ impl Installer {
             .is_ok_and(|output| output.success && !output.stdout.is_empty())
     }
 
-    /// True unless it is certain that no process runs `agent`: `pgrep` found
-    /// none and said nothing (it exits 1 without output for no match, while a
-    /// missing program or an error always print something).
+    /// True unless it is certain that no process runs `agent`: `pgrep` answered
+    /// "no match", which is exit status 1 with nothing printed. Any other status
+    /// (a missing program, an error, a signal) or any output keeps the version.
     fn in_use(&self, agent: &str) -> bool {
         let pattern = regex_escaped(agent);
         match self.run_unchecked(
             "look for processes running an older agent",
             &["pgrep", "-f", &pattern],
         ) {
-            Ok(output) => output.success || !output.stderr.is_empty(),
+            Ok(output) => {
+                output.code != Some(1) || !output.stdout.is_empty() || !output.stderr.is_empty()
+            }
             Err(_) => true,
         }
     }
@@ -851,6 +857,7 @@ pub(crate) fn run_command_with(
 
     let mut output = Output {
         success: status.success(),
+        code: status.code(),
         stdout: Vec::new(),
         stderr: Vec::new(),
     };

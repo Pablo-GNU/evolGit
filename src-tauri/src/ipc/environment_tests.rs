@@ -39,10 +39,6 @@ printf '%s %s\n' "$distro" "$1" >> "$state/calls.log"
 printf '%s\n' "$*" >> "$state/args.log"
 export HOME="$state/home"
 [ "$1" = sync ] && exit 0
-# Only the prune resolves the agents directory itself.
-if [ -e "$state/fail-agents-realpath" ] && [ "$1" = realpath ]; then
-  case "$2" in */evolgit/agent) echo "realpath: it failed" >&2; exit 1;; esac
-fi
 [ -e "$state/probe-fails" ] && [ "$1" = printenv ] && { echo "wsl: could not run printenv" >&2; exit 1; }
 [ -e "$state/fail-$1" ] && { echo "$1: it failed" >&2; exit 1; }
 # Starting the installed agent fails; the installer's own probe of the staged file does not.
@@ -2230,9 +2226,8 @@ fn a_restart_does_not_replace_a_client_that_recovered_while_the_replacement_star
     assert_eq!(old.state(), evolgit_agent_client::AgentState::Ready);
 }
 
-/// Whether the installer listed the agents directory to prune it: nothing else
-/// of an enabling or install lists it (a rescan's check does, with another
-/// listing, and none runs here).
+/// Whether anything listed the agents directory to prune it: nothing else of an
+/// enabling or install lists it (and no rescan runs here).
 fn pruned(fake: &Fake) -> bool {
     fs::read_to_string(fake.state().join("args.log"))
         .unwrap_or_default()
@@ -2243,56 +2238,26 @@ fn pruned(fake: &Fake) -> bool {
         })
 }
 
-/// T11 (a): both operations that install the bundled agent prune afterwards.
-/// What a prune removes or keeps is the installer's own tests (the bundled
-/// version here is 0.0.0, so no version is older and nothing can be removed).
+/// D10: the app never prunes on its own, whatever it enabled or installed: an
+/// agent another app instance may still relaunch must stay. Nothing lists the
+/// agents directory, and an old owned version is still there afterwards. (The
+/// bundled version is 0.0.0, so no directory can be older than it; what a prune
+/// would keep or remove is the installer's own tests.)
 #[test]
-fn enabling_and_installing_prune_the_old_versions_only_after_the_agent_is_installed() {
+fn enabling_and_installing_never_prune_old_versions() {
     let fake = Fake::new(LISTING);
+    leave_installed(&fake, "0.0.1");
+    let old = fake.state().join("home/.local/share/evolgit/agent/0.0.1");
     let state = fake.app();
-    assert!(!pruned(&fake));
     list_environments(&state, false).unwrap();
     let (token, _) = install_plan(&state, "Debian", None);
-    assert!(!pruned(&fake), "a plan changes nothing");
 
     install_agent(&state, "Debian".into(), Some(token)).unwrap();
-    assert!(pruned(&fake));
-    assert!(fake.installed_agent().is_file());
-
-    fs::remove_file(fake.state().join("args.log")).unwrap();
     assert!(enable(&state, "Debian").enabled);
-    assert!(pruned(&fake));
-}
 
-#[test]
-fn a_failed_install_prunes_nothing() {
-    let fake = Fake::new(LISTING);
-    let state = fake.app();
-    fs::write(fake.state().join("fail-mv"), "").unwrap();
-    let (token, _) = install_plan(&state, "Debian", None);
-
-    assert!(install_agent(&state, "Debian".into(), Some(token)).is_err());
-
-    assert!(!pruned(&fake));
-}
-
-#[test]
-fn a_prune_that_fails_fails_neither_the_enabling_nor_the_install() {
-    let fake = Fake::new(LISTING);
-    let state = fake.app();
-    fs::write(fake.state().join("fail-agents-realpath"), "").unwrap();
-    let (token, _) = install_plan(&state, "Debian", None);
-
-    let installed = install_agent(&state, "Debian".into(), Some(token)).unwrap();
-    assert!(matches!(installed, InstallAgentDto::Installed { .. }));
-    let enabled = enable(&state, "Debian");
-
-    assert!(enabled.enabled);
-    assert_eq!(enabled.agent, Some(AgentStatusDto::Ready));
     assert!(fake.installed_agent().is_file());
-    // The prune did try, and stopped at the containment check.
-    assert!(fake.calls().iter().any(|call| call.ends_with(" realpath")));
     assert!(!pruned(&fake));
+    assert!(old.join("evolgit-agent").is_file() && old.join(".evolgit-installed").is_file());
 }
 
 /// T10 R3-001 / R4-001, remaining gap: time that passes after the rescan began

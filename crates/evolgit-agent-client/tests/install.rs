@@ -1513,6 +1513,33 @@ fn a_check_for_running_processes_that_fails_removes_nothing() {
     assert_eq!(Fixture::entries(&old), MARKED);
 }
 
+/// Only `pgrep`'s exact "no match" answer (status 1, nothing printed) allows a
+/// removal: any other status, a killed process or output keeps the version.
+#[test]
+fn only_the_exact_no_match_answer_of_the_process_check_allows_a_removal() {
+    let fixture = Fixture::new();
+    let wrapper = fixture.dir.path("pgrep-says.sh");
+    fs::write(
+        &wrapper,
+        "if [ \"$6\" = pgrep ]; then\n  case \"$(cat \"$2/pgrep-says\")\" in\n    kill) kill -9 $$;;\n    out) echo 1234; exit 1;;\n    *) exit \"$(cat \"$2/pgrep-says\")\";;\n  esac\nfi\nexec /bin/sh \"$@\"\n",
+    )
+    .unwrap();
+    let installer = Installer::via(
+        "/bin/sh",
+        [wrapper, fixture.dir.path("fake-wsl.sh"), fixture.state()],
+        "Debian",
+        "0.1.0",
+    );
+    let old = old_version(&fixture, "0.0.1");
+    for says in ["2", "3", "127", "kill", "out", "0"] {
+        fs::write(fixture.state().join("pgrep-says"), says).unwrap();
+        assert!(installer.prune(None).unwrap().is_empty(), "{says}");
+        assert_eq!(Fixture::entries(&old), MARKED, "{says}");
+    }
+    fs::write(fixture.state().join("pgrep-says"), "1").unwrap();
+    assert_eq!(installer.prune(None).unwrap(), ["0.0.1"]);
+}
+
 #[test]
 fn a_version_with_a_young_marker_stays_until_the_grace_period_has_passed() {
     let fixture = Fixture::new();

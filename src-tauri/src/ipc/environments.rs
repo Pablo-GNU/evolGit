@@ -493,20 +493,6 @@ fn install(
     Ok((installer, installed))
 }
 
-/// Removes the older agent versions of a distribution in which the bundled one
-/// was just installed (D10). Best effort: whatever goes wrong is only logged,
-/// never an error of the enabling or install that called it. The installer
-/// keeps every version that another app instance may still use (a running
-/// binary, a recent marker, anything it does not own).
-fn prune_old_versions(installer: &Installer, distro: &str) {
-    if let Err(error) = installer.prune(None) {
-        eprintln!(
-            "evolgit: could not remove old agent versions in {distro}: {} ({})",
-            error.message, error.code
-        );
-    }
-}
-
 /// Without a valid `confirmation`: the plan, and nothing else happens (not even
 /// the distribution starts). With the confirmation the plan returned: installs
 /// the agent, which may start the distribution, and enables it. Enabling again
@@ -566,7 +552,6 @@ pub fn enable_environment(
     enabling.register(&state.wsl, client, generation)?;
     state.revoke(&distro.name)?;
     drop(enabling);
-    prune_old_versions(&installer, &distro.name);
     Ok(EnableEnvironmentDto::Enabled {
         environment: entry(state, &distro),
     })
@@ -610,7 +595,6 @@ pub fn install_agent(
     restart_unusable_client(state, &distro.name, &installer, &installed);
     enabling.installed(generation);
     drop(enabling);
-    prune_old_versions(&installer, &distro.name);
     Ok(InstallAgentDto::Installed {
         environment: entry(state, &distro),
     })
