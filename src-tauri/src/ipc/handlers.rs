@@ -122,6 +122,10 @@ pub struct AppState {
     pub(super) environments: Environments,
     /// The time a whole rescan may take, probes included.
     pub(super) scan_budget: Duration,
+    /// Tests: how long a rescan waits right after it began, before its first
+    /// command (time that passes while the scan is not yet running).
+    #[cfg(test)]
+    pub(super) scan_entry_delay: Duration,
     repos: Mutex<HashMap<RepositoryId, Entry>>,
     next_id: AtomicU64,
 }
@@ -145,6 +149,8 @@ impl AppState {
             agent_bundle: None,
             environments: Environments::default(),
             scan_budget: DEFAULT_SCAN_BUDGET,
+            #[cfg(test)]
+            scan_entry_delay: Duration::ZERO,
             repos: Mutex::default(),
             next_id: AtomicU64::new(1),
         }
@@ -178,6 +184,12 @@ impl AppState {
     /// How long one `rescan_environments` may take in all (60 s by default).
     pub fn with_scan_budget(mut self, budget: Duration) -> Self {
         self.scan_budget = budget;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_scan_entry_delay(mut self, delay: Duration) -> Self {
+        self.scan_entry_delay = delay;
         self
     }
 

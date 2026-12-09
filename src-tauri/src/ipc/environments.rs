@@ -364,13 +364,29 @@ pub fn rescan_environments(
 ) -> Result<Vec<EnvironmentEntryDto>, IpcError> {
     // The budget covers the whole rescan, the initial listing included.
     let began = Instant::now();
+    #[cfg(test)]
+    thread::sleep(state.scan_entry_delay);
     let (detected, problem) = match state.host {
         Host::Linux => (Vec::new(), None),
         Host::Windows => {
-            let listing = state.scan_budget.min(DEFAULT_REQUEST_TIMEOUT);
-            match detect_within(state, listing) {
+            // What is left of the budget now, not the whole of it: time may
+            // have passed since the rescan began. Nothing left: no listing.
+            let left = state.scan_budget.saturating_sub(began.elapsed());
+            let listed = if left.is_zero() {
+                Err(IpcError::wsl_list_failed(
+                    "wsl.exe --list --verbose: the rescan's time ran out before it started",
+                ))
+            } else {
+                detect_within(state, left.min(DEFAULT_REQUEST_TIMEOUT))
+            };
+            match listed {
                 Ok((detected, _)) => (scan(state, detected, began), None),
-                Err(error) => (Vec::new(), Some(wsl_problem(error)?)),
+                Err(error) => {
+                    // The detection cached by an earlier success is stale now:
+                    // the next list must look again and report the problem.
+                    state.environments.lock().detected = None;
+                    (Vec::new(), Some(wsl_problem(error)?))
+                }
             }
         }
     };
@@ -470,11 +486,25 @@ fn install(
         &distro.name,
         AGENT_VERSION,
     );
-    let installed = installer.install(bundle, None)?;
+    let installed = installer.install(bundle)?;
     state
         .environments
         .record_install(&distro.name, &installed.version);
     Ok((installer, installed))
+}
+
+/// Removes the older agent versions of a distribution in which the bundled one
+/// was just installed (D10). Best effort: whatever goes wrong is only logged,
+/// never an error of the enabling or install that called it. The installer
+/// keeps every version that another app instance may still use (a running
+/// binary, a recent marker, anything it does not own).
+fn prune_old_versions(installer: &Installer, distro: &str) {
+    if let Err(error) = installer.prune(None) {
+        eprintln!(
+            "evolgit: could not remove old agent versions in {distro}: {} ({})",
+            error.message, error.code
+        );
+    }
 }
 
 /// Without a valid `confirmation`: the plan, and nothing else happens (not even
@@ -536,6 +566,7 @@ pub fn enable_environment(
     enabling.register(&state.wsl, client, generation)?;
     state.revoke(&distro.name)?;
     drop(enabling);
+    prune_old_versions(&installer, &distro.name);
     Ok(EnableEnvironmentDto::Enabled {
         environment: entry(state, &distro),
     })
@@ -579,6 +610,7 @@ pub fn install_agent(
     restart_unusable_client(state, &distro.name, &installer, &installed);
     enabling.installed(generation);
     drop(enabling);
+    prune_old_versions(&installer, &distro.name);
     Ok(InstallAgentDto::Installed {
         environment: entry(state, &distro),
     })

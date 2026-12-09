@@ -30,13 +30,31 @@
 //!    not as a failed install.
 //!
 //! Installing never removes another version: another app instance may have
-//! just installed one and handed its launcher to a client. Old versions stay
-//! until [`Installer::prune`] is called, which nothing here does. It deletes
-//! only a directory that holds exactly `evolgit-agent` and the marker, both
-//! regular files, with the marker matching the agent (then `rmdir`, which
-//! fails if anything appeared); any other content leaves it untouched. Never
-//! the installer's own version, the one the caller says is running, or a newer
-//! one.
+//! just installed one and handed its launcher to a client. Old versions are
+//! removed only by [`Installer::prune`], which the desktop side calls after a
+//! successful install (best effort) and which never breaks another app
+//! instance:
+//!
+//! - it applies the containment check of an install to the agents directory
+//!   first, so a link above it never makes it list or delete outside the home;
+//! - it deletes only a directory that holds exactly `evolgit-agent` and the
+//!   marker, both regular files, with the marker matching the agent (then
+//!   `rmdir`, which fails if anything appeared); any other content leaves it
+//!   untouched, and nothing is ever removed recursively;
+//! - only versions strictly older than the installer's own; never the one the
+//!   caller says is running, an equal or a newer one;
+//! - only when the marker is older than a grace period (7 days by default,
+//!   [`Installer::with_prune_grace`]): an install of that version by an older
+//!   app instance, which writes the marker last, is never caught half way;
+//! - never while any process of the distribution runs that binary: `pgrep -f`
+//!   with the binary's exact absolute path (regular-expression characters
+//!   escaped), which is how every client starts it. `pgrep` exists in procps
+//!   (GNU) and BusyBox, takes the same options in both, and sees every process
+//!   of the distribution. Only "no match, nothing printed" means unused: a
+//!   match, a missing `pgrep` or any other failure keeps the version. This is
+//!   the last check before the delete; a process that starts in between is the
+//!   one gap left (the grace period makes it unlikely: an old version is no
+//!   longer the one an app hands out).
 //!
 //! Every command has a deadline. The commands are those of GNU coreutils and
 //! findutils; BusyBox is unverified (see the tracker's Risks).
@@ -72,6 +90,8 @@ pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The first command may boot a stopped distribution, so it waits longer than
 /// the rest (the client's own start timeout is shorter than its request one).
 pub const DEFAULT_INSTALL_START_TIMEOUT: Duration = Duration::from_secs(60);
+/// How old a version's marker must be before [`Installer::prune`] may remove it.
+const DEFAULT_PRUNE_GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often a running command is checked against its deadline.
 const POLL: Duration = Duration::from_millis(5);
 /// After a command exited or was killed, how long its pipes may stay open.
@@ -164,6 +184,7 @@ pub struct Installer {
     version: String,
     request_timeout: Duration,
     start_timeout: Duration,
+    prune_grace: Duration,
 }
 
 pub(crate) struct Output {
@@ -207,6 +228,7 @@ impl Installer {
             version: version.into(),
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             start_timeout: DEFAULT_INSTALL_START_TIMEOUT,
+            prune_grace: DEFAULT_PRUNE_GRACE,
         }
     }
 
@@ -218,6 +240,12 @@ impl Installer {
         self
     }
 
+    /// How old a version's marker must be for [`Installer::prune`] to remove it.
+    pub fn with_prune_grace(mut self, grace: Duration) -> Self {
+        self.prune_grace = grace;
+        self
+    }
+
     /// The launcher of an installed agent; for the production installer it is
     /// exactly `Launcher::wsl(distro, installed.path)`.
     pub fn launcher(&self, installed: &Installed) -> Launcher {
@@ -226,13 +254,9 @@ impl Installer {
 
     /// Installs `bundle` unless it is already installed, and checks that the new
     /// agent answers the handshake. Other versions are never touched (see
-    /// [`Installer::prune`]); `running` is unused. Every command has a deadline: a hung launcher is killed and the install
-    /// fails with `agent_failed` naming the step.
-    pub fn install(
-        &self,
-        bundle: &AgentBundle,
-        _running: Option<&str>,
-    ) -> Result<Installed, IpcError> {
+    /// [`Installer::prune`]). Every command has a deadline: a hung launcher is
+    /// killed and the install fails with `agent_failed` naming the step.
+    pub fn install(&self, bundle: &AgentBundle) -> Result<Installed, IpcError> {
         if !is_plain_version(&self.version) {
             return Err(IpcError::agent_failed(format!(
                 "The agent version {:?} is not a valid directory name",
@@ -268,12 +292,18 @@ impl Installer {
     }
 
     /// Removes older version directories that this installer owns, other than
-    /// `running` (the version of an agent process that is still in use), and
-    /// returns their names. A directory that cannot be removed is skipped, not
-    /// an error. Never called by [`Installer::install`]: the caller must know
-    /// that no other app instance still has an older version to hand off.
+    /// `running`, and returns their names; the module documentation lists what
+    /// keeps a version (not owned, not older, marker younger than the grace
+    /// period, a process running its binary). A directory that cannot be removed
+    /// or checked is skipped, not an error. An agents directory that resolves
+    /// outside the home is an error and nothing is listed or removed. Never
+    /// called by [`Installer::install`]: the desktop side calls it after one.
     pub fn prune(&self, running: Option<&str>) -> Result<Vec<String>, IpcError> {
-        let agents = format!("{}/{INSTALL_DIR}", self.home(self.start_timeout)?);
+        let home = self.home(self.start_timeout)?;
+        let agents = format!("{home}/{INSTALL_DIR}");
+        // As in `install`, before anything is listed: a link above `agents`
+        // must not make `find` walk, and `find -delete` remove, elsewhere.
+        self.check_contained(&home, &agents)?;
         Ok(self.remove_older(&agents, running))
     }
 
@@ -595,6 +625,10 @@ impl Installer {
             if !owned.is_ok_and(|output| output.success && output.stdout.is_empty()) {
                 continue;
             }
+            // The last check before the delete: see the module documentation.
+            if !self.marker_is_old(&target) || self.in_use(&format!("{target}/{BINARY_NAME}")) {
+                continue;
+            }
             // `rmdir` fails, and keeps the directory, if something appeared meanwhile.
             let delete = format!("{OURS} -delete");
             let cleaned = self.find_in("remove the files of an older version", &target, &delete);
@@ -608,6 +642,29 @@ impl Installer {
         }
         removed.sort();
         removed
+    }
+
+    /// True when the marker of `dir` is older than the grace period; a failed
+    /// check says it is not.
+    fn marker_is_old(&self, dir: &str) -> bool {
+        let minutes = self.prune_grace.as_secs().div_ceil(60);
+        let expression = format!("-type f -name {MARKER} -mmin +{minutes} -print");
+        self.find_in("check the age of an install marker", dir, &expression)
+            .is_ok_and(|output| output.success && !output.stdout.is_empty())
+    }
+
+    /// True unless it is certain that no process runs `agent`: `pgrep` found
+    /// none and said nothing (it exits 1 without output for no match, while a
+    /// missing program or an error always print something).
+    fn in_use(&self, agent: &str) -> bool {
+        let pattern = regex_escaped(agent);
+        match self.run_unchecked(
+            "look for processes running an older agent",
+            &["pgrep", "-f", &pattern],
+        ) {
+            Ok(output) => output.success || !output.stderr.is_empty(),
+            Err(_) => true,
+        }
     }
 
     /// True when the marker of `dir` records the SHA-256 of the agent in it.
@@ -881,6 +938,18 @@ fn is_agent_tree(real_home: &str, real_path: &str, rest: &str) -> bool {
     // The resolved home `/` must not turn into `//`.
     // The resolved `/` is "" on both sides, whatever follows it.
     real_path.trim_end_matches('/') == format!("{}{rest}", real_home.trim_end_matches('/'))
+}
+
+/// `text` as an extended regular expression that matches exactly it.
+fn regex_escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\.[]{}()*+?^$|".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 /// A name that is safe to be one path component under the install directory.

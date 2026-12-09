@@ -36,8 +36,13 @@ fi
 distro=$2
 shift 3
 printf '%s %s\n' "$distro" "$1" >> "$state/calls.log"
+printf '%s\n' "$*" >> "$state/args.log"
 export HOME="$state/home"
 [ "$1" = sync ] && exit 0
+# Only the prune resolves the agents directory itself.
+if [ -e "$state/fail-agents-realpath" ] && [ "$1" = realpath ]; then
+  case "$2" in */evolgit/agent) echo "realpath: it failed" >&2; exit 1;; esac
+fi
 [ -e "$state/probe-fails" ] && [ "$1" = printenv ] && { echo "wsl: could not run printenv" >&2; exit 1; }
 [ -e "$state/fail-$1" ] && { echo "$1: it failed" >&2; exit 1; }
 # Starting the installed agent fails; the installer's own probe of the staged file does not.
@@ -2223,4 +2228,174 @@ fn a_restart_does_not_replace_a_client_that_recovered_while_the_replacement_star
 
     assert!(Arc::ptr_eq(&state.wsl.get("Debian").unwrap(), &old));
     assert_eq!(old.state(), evolgit_agent_client::AgentState::Ready);
+}
+
+/// Whether the installer listed the agents directory to prune it: nothing else
+/// of an enabling or install lists it (a rescan's check does, with another
+/// listing, and none runs here).
+fn pruned(fake: &Fake) -> bool {
+    fs::read_to_string(fake.state().join("args.log"))
+        .unwrap_or_default()
+        .lines()
+        .any(|line| {
+            line.starts_with("find ")
+                && line.contains("/evolgit/agent -mindepth 1 -maxdepth 1 -type d -print0")
+        })
+}
+
+/// T11 (a): both operations that install the bundled agent prune afterwards.
+/// What a prune removes or keeps is the installer's own tests (the bundled
+/// version here is 0.0.0, so no version is older and nothing can be removed).
+#[test]
+fn enabling_and_installing_prune_the_old_versions_only_after_the_agent_is_installed() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    assert!(!pruned(&fake));
+    list_environments(&state, false).unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+    assert!(!pruned(&fake), "a plan changes nothing");
+
+    install_agent(&state, "Debian".into(), Some(token)).unwrap();
+    assert!(pruned(&fake));
+    assert!(fake.installed_agent().is_file());
+
+    fs::remove_file(fake.state().join("args.log")).unwrap();
+    assert!(enable(&state, "Debian").enabled);
+    assert!(pruned(&fake));
+}
+
+#[test]
+fn a_failed_install_prunes_nothing() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    fs::write(fake.state().join("fail-mv"), "").unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+
+    assert!(install_agent(&state, "Debian".into(), Some(token)).is_err());
+
+    assert!(!pruned(&fake));
+}
+
+#[test]
+fn a_prune_that_fails_fails_neither_the_enabling_nor_the_install() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    fs::write(fake.state().join("fail-agents-realpath"), "").unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+
+    let installed = install_agent(&state, "Debian".into(), Some(token)).unwrap();
+    assert!(matches!(installed, InstallAgentDto::Installed { .. }));
+    let enabled = enable(&state, "Debian");
+
+    assert!(enabled.enabled);
+    assert_eq!(enabled.agent, Some(AgentStatusDto::Ready));
+    assert!(fake.installed_agent().is_file());
+    // The prune did try, and stopped at the containment check.
+    assert!(fake.calls().iter().any(|call| call.ends_with(" realpath")));
+    assert!(!pruned(&fake));
+}
+
+/// T10 R3-001 / R4-001, remaining gap: time that passes after the rescan began
+/// and before its first command counts against the budget. The delay stands for
+/// it; the listing (held by the gate) gets what is left, not the whole budget.
+#[test]
+fn the_initial_listing_of_a_rescan_gets_only_the_time_the_budget_has_left() {
+    let fake = Fake::new(LISTING);
+    let state = fake
+        .app()
+        .with_scan_budget(Duration::from_millis(1000))
+        .with_scan_entry_delay(Duration::from_millis(700));
+    fs::write(fake.state().join("gate-list"), "").unwrap();
+
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(|| {
+            let done = done;
+            let _ = done.send(rescan_environments(&state, false));
+        });
+        let started = std::time::Instant::now();
+        let entries = answer
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the rescan outlived its budget")
+            .unwrap();
+
+        // 700 ms + the 300 ms left; with the whole budget it would be 1.7 s.
+        assert!(
+            started.elapsed() < Duration::from_millis(1400),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(fake.state().join("reached").exists());
+        assert_eq!(names(&entries), ["Windows"]);
+        assert_eq!(
+            entries[0].wsl_problem.clone().unwrap().code,
+            "wsl_list_failed"
+        );
+    });
+}
+
+#[test]
+fn a_rescan_whose_budget_ran_out_before_its_listing_does_not_list() {
+    let fake = Fake::new(LISTING);
+    let state = fake
+        .app()
+        .with_scan_budget(Duration::from_millis(300))
+        .with_scan_entry_delay(Duration::from_millis(500));
+    fs::write(fake.state().join("gate-list"), "").unwrap();
+
+    thread::scope(|scope| {
+        let _release = Release(fake.state().join("release"));
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(|| {
+            let done = done;
+            let _ = done.send(rescan_environments(&state, false));
+        });
+        let entries = answer
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the rescan did not answer")
+            .unwrap();
+
+        assert_eq!(names(&entries), ["Windows"]);
+        assert_eq!(
+            entries[0].wsl_problem.clone().unwrap().code,
+            "wsl_list_failed"
+        );
+        // The listing was never started, not even to be killed.
+        assert!(!fake.state().join("reached").exists());
+    });
+}
+
+/// T10 R4-002 / R3-002: a rescan that fails after a successful one drops the
+/// cached detection, so the next list looks again and reports the problem
+/// instead of showing stale distributions without the warning.
+#[test]
+fn a_failed_rescan_invalidates_the_cached_detection() {
+    let fake = Fake::new(LISTING);
+    let state = fake.app();
+    let entries = rescan_environments(&state, false).unwrap();
+    assert_eq!(
+        names(&entries),
+        ["Windows", "Debian", "Ubuntu-24.04", "kali-linux"]
+    );
+    fs::write(fake.state().join("list-fails"), "").unwrap();
+
+    let entries = rescan_environments(&state, false).unwrap();
+    assert_eq!(names(&entries), ["Windows"]);
+
+    // Still failing: the list retries and says so, it does not show the old ones.
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(names(&entries), ["Windows"]);
+    assert_eq!(
+        entries[0].wsl_problem.clone().unwrap().code,
+        "wsl_list_failed"
+    );
+    // Working again: the same list finds them.
+    fs::remove_file(fake.state().join("list-fails")).unwrap();
+    let entries = list_environments(&state, false).unwrap();
+    assert_eq!(
+        names(&entries),
+        ["Windows", "Debian", "Ubuntu-24.04", "kali-linux"]
+    );
+    assert!(entries[0].wsl_problem.is_none());
 }

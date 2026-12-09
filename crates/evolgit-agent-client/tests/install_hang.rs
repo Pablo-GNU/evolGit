@@ -62,7 +62,7 @@ fn a_hung_launcher_is_killed_at_every_step_and_nothing_is_left_running() {
             .with_timeouts(REQUEST, START);
 
         let started = Instant::now();
-        let error = installer.install(&bundle, None).unwrap_err();
+        let error = installer.install(&bundle).unwrap_err();
         let took = started.elapsed();
 
         assert_eq!(error.code, "agent_failed", "{step}");

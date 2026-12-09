@@ -45,7 +45,7 @@ fn installs_under_the_resolved_home_and_returns_the_absolute_path() {
 
     let installed = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap();
 
     let expected = format!(
@@ -69,7 +69,7 @@ fn every_command_goes_through_exec_with_no_shell_and_the_copy_is_verified_before
     let bundle = fixture.bundle("agent", 2, "a", 0);
     fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap();
 
     // `--exec` does not expand `~`, so the home is asked for first.
@@ -122,7 +122,7 @@ fn a_distribution_name_with_spaces_and_shell_metacharacters_is_a_single_argument
     let name = "De bian; $(touch pwned) `touch pwned` 'q' \"d\" && echo x | cat > pwned";
     let installer = fixture.installer(name, "0.1.0");
 
-    let installed = installer.install(&bundle, None).unwrap();
+    let installed = installer.install(&bundle).unwrap();
 
     let distros = fixture.log("distros.log");
     assert!(distros.len() >= 8);
@@ -146,7 +146,7 @@ fn a_checksum_mismatch_leaves_no_installed_binary() {
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap_err();
 
     assert_eq!(error.code, "agent_failed");
@@ -169,7 +169,7 @@ fn an_interrupted_copy_leaves_no_partial_binary_at_the_final_path() {
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .install(&first, None)
+        .install(&first)
         .unwrap_err();
     assert_eq!(error.code, "agent_failed");
     let version_dir = fixture.agents().join("0.1.0");
@@ -179,13 +179,13 @@ fn an_interrupted_copy_leaves_no_partial_binary_at_the_final_path() {
     fixture.switch_off("interrupt");
     let installed = fixture
         .installer("Debian", "0.1.0")
-        .install(&first, None)
+        .install(&first)
         .unwrap();
     let second = fixture.bundle("agent-b", 2, "b", 300_000);
     fixture.switch("interrupt");
     assert!(fixture
         .installer("Debian", "0.1.0")
-        .install(&second, None)
+        .install(&second)
         .is_err());
     assert_eq!(
         fs::read(&installed.path).unwrap(),
@@ -199,12 +199,12 @@ fn a_second_run_with_the_same_version_and_checksum_changes_nothing() {
     let fixture = Fixture::new();
     let bundle = fixture.bundle("agent", 2, "a", 0);
     let installer = fixture.installer("Debian", "0.1.0");
-    let first = installer.install(&bundle, None).unwrap();
+    let first = installer.install(&bundle).unwrap();
     assert!(first.copied);
     let before = fs::metadata(&first.path).unwrap();
     fixture.forget_calls();
 
-    let second = installer.install(&bundle, None).unwrap();
+    let second = installer.install(&bundle).unwrap();
 
     assert!(!second.copied);
     assert_eq!(second.path, first.path);
@@ -224,10 +224,10 @@ fn a_corrupted_installed_agent_is_replaced_by_the_next_run() {
     let fixture = Fixture::new();
     let bundle = fixture.bundle("agent", 2, "a", 0);
     let installer = fixture.installer("Debian", "0.1.0");
-    let first = installer.install(&bundle, None).unwrap();
+    let first = installer.install(&bundle).unwrap();
     fs::write(&first.path, "").unwrap();
 
-    let again = installer.install(&bundle, None).unwrap();
+    let again = installer.install(&bundle).unwrap();
 
     assert!(again.copied);
     assert_eq!(
@@ -303,7 +303,7 @@ fn older_versions_stay_when_the_new_agent_fails_the_handshake() {
 
     let error = fixture
         .installer("Debian", "0.2.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap_err();
 
     assert_eq!(error.code, "protocol_mismatch");
@@ -318,7 +318,7 @@ fn an_unknown_distribution_is_reported_and_nothing_is_written() {
 
     let error = fixture
         .installer("NoSuchDistro", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap_err();
 
     assert_eq!(error.code, "distro_not_found");
@@ -337,7 +337,7 @@ fn a_missing_wsl_launcher_is_wsl_unavailable() {
         "0.1.0",
     );
 
-    assert_eq!(code(installer.install(&bundle, None)), "wsl_unavailable");
+    assert_eq!(code(installer.install(&bundle)), "wsl_unavailable");
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn a_home_that_is_not_an_absolute_path_is_refused() {
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap_err();
 
     assert_eq!(error.code, "agent_failed");
@@ -360,7 +360,7 @@ fn a_version_that_is_not_a_plain_directory_name_is_refused_before_touching_wsl()
     let fixture = Fixture::new();
     let bundle = fixture.bundle("agent", 2, "a", 0);
     for version in ["", ".", "..", "a/b", ".hidden", "1 0", "-rf", "a\nb"] {
-        let result = fixture.installer("Debian", version).install(&bundle, None);
+        let result = fixture.installer("Debian", version).install(&bundle);
         assert_eq!(code(result), "agent_failed", "{version:?}");
     }
     assert!(fixture.calls().is_empty());
@@ -374,7 +374,7 @@ fn the_copy_is_synced_to_disk_before_the_rename_and_a_failing_sync_stops_there()
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap_err();
 
     assert_eq!(error.code, "agent_failed");
@@ -397,7 +397,7 @@ fn a_directory_at_the_final_path_does_not_swallow_the_temporary_file() {
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap_err();
 
     assert_eq!(error.code, "agent_failed");
@@ -422,7 +422,7 @@ fn a_symlink_to_a_directory_at_the_final_path_is_replaced_not_followed() {
 
     let installed = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap();
 
     assert_eq!(Fixture::entries(&outside), [] as [&str; 0]);
@@ -443,7 +443,7 @@ fn a_missing_or_silent_sha256sum_is_reported_as_such_not_as_a_mismatch() {
 
         let error = fixture
             .installer("Debian", "0.1.0")
-            .install(&bundle, None)
+            .install(&bundle)
             .unwrap_err();
 
         assert_eq!(error.code, "agent_failed", "{switch}");
@@ -465,17 +465,27 @@ fn a_missing_or_silent_sha256sum_is_reported_as_such_not_as_a_mismatch() {
     }
 }
 
+/// An older version as an install left it long ago: the agent and a marker
+/// that matches it, past the default grace period of a prune.
 fn old_version(fixture: &Fixture, name: &str) -> PathBuf {
-    let dir = fixture.agents().join(name);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("evolgit-agent"), "old").unwrap();
+    owned_version(&fixture.agents().join(name), "old")
+}
+
+/// `dir` holding `content` as the agent and its marker, 30 days old.
+fn owned_version(dir: &Path, content: &str) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("evolgit-agent"), content).unwrap();
     let sha = AgentBundle::open(dir.join("evolgit-agent")).unwrap();
     fs::write(
         dir.join(".evolgit-installed"),
         format!("{}\n", sha.sha256()),
     )
     .unwrap();
-    dir
+    age(
+        &dir.join(".evolgit-installed"),
+        Duration::from_secs(30 * 24 * 60 * 60),
+    );
+    dir.to_owned()
 }
 
 #[test]
@@ -489,7 +499,7 @@ fn a_version_directory_that_links_elsewhere_is_refused_before_anything_is_writte
 
     let result = fixture
         .installer("Debian", "0.1.0")
-        .install(&fixture.bundle("agent", 2, "a", 0), None);
+        .install(&fixture.bundle("agent", 2, "a", 0));
 
     assert!(result.unwrap_err().message.contains("outside"));
     assert_eq!(Fixture::entries(&checkout), ["evolgit-agent"]);
@@ -542,7 +552,7 @@ fn a_stale_or_slow_agent_fails_before_it_is_promoted_and_before_cleanup() {
 
         let started = Instant::now();
         let error = installer
-            .install(&AgentBundle::open(fixture.dir.path("b")).unwrap(), None)
+            .install(&AgentBundle::open(fixture.dir.path("b")).unwrap())
             .unwrap_err();
 
         assert_eq!(error.code, "agent_failed", "{to}");
@@ -561,11 +571,11 @@ fn a_replacement_that_fails_its_handshake_leaves_the_working_agent_in_place() {
     let fixture = Fixture::new();
     let installer = fixture.installer("Debian", "0.1.0");
     let working = installer
-        .install(&fixture.bundle("agent-a", 2, "a", 0), None)
+        .install(&fixture.bundle("agent-a", 2, "a", 0))
         .unwrap();
 
     let error = installer
-        .install(&fixture.bundle("agent-b", 1, "b", 0), None)
+        .install(&fixture.bundle("agent-b", 1, "b", 0))
         .unwrap_err();
 
     assert_eq!(error.code, "protocol_mismatch");
@@ -597,7 +607,7 @@ fn a_linked_version_directory_is_refused_even_when_its_agent_already_matches() {
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .install(&bundle, None)
+        .install(&bundle)
         .unwrap_err();
 
     assert!(error.message.contains("outside"), "{}", error.message);
@@ -626,7 +636,7 @@ fn a_home_that_ends_in_a_space_is_kept_as_it_is() {
 
     let installed = fixture
         .installer("Debian", "0.1.0")
-        .install(&fixture.bundle("agent", 2, "a", 0), None)
+        .install(&fixture.bundle("agent", 2, "a", 0))
         .unwrap();
 
     let expected = format!("{}/spacey /.local", fixture.state().display());
@@ -641,7 +651,7 @@ fn a_missing_realpath_is_reported_by_name_and_nothing_is_written() {
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .install(&fixture.bundle("agent", 2, "a", 0), None)
+        .install(&fixture.bundle("agent", 2, "a", 0))
         .unwrap_err();
 
     assert_eq!(error.code, "agent_failed");
@@ -665,7 +675,7 @@ fn a_linked_ancestor_is_refused_before_anything_is_created() {
 
         let result = fixture
             .installer("Debian", "0.1.0")
-            .install(&fixture.bundle("agent", 2, "a", 0), None);
+            .install(&fixture.bundle("agent", 2, "a", 0));
 
         assert!(result.unwrap_err().message.contains("outside"), "{linked}");
         assert_eq!(Fixture::entries(&outside), [] as [&str; 0], "{linked}");
@@ -684,7 +694,7 @@ fn a_symlink_at_the_final_path_is_replaced_by_the_verified_file() {
     std::os::unix::fs::symlink(&target, version_dir.join("evolgit-agent")).unwrap();
     let installer = fixture.installer("Debian", "0.1.0");
 
-    let installed = installer.install(&bundle, None).unwrap();
+    let installed = installer.install(&bundle).unwrap();
 
     assert!(installed.copied);
     let meta = fs::symlink_metadata(&installed.path).unwrap();
@@ -717,11 +727,12 @@ fn only_a_directory_whose_marker_matches_its_agent_is_cleaned_up() {
     let first = first.replace("\"agentVersion\":\"0.1.0\"", "\"agentVersion\":\"0.0.3\"");
     fs::write(fixture.dir.path("first"), first).unwrap();
     let old = AgentBundle::open(fixture.dir.path("first")).unwrap();
-    fixture
-        .installer("Debian", "0.0.3")
-        .install(&old, None)
-        .unwrap();
+    fixture.installer("Debian", "0.0.3").install(&old).unwrap();
     assert_eq!(Fixture::entries(&fixture.agents().join("0.0.3")), MARKED);
+    age(
+        &fixture.agents().join("0.0.3/.evolgit-installed"),
+        Duration::from_secs(30 * 24 * 60 * 60),
+    );
 
     let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
 
@@ -756,9 +767,7 @@ fn installs_of_different_versions_keep_each_other_whatever_the_order() {
             .iter()
             .map(|version| {
                 let installer = fixture.installer("Debian", version);
-                let installed = installer
-                    .install(&bundle_of(&fixture, version), None)
-                    .unwrap();
+                let installed = installer.install(&bundle_of(&fixture, version)).unwrap();
                 installer.launcher(&installed)
             })
             .collect();
@@ -785,7 +794,7 @@ fn an_older_install_that_is_still_running_survives_a_newer_one_that_finishes_fir
 
     let (older_result, newer_result, older_returned_first) = thread::scope(|scope| {
         let running = scope.spawn(|| {
-            let result = older.install(&older_bundle, None);
+            let result = older.install(&older_bundle);
             older_returned.store(true, Ordering::SeqCst);
             result
         });
@@ -797,7 +806,7 @@ fn an_older_install_that_is_still_running_survives_a_newer_one_that_finishes_fir
             );
             thread::sleep(Duration::from_millis(5));
         }
-        let newer_result = newer.install(&newer_bundle, None);
+        let newer_result = newer.install(&newer_bundle);
         let older_returned_first = older_returned.load(Ordering::SeqCst);
         fixture.switch("release");
         (running.join().unwrap(), newer_result, older_returned_first)
@@ -824,8 +833,8 @@ fn a_marker_that_cannot_be_written_does_not_fail_the_install() {
     fs::create_dir_all(dir.join(".evolgit-installed")).unwrap();
     let installer = fixture.installer("Debian", "0.1.0");
 
-    let first = installer.install(&bundle, None).unwrap();
-    let again = installer.install(&bundle, None).unwrap();
+    let first = installer.install(&bundle).unwrap();
+    let again = installer.install(&bundle).unwrap();
 
     assert!(first.copied && !first.marker_written);
     assert!(!again.copied && !again.marker_written);
@@ -844,8 +853,8 @@ fn only_posix_tools_and_options_are_needed_to_install_reuse_and_clean_up() {
     let bundle = fixture.bundle("agent", 2, "a", 0);
     let installer = fixture.installer("Debian", "0.1.0");
 
-    let first = installer.install(&bundle, None).unwrap();
-    let second = installer.install(&bundle, None).unwrap();
+    let first = installer.install(&bundle).unwrap();
+    let second = installer.install(&bundle).unwrap();
 
     assert!(first.copied && !second.copied);
     assert_eq!(installer.prune(None).unwrap(), ["0.0.1"]);
@@ -885,7 +894,7 @@ fn the_installed_path_is_what_the_client_launches() {
     let bundle = AgentBundle::open(&real).unwrap();
     let installer = fixture.installer("Debian", AGENT_VERSION);
 
-    let installed = installer.install(&bundle, None).unwrap();
+    let installed = installer.install(&bundle).unwrap();
 
     // The version directory is the agent's own version.
     let reported = Command::new(&installed.path)
@@ -1184,13 +1193,13 @@ fn a_marker_padded_with_blanks_up_to_the_cap_is_malformed_and_rewritten() {
     let fixture = Fixture::new();
     let bundle = fixture.bundle("agent", 2, "a", 0);
     let installer = fixture.installer("Debian", "0.1.0");
-    installer.install(&bundle, None).unwrap();
+    installer.install(&bundle).unwrap();
     let (marker, digest) = marker_of(&fixture.agents().join("0.1.0"));
     // The digest, blanks through byte 128, then something else.
     fs::write(&marker, format!("{digest}{}x", " ".repeat(64))).unwrap();
     assert_eq!(installer.installed_version().unwrap(), None);
 
-    let again = installer.install(&bundle, None).unwrap();
+    let again = installer.install(&bundle).unwrap();
 
     assert!(!again.copied && again.marker_written);
     assert_eq!(fs::read_to_string(marker).unwrap(), format!("{digest}\n"));
@@ -1203,7 +1212,7 @@ fn a_failing_regular_file_check_stops_before_the_marker_is_read() {
 
     let installed = fixture
         .installer("Debian", "0.1.0")
-        .install(&fixture.bundle("agent", 2, "a", 0), None)
+        .install(&fixture.bundle("agent", 2, "a", 0))
         .unwrap();
 
     // Not knowing what is at the marker path, it is written and never read.
@@ -1260,14 +1269,14 @@ fn installing_replaces_a_marker_that_is_a_link_without_reading_or_following_it()
     let fixture = Fixture::new();
     let bundle = fixture.bundle("agent", 2, "a", 0);
     let installer = fixture.installer("Debian", "0.1.0");
-    let first = installer.install(&bundle, None).unwrap();
+    let first = installer.install(&bundle).unwrap();
     assert!(first.marker_written);
     let dir = fixture.agents().join("0.1.0");
     irregular_marker(&fixture, &dir, "symlink");
     let target = fixture.dir.path("marker-target");
     fixture.forget_calls();
 
-    let again = installer.install(&bundle, None).unwrap();
+    let again = installer.install(&bundle).unwrap();
 
     assert!(!again.copied && again.marker_written);
     let marker = dir.join(".evolgit-installed");
@@ -1296,7 +1305,7 @@ fn a_temporary_file_orphaned_by_a_failed_install_is_swept_by_the_next_one() {
     // The copy is corrupted and the launcher cannot even remove the temporary file.
     fixture.switch("corrupt");
     fixture.switch("fail-rm");
-    assert!(installer.install(&bundle, None).is_err());
+    assert!(installer.install(&bundle).is_err());
     // The failure path did try to clean up.
     assert!(fixture.calls().contains(&"rm".to_owned()));
     let orphans: Vec<String> = Fixture::entries(&dir);
@@ -1306,7 +1315,7 @@ fn a_temporary_file_orphaned_by_a_failed_install_is_swept_by_the_next_one() {
     fixture.switch_off("fail-rm");
 
     // A recent one may be another instance's install in progress: it stays.
-    installer.install(&bundle, None).unwrap();
+    installer.install(&bundle).unwrap();
     assert_eq!(
         Fixture::entries(&dir).len(),
         3,
@@ -1316,7 +1325,7 @@ fn a_temporary_file_orphaned_by_a_failed_install_is_swept_by_the_next_one() {
 
     // An old one is an orphan.
     age(&dir.join(&orphans[0]), Duration::from_secs(2 * 60 * 60));
-    let again = installer.install(&bundle, None).unwrap();
+    let again = installer.install(&bundle).unwrap();
     assert!(!again.copied);
     assert_eq!(Fixture::entries(&dir), MARKED);
 }
@@ -1326,7 +1335,7 @@ fn the_sweep_only_removes_old_regular_files_with_the_installers_temporary_names(
     let fixture = Fixture::new();
     let bundle = fixture.bundle("agent", 2, "a", 0);
     let installer = fixture.installer("Debian", "0.1.0");
-    installer.install(&bundle, None).unwrap();
+    installer.install(&bundle).unwrap();
     let dir = fixture.agents().join("0.1.0");
     let long_ago = Duration::from_secs(3 * 60 * 60);
 
@@ -1353,7 +1362,7 @@ fn the_sweep_only_removes_old_regular_files_with_the_installers_temporary_names(
     fs::write(dir.join(".evolgit-agent.Ab3dEf"), "orphan").unwrap();
     age(&dir.join(".evolgit-agent.Ab3dEf"), long_ago);
 
-    installer.install(&bundle, None).unwrap();
+    installer.install(&bundle).unwrap();
 
     assert_eq!(
         Fixture::entries(&dir),
@@ -1370,5 +1379,182 @@ fn the_sweep_only_removes_old_regular_files_with_the_installers_temporary_names(
             "notes.txt",
         ]
     );
-    assert!(Path::new(&installer.install(&bundle, None).unwrap().path).is_file());
+    assert!(Path::new(&installer.install(&bundle).unwrap().path).is_file());
+}
+
+/// T11 (a): coordinated prune. Containment, ownership, the age of the marker
+/// and "is a process running this binary" all have to allow a removal.
+fn deleted_anything(fixture: &Fixture) -> bool {
+    fixture
+        .log("args.log")
+        .iter()
+        .any(|call| call.contains(" -delete") || call.starts_with("rmdir "))
+}
+
+#[test]
+fn prune_refuses_an_agents_directory_that_resolves_outside_the_home() {
+    // Where the link is, and what the link target holds below it.
+    for (link, below) in [
+        (".local", "share/evolgit/agent"),
+        (".local/share", "evolgit/agent"),
+        (".local/share/evolgit", "agent"),
+        (".local/share/evolgit/agent", ""),
+    ] {
+        let fixture = Fixture::new();
+        let outside = fixture.dir.path("outside");
+        let theirs = owned_version(&outside.join(below).join("0.0.1"), "someone else's");
+        let link = fixture.home().join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let error = fixture
+            .installer("Debian", "0.1.0")
+            .prune(None)
+            .unwrap_err();
+
+        assert!(error.message.contains("outside"), "{link:?}: {error:?}");
+        assert_eq!(Fixture::entries(&theirs), MARKED, "{link:?}");
+        assert!(!deleted_anything(&fixture), "{link:?}");
+    }
+}
+
+#[test]
+fn a_home_without_an_agents_directory_has_nothing_to_prune_and_gets_nothing_created() {
+    let fixture = Fixture::new();
+
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
+
+    assert!(removed.is_empty());
+    assert!(Fixture::entries(&fixture.home()).is_empty());
+}
+
+/// A process whose command line holds the agent's path, killed and reaped when
+/// it is dropped, so that a failing assertion cannot leave it behind.
+struct RunningAgent(Option<std::process::Child>);
+
+impl RunningAgent {
+    fn start(agent: &Path) -> Self {
+        // `sh <path>`: no exec of a file this process just wrote.
+        let child = Command::new("/bin/sh")
+            .arg(agent)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        Self(Some(child))
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for RunningAgent {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A version whose agent waits for its stdin, as `owned_version` leaves it.
+fn waiting_version(dir: &Path) -> PathBuf {
+    owned_version(dir, "#!/bin/sh\nread -r _\n")
+}
+
+#[test]
+fn a_version_whose_binary_is_running_is_never_removed() {
+    let fixture = Fixture::new();
+    let busy = waiting_version(&fixture.agents().join("0.0.1"));
+    let idle = old_version(&fixture, "0.0.2");
+    let mut agent = RunningAgent::start(&busy.join("evolgit-agent"));
+    let installer = fixture.installer("Debian", "0.1.0");
+
+    let removed = installer.prune(None).unwrap();
+
+    assert_eq!(removed, ["0.0.2"]);
+    assert_eq!(Fixture::entries(&busy), MARKED);
+    assert!(!idle.exists());
+    // Once nothing runs it, it is an ordinary old version.
+    agent.stop();
+    assert_eq!(installer.prune(None).unwrap(), ["0.0.1"]);
+    assert!(!busy.exists());
+}
+
+#[test]
+fn a_binary_in_a_home_with_regex_characters_is_still_seen_as_running() {
+    let fixture = Fixture::new();
+    let name = "h(o)+m[e] 1.x";
+    fs::write(fixture.state().join("home-name"), name).unwrap();
+    let agents = fixture
+        .state()
+        .join(name)
+        .join(".local/share/evolgit/agent");
+    let busy = waiting_version(&agents.join("0.0.1"));
+    let _agent = RunningAgent::start(&busy.join("evolgit-agent"));
+
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
+
+    assert!(removed.is_empty());
+    assert_eq!(Fixture::entries(&busy), MARKED);
+}
+
+#[test]
+fn a_check_for_running_processes_that_fails_removes_nothing() {
+    let fixture = Fixture::new();
+    let old = old_version(&fixture, "0.0.1");
+    fixture.switch("fail-pgrep");
+
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
+
+    assert!(removed.is_empty());
+    assert!(fixture.calls().contains(&"pgrep".to_owned()));
+    assert_eq!(Fixture::entries(&old), MARKED);
+}
+
+#[test]
+fn a_version_with_a_young_marker_stays_until_the_grace_period_has_passed() {
+    let fixture = Fixture::new();
+    let day = Duration::from_secs(24 * 60 * 60);
+    let old = old_version(&fixture, "0.0.1");
+    let recent = old_version(&fixture, "0.0.2");
+    age(&recent.join(".evolgit-installed"), 6 * day);
+    let just_installed = old_version(&fixture, "0.0.3");
+    age(&just_installed.join(".evolgit-installed"), Duration::ZERO);
+
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
+
+    assert_eq!(removed, ["0.0.1"]);
+    assert!(!old.exists());
+    assert_eq!(Fixture::entries(&recent), MARKED);
+    assert_eq!(Fixture::entries(&just_installed), MARKED);
+
+    // The period is the installer's to set: with one of a day, 6 days is old.
+    let removed = fixture
+        .installer("Debian", "0.1.0")
+        .with_prune_grace(day)
+        .prune(None)
+        .unwrap();
+    assert_eq!(removed, ["0.0.2"]);
+    assert_eq!(Fixture::entries(&just_installed), MARKED);
+}
+
+#[test]
+fn the_marker_age_is_the_one_of_the_marker_not_of_the_directory_or_the_agent() {
+    let fixture = Fixture::new();
+    let day = Duration::from_secs(24 * 60 * 60);
+    let young = old_version(&fixture, "0.0.1");
+    age(&young.join(".evolgit-installed"), day);
+    // Old everything else: the agent file and the directory itself.
+    age(&young.join("evolgit-agent"), 30 * day);
+    fs::File::open(&young)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - 30 * day)
+        .unwrap();
+
+    let removed = fixture.installer("Debian", "0.1.0").prune(None).unwrap();
+
+    assert!(removed.is_empty());
+    assert_eq!(Fixture::entries(&young), MARKED);
 }
