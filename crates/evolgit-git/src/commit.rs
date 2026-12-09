@@ -184,7 +184,7 @@ impl fmt::Display for CommitError {
 
 impl std::error::Error for CommitError {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommitStatus {
     Committed,
     /// Git or a hook refused; `code` is `None` when a signal ended Git.
@@ -194,6 +194,12 @@ pub enum CommitStatus {
     /// Cancel stopped the process tree. Git may have finished the commit
     /// before the signal arrived: read HEAD and the index to know.
     Cancelled,
+    /// Cancel left part of Git's process tree alive; the commit may exist.
+    CancelIncomplete,
+    /// A reword committed at this HEAD but a hook changed the tree. Nothing is undone.
+    RewordChangedTree {
+        new_head: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -207,6 +213,7 @@ pub struct CommitOutcome {
 pub struct CommitRunner {
     program: PathBuf,
     retained_limit: usize,
+    kill_program: PathBuf,
 }
 
 impl Default for CommitRunner {
@@ -214,6 +221,12 @@ impl Default for CommitRunner {
         Self {
             program: PathBuf::from("git"),
             retained_limit: 256 * 1024,
+            kill_program: Path::new(if Path::new("/bin/kill").exists() {
+                "/bin/kill"
+            } else {
+                "kill"
+            })
+            .into(),
         }
     }
 }
@@ -236,6 +249,12 @@ impl CommitRunner {
         self
     }
 
+    /// Overrides the `kill` helper Cancel signals processes with. Not exposed through IPC.
+    pub fn with_kill_program(mut self, program: PathBuf) -> Self {
+        self.kill_program = program;
+        self
+    }
+
     /// The full argument array, without the program.
     pub fn argv(&self, dir: &Path, plan: &CommitPlan) -> Result<Vec<OsString>, PlanError> {
         let commit = plan.args()?;
@@ -243,6 +262,14 @@ impl CommitRunner {
             .map(OsString::from)
             .into();
         argv.push(dir.into());
+        if !plan.co_authors.is_empty() {
+            // A configured trailer policy must not silently drop a co-author.
+            for key in ["trailer", "trailer.Co-authored-by"] {
+                for rule in ["ifexists", "ifmissing"] {
+                    argv.extend(["-c".into(), format!("{key}.{rule}=add").into()]);
+                }
+            }
+        }
         argv.extend(commit.into_iter().map(OsString::from));
         Ok(argv)
     }
@@ -279,16 +306,42 @@ impl CommitRunner {
         }
         let command = self.command(dir, plan).map_err(CommitError::Plan)?;
         let input = plan.message.clone().into_bytes();
-        let (exit, output) =
-            stream::run(command, input, cancel, self.retained_limit, &mut on_output)
-                .map_err(CommitError::Git)?;
-        let status = match exit {
+        let tip_tree = match plan.mode {
+            CommitMode::Reword => Some(self.rev_parse(dir, "HEAD^{tree}")?),
+            _ => None,
+        };
+        let (exit, output) = stream::run(
+            command,
+            input,
+            cancel,
+            self.retained_limit,
+            &self.kill_program,
+            &mut on_output,
+        )
+        .map_err(CommitError::Git)?;
+        let mut status = match exit {
             Exit::Cancelled => CommitStatus::Cancelled,
+            Exit::CancelIncomplete => CommitStatus::CancelIncomplete,
             Exit::Exited(status) if status.success() => CommitStatus::Committed,
             Exit::Exited(status) => CommitStatus::Failed {
                 code: status.code(),
             },
         };
+        // A hook can edit and stage files, changing what `--amend --only` records.
+        if let Some(before) = tip_tree.filter(|_| status == CommitStatus::Committed) {
+            if self.rev_parse(dir, "HEAD^{tree}")? != before {
+                let new_head = self.rev_parse(dir, "HEAD")?;
+                status = CommitStatus::RewordChangedTree { new_head };
+            }
+        }
         Ok(CommitOutcome { status, output })
+    }
+
+    fn rev_parse(&self, dir: &Path, rev: &str) -> Result<String, CommitError> {
+        let mut command = Command::new(&self.program);
+        command.arg("-C").arg(dir).args(["rev-parse", rev]);
+        remove_repository_environment(&mut command);
+        let output = command.output().map_err(|e| CommitError::Git(e.into()))?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 }

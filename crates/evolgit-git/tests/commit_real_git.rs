@@ -232,6 +232,33 @@ fn co_authors_and_sign_off_become_trailers() {
 }
 
 #[test]
+fn co_authors_survive_the_trailer_policy_of_the_repository() {
+    let temp = TempDir::new();
+    let repo = committed_repo(&temp.0);
+    for key in [
+        "trailer.ifexists",
+        "trailer.ifmissing",
+        "trailer.co-authored-by.ifexists",
+    ] {
+        git(&repo, &["config", key, "doNothing"]);
+    }
+    stage(&repo, "one.txt", "1\n");
+    let co_authors = vec![
+        co_author("Example User", "user@example.invalid"),
+        co_author("Other User", "other@example.invalid"),
+    ];
+    let outcome = run(
+        &repo,
+        &CommitPlan {
+            co_authors,
+            ..plan("subject")
+        },
+    );
+    assert_eq!(outcome.status, CommitStatus::Committed);
+    assert_eq!(stored_message(&repo).matches("Co-authored-by: ").count(), 2);
+}
+
+#[test]
 fn sign_off_and_trailers_are_absent_unless_requested() {
     let temp = TempDir::new();
     let repo = committed_repo(&temp.0);

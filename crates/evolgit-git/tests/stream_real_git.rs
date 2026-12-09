@@ -359,7 +359,8 @@ fn cancel_stops_the_hook_and_its_children_and_creates_no_commit() {
     hook(
         &repo,
         "pre-commit",
-        "echo $$ > .git/hook.pid\nsleep 20 &\necho $! > .git/child.pid\necho started\nwait",
+        "echo $$ > .git/hook.pid\nsleep 20 &\necho $! > .git/child.pid\n\
+         setsid sh -c 'echo $$ > .git/setsid.pid; exec sleep 20' &\nsleep 0.2\necho started\nwait",
     );
     let before = head(&repo);
     let cancel = CancelToken::new();
@@ -380,6 +381,10 @@ fn cancel_stops_the_hook_and_its_children_and_creates_no_commit() {
     let git_dir = repo.join(".git");
     assert_gone(pid_of(&git_dir.join("hook.pid")), "hook script");
     assert_gone(pid_of(&git_dir.join("child.pid")), "hook child");
+    assert_gone(
+        pid_of(&git_dir.join("setsid.pid")),
+        "worker in its own session",
+    );
     assert_eq!(head(&repo), before);
     assert_eq!(
         git_text(&repo, &["diff", "--cached", "--name-only"]),
@@ -451,6 +456,100 @@ fn cancel_escalates_to_kill_when_git_itself_ignores_termination() {
     );
     assert_gone(pid_of(&pid_file), "stand-in Git");
     assert_gone(pid_of(&child_file), "its child");
+}
+
+#[test]
+fn a_reword_whose_hook_changes_the_tree_is_not_reported_as_committed() {
+    let temp = TempDir::new();
+    let repo = repo_with_staged_file(&temp.0);
+    hook(
+        &repo,
+        "pre-commit",
+        "echo hook >> tracked.txt\ngit add tracked.txt",
+    );
+    let tree = git_text(&repo, &["rev-parse", "HEAD^{tree}"]);
+    let reword = CommitPlan {
+        mode: CommitMode::Reword,
+        ..plan("reworded")
+    };
+
+    let outcome = run(&repo, &reword, &CancelToken::new(), |_| {});
+
+    assert_ne!(git_text(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
+    assert_eq!(
+        outcome.status,
+        CommitStatus::RewordChangedTree {
+            new_head: head(&repo)
+        }
+    );
+}
+
+#[test]
+fn a_missing_kill_helper_is_an_incomplete_cancel() {
+    let temp = TempDir::new();
+    let repo = repo_with_staged_file(&temp.0);
+    hook(&repo, "pre-commit", "sleep 20 &\necho started\nwait");
+    let cancel = CancelToken::new();
+
+    let outcome = CommitRunner::new()
+        .with_kill_program(temp.0.join("no-kill"))
+        .commit(&repo, &plan("never"), &cancel, |_| cancel.cancel())
+        .unwrap();
+
+    assert_eq!(outcome.status, CommitStatus::CancelIncomplete);
+}
+
+#[test]
+fn cancel_during_the_drain_kills_a_background_worker() {
+    let temp = TempDir::new();
+    let repo = repo_with_staged_file(&temp.0);
+    hook(
+        &repo,
+        "post-commit",
+        "(while :; do echo tick >&2; sleep 0.05; done) &\necho $! > .git/child.pid",
+    );
+    let (cancel, began, mut chunks) = (CancelToken::new(), Instant::now(), 0);
+
+    let outcome = run(&repo, &plan("done"), &cancel, |_| {
+        chunks += 1;
+        if chunks == 30 {
+            cancel.cancel();
+        }
+    });
+
+    assert_eq!(outcome.status, CommitStatus::Committed);
+    assert!(
+        began.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_gone(
+        pid_of(&repo.join(".git").join("child.pid")),
+        "background worker",
+    );
+}
+
+#[test]
+fn a_slow_consumer_still_receives_every_queued_chunk() {
+    let temp = TempDir::new();
+    let repo = repo_with_staged_file(&temp.0);
+    hook(
+        &repo,
+        "pre-commit",
+        "head -c 614400 /dev/zero | tr '\\0' a >&2",
+    );
+    let mut delivered = 0;
+
+    let outcome = CommitRunner::new()
+        .with_retained_limit(1 << 20)
+        .commit(&repo, &plan("slow"), &CancelToken::new(), |chunk| {
+            thread::sleep(Duration::from_millis(80));
+            delivered += chunk.bytes.len() * usize::from(chunk.stream == OutputStream::Stderr);
+        })
+        .unwrap();
+
+    assert_eq!(outcome.status, CommitStatus::Committed);
+    assert_eq!((delivered, outcome.output.truncated), (614_400, false));
 }
 
 #[test]

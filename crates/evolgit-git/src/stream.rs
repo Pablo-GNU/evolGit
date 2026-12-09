@@ -12,7 +12,9 @@
 
 use crate::runner::GitError;
 use std::{
+    fs,
     io::{self, Read, Write},
+    path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -65,6 +67,7 @@ pub struct RetainedOutput {
 pub(crate) enum Exit {
     Exited(ExitStatus),
     Cancelled,
+    CancelIncomplete,
 }
 
 /// How often Cancel is looked at while no output arrives.
@@ -88,6 +91,7 @@ pub(crate) fn run(
     input: Vec<u8>,
     cancel: &CancelToken,
     retain: usize,
+    kill: &Path,
     on_output: &mut dyn FnMut(OutputChunk),
 ) -> Result<(Exit, RetainedOutput), GitError> {
     if cancel.is_cancelled() {
@@ -119,7 +123,7 @@ pub(crate) fn run(
     })?;
     let (sender, receiver) = mpsc::sync_channel(QUEUE);
     if let Err(error) = start_io(&mut child, input, sender) {
-        stop_tree(&mut child);
+        stop_tree(&mut child, kill);
         return Err(error.into());
     }
 
@@ -130,7 +134,7 @@ pub(crate) fn run(
     };
     loop {
         if cancel.is_cancelled() {
-            return Ok(cancelled(&mut child, &receiver, sink));
+            return Ok(cancelled(&mut child, kill, &receiver, sink));
         }
         match receiver.recv_timeout(POLL) {
             Ok(chunk) => sink.deliver(chunk),
@@ -141,11 +145,16 @@ pub(crate) fn run(
         match child.try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => {
-                drain(&receiver, &mut sink);
+                // Cancel during the drain still stops the remaining tree.
+                drain(&receiver, &mut sink, || {
+                    if cancel.is_cancelled() {
+                        stop_tree(&mut child, kill);
+                    }
+                });
                 return Ok((Exit::Exited(status), sink.retained));
             }
             Err(error) => {
-                stop_tree(&mut child);
+                stop_tree(&mut child, kill);
                 return Err(error.into());
             }
         }
@@ -210,60 +219,118 @@ fn spawn_reader(
         .map(drop)
 }
 
-/// Delivers what the readers still hold after the process ended.
-fn drain(receiver: &Receiver<OutputChunk>, sink: &mut Sink<'_>) {
+/// Delivers what the readers still hold after the process ended, calling
+/// `each_turn` per chunk. Waiting is bounded; queued chunks are delivered
+/// anyway, and `truncated` is set if some were still left.
+fn drain(receiver: &Receiver<OutputChunk>, sink: &mut Sink<'_>, mut each_turn: impl FnMut()) {
     let deadline = Instant::now() + DRAIN_TOTAL;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        each_turn();
         match receiver.recv_timeout(left.min(DRAIN_GAP)) {
             Ok(chunk) => sink.deliver(chunk),
             Err(_) => break,
         }
     }
+    receiver
+        .try_iter()
+        .take(QUEUE)
+        .for_each(|chunk| sink.deliver(chunk));
+    sink.retained.truncated |= receiver.try_recv().is_ok();
 }
 
 /// Stops the tree, then reports it as cancelled unless Git finished the commit
 /// before the signal took effect (it exited successfully).
 fn cancelled(
     child: &mut Child,
+    kill: &Path,
     receiver: &Receiver<OutputChunk>,
     mut sink: Sink<'_>,
 ) -> (Exit, RetainedOutput) {
-    let exit = match stop_tree(child) {
-        Some(status) if status.success() => Exit::Exited(status),
-        _ => Exit::Cancelled,
+    let exit = match stop_tree(child, kill) {
+        (Some(status), _) if status.success() => Exit::Exited(status),
+        (_, true) => Exit::Cancelled,
+        _ => Exit::CancelIncomplete,
     };
-    drain(receiver, &mut sink);
+    drain(receiver, &mut sink, || {});
     (exit, sink.retained)
 }
 
 /// Terminates Git and everything it started, and reaps Git. Returns its exit
-/// status when it could be read.
-fn stop_tree(child: &mut Child) -> Option<ExitStatus> {
-    signal_tree(child, false);
+/// status and whether nothing of the tree is left alive. The tree is Git's
+/// process group plus the descendants found before the first signal (a hook
+/// worker may have left the group with `setsid`).
+fn stop_tree(child: &mut Child, kill: &Path) -> (Option<ExitStatus>, bool) {
+    let mut tree = live_tree(child.id(), &[]);
+    signal_tree(child, kill, &tree, false);
     let deadline = Instant::now() + TERMINATE_GRACE;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Err(_) => break None,
             Ok(None) if Instant::now() >= deadline => {
-                signal_tree(child, true);
+                signal_tree(child, kill, &tree, true);
                 let _ = child.kill();
                 break child.wait().ok();
             }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
         }
     };
-    // Git may be gone while hook children are not: sweep the group.
-    signal_tree(child, true);
-    status
+    // Git may be gone while hook children are not: sweep the tree.
+    tree = live_tree(child.id(), &tree);
+    signal_tree(child, kill, &tree, true);
+    let mut left = live_tree(child.id(), &tree);
+    for _ in 0..100 {
+        if left.is_empty() {
+            break;
+        }
+        thread::sleep(POLL);
+        left = live_tree(child.id(), &tree);
+    }
+    (status, left.is_empty())
+}
+
+/// Live processes that are `root`, in its group, among `known`, or descend
+/// from any of them, read from `/proc` (empty where it does not exist).
+fn live_tree(root: u32, known: &[u32]) -> Vec<u32> {
+    // (pid, parent, group) of every process that is not a zombie.
+    let procs: Vec<(u32, u32, u32)> = fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+            // `pid (comm) state ppid pgrp ...`; comm may hold spaces and parentheses.
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+            let state = fields.next()?;
+            let (ppid, pgrp) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+            (state != "Z").then_some((pid, ppid, pgrp))
+        })
+        .collect();
+    let mut tree: Vec<u32> = (procs.iter())
+        .filter(|&&(pid, _, group)| pid == root || group == root || known.contains(&pid))
+        .map(|&(pid, ..)| pid)
+        .collect();
+    loop {
+        let more: Vec<_> = (procs.iter())
+            .filter(|p| tree.contains(&p.1) && !tree.contains(&p.0))
+            .map(|p| p.0)
+            .collect();
+        if more.is_empty() {
+            return tree;
+        }
+        tree.extend(more);
+    }
 }
 
 #[cfg(unix)]
-fn signal_tree(child: &Child, force: bool) {
+fn signal_tree(child: &Child, kill: &Path, tree: &[u32], force: bool) {
     let signal = if force { "KILL" } else { "TERM" };
-    let _ = Command::new("kill")
+    // Some targets may be gone already; the caller checks what is left alive.
+    let _ = Command::new(kill)
         .args(["-s", signal, "--"])
         .arg(format!("-{}", child.id()))
+        .args(tree.iter().map(u32::to_string))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -271,7 +338,7 @@ fn signal_tree(child: &Child, force: bool) {
 }
 
 #[cfg(windows)]
-fn signal_tree(child: &Child, _force: bool) {
+fn signal_tree(child: &Child, _kill: &Path, _tree: &[u32], _force: bool) {
     use std::os::windows::process::CommandExt;
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID"])
