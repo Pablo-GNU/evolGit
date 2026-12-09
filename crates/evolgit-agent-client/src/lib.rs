@@ -35,7 +35,7 @@ use std::{
     ffi::OsString,
     io, mem,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{atomic::Ordering, mpsc, Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     thread,
     time::{Duration, Instant},
 };
@@ -443,17 +443,34 @@ impl AgentClient {
             request_id,
             session,
         } = running;
+        let mut sent = 0;
         let fault = loop {
             match events.recv() {
                 Ok(Streamed::Event(line)) => match parse_event(&line, &registration.operation_id) {
-                    Ok(event) => on_event(event),
+                    Ok(event) => {
+                        if let CommitEventDto::Output { text, .. } = &event {
+                            sent += text.len();
+                            registration.backlog.0.fetch_sub(1, Ordering::SeqCst);
+                        }
+                        on_event(event);
+                    }
                     Err(fault) => break fault,
                 },
                 Ok(Streamed::Final(Ok(line))) => {
+                    // Output the client had to drop because the caller fell behind.
+                    let gap = registration.backlog.1.load(Ordering::SeqCst) > 0;
                     drop(registration);
+                    if gap {
+                        on_event(CommitEventDto::OutputCapped { limit_bytes: sent });
+                    }
                     return match parse_reply(&line, request_id) {
                         Ok(Reply::Result(value)) => match serde_json::from_value(value) {
-                            Ok(result) => {
+                            Ok(mut result) => {
+                                if let (true, CommitFinalDto::Failed { output, .. }) =
+                                    (gap, &mut result)
+                                {
+                                    output.truncated = true;
+                                }
                                 self.record_success(session);
                                 Ok(result)
                             }

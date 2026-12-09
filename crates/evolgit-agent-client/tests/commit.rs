@@ -8,7 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{self, Command},
-    sync::Arc,
+    sync::{mpsc, Arc},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -487,6 +487,58 @@ fn a_commit_of_a_handle_from_an_earlier_session_never_reaches_the_agent() {
         .map(|_| ())
         .unwrap_err();
     assert_eq!(error.code, "unknown_repository");
+}
+
+#[test]
+fn a_consumer_that_falls_behind_never_blocks_cancel_and_the_gap_is_reported() {
+    let dir = TempDir::new();
+    let emitted = dir.path("emitted");
+    let launcher = fake(
+        &dir,
+        r#"hello
+read -r commit_line
+op="$(oid "$commit_line")"
+n=0
+while [ $n -lt 2000 ]; do event "$op" "$(printf "$OUT" $n $n)"; n=$((n + 1)); done
+: > "$1"
+while read -r line; do
+  case "$line" in
+  *'"method":"cancel_commit"'*) reply "$(rid "$line")" null; reply "$(rid "$commit_line")" "$CANCELLED";;
+  esac
+done"#,
+        &[&emitted],
+    );
+    let client = Arc::new(quick(launcher));
+    let running = started(&client, "op1");
+    // Dropping `release`, also when an assertion fails, lets the consumer go.
+    let (release, gate) = mpsc::channel::<()>();
+    let waiter = {
+        let client = Arc::clone(&client);
+        thread::spawn(move || {
+            let (mut seen, mut capped, mut first) = (0, false, true);
+            let result = client.wait_commit(running, |event| {
+                if std::mem::take(&mut first) {
+                    let _ = gate.recv_timeout(Duration::from_secs(20));
+                }
+                seen += 1;
+                capped |= matches!(event, CommitEventDto::OutputCapped { .. });
+            });
+            (result, seen, capped)
+        })
+    };
+    for _ in 0..500 {
+        if emitted.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(emitted.exists(), "the reader was blocked by the consumer");
+    // The consumer has taken nothing yet and the cancel is acknowledged.
+    client.cancel_commit(&handle(), "op1").unwrap();
+    drop(release);
+    let (result, seen, capped) = waiter.join().unwrap();
+    assert!(matches!(result.unwrap(), CommitFinalDto::Cancelled { .. }));
+    assert!(seen < 2000 && capped, "{seen} events, capped: {capped}");
 }
 
 // ---- the real agent ----

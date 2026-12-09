@@ -39,7 +39,7 @@ use super::{
 /// What a token stands for: the snapshot itself (native), or the token the
 /// agent issued for it (WSL), which is never shown to the UI.
 #[derive(Clone)]
-enum Reviewed {
+pub(super) enum Reviewed {
     Native(WriteSnapshot),
     Agent(String),
 }
@@ -89,7 +89,7 @@ impl CommitState {
     /// Registers `snapshot` only while `still_open` says the repository handle exists, checked under
     /// the registry lock. `close_repository` drops the handle first and then forgets the repository's
     /// snapshots under the same lock, so a read that finished after the close can never leave one behind.
-    fn remember(
+    pub(super) fn remember(
         &self,
         repository_id: &str,
         worktree: GitPath,

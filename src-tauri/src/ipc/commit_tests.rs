@@ -17,12 +17,13 @@ use evolgit_core::RepositoryService;
 use evolgit_git::GitRunner;
 
 use super::{
+    commit::Reviewed,
     commit::{cancel_commit, commit, commit_context, commit_preview},
     dto::{
         CommitContextDto, CommitEventDto, CommitFinalDto, CommitModeDto, CommitPlanDto,
         CommitStartedDto, HeadDto, IdentityDto, OutputStreamDto, SigningDto, WorktreeDto,
     },
-    handlers::{close_repository, list_worktrees, open_repository, AppState},
+    handlers::{close_repository, list_worktrees, open_repository, AppState, Entry},
     tests::{
         assert_code, git, git_output, path_string,
         wsl::{debian, isolated_agent, unc},
@@ -686,6 +687,30 @@ fn a_wsl_path_served_natively_is_refused_and_nothing_runs() {
         String::from_utf8(git_output(&repo, &["log", "--format=%s"]).stdout).unwrap(),
         "base\n"
     );
+}
+
+/// Two reads of one worktree registered by the app in reverse order: the older
+/// agent token is then the app's current one, and it must still commit.
+#[test]
+fn a_token_registered_after_a_newer_read_still_commits() {
+    let fixture = Fixture::new(Route::Wsl);
+    let Ok(Entry::Wsl { client, remote, .. }) = fixture.state.repository(&fixture.id) else {
+        panic!("not a WSL repository");
+    };
+    let read = || client.commit_context(&remote, &fixture.root_raw).unwrap();
+    let (older, newer) = (read().snapshot_token, read().snapshot_token);
+    let path = evolgit_wire::input::decode_worktree_path(&fixture.root_raw).unwrap();
+    let register = |agent| {
+        let commits = &fixture.state.commits;
+        commits.remember(&fixture.id, path.clone(), Reviewed::Agent(agent), || Ok(()))
+    };
+    register(newer).unwrap();
+    let current = register(older).unwrap();
+    let (_, receiver) = fixture.start(plan("Current"), &current).unwrap();
+    assert!(matches!(
+        finish(&receiver).1,
+        CommitFinalDto::Committed { .. }
+    ));
 }
 
 /// The agent process dying while a hook runs: the commit ends with an explicit

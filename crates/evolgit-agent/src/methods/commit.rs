@@ -1,7 +1,7 @@
 //! The commit methods: the same `RepositoryService` code as the native route,
 //! run inside the distribution. A snapshot token is agent-side and opaque: it
 //! names the HEAD and staged set `commit_context` read, only for that
-//! repository and worktree, and a newer read of the worktree replaces it.
+//! repository and worktree, and the last few reads of a worktree stay valid.
 //! `commit` is a background request: it streams `commit/event` notifications
 //! and its response is the final outcome (`CommitFinalDto`); refusals found
 //! before anything runs (parameters, plan, token, operation id) are answered
@@ -62,7 +62,12 @@ struct CancelParams {
     operation_id: String,
 }
 
+/// Reads of one worktree that stay valid at once, so overlapping reads all keep a
+/// token; the snapshot is still checked against the repository when committing.
+const REVIEWS_KEPT: usize = 4;
+
 struct Reviewed {
+    number: u64,
     repository_id: String,
     worktree: GitPath,
     snapshot: WriteSnapshot,
@@ -116,17 +121,23 @@ impl RepositoryMethods {
         let commits = &mut self.commits;
         commits.next_token += 1;
         let token = format!("s{}", commits.next_token);
-        commits
-            .snapshots
-            .retain(|_, known| known.repository_id != repository_id || known.worktree != path);
         commits.snapshots.insert(
             token.clone(),
             Reviewed {
-                repository_id,
-                worktree: path,
+                number: commits.next_token,
+                repository_id: repository_id.clone(),
+                worktree: path.clone(),
                 snapshot: context.snapshot.clone(),
             },
         );
+        let mut reads: Vec<_> = (commits.snapshots.iter())
+            .filter(|(_, known)| known.repository_id == repository_id && known.worktree == path)
+            .map(|(token, known)| (known.number, token.clone()))
+            .collect();
+        reads.sort();
+        for (_, old) in reads.iter().take(reads.len().saturating_sub(REVIEWS_KEPT)) {
+            commits.snapshots.remove(old);
+        }
         to_value(CommitContextDto::new(context, token))
     }
 

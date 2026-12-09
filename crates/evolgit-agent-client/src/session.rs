@@ -7,7 +7,7 @@ use std::{
     io::{self, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
@@ -82,8 +82,9 @@ pub enum Streamed {
     Final(Result<Vec<u8>, Fault>),
 }
 
-/// Events queued for a commit that its caller has not taken yet; a full queue
-/// holds the reader, so the pipe fills and the agent waits.
+/// Output events queued for a commit that its caller has not taken yet. Past it
+/// the reader drops further output (and counts it) instead of waiting, so the
+/// replies behind it, a cancellation's among them, stay readable.
 const EVENT_QUEUE: usize = 256;
 
 /// A notification is a small line; a longer one is not routed.
@@ -94,8 +95,12 @@ const NOTIFICATION_PREFIX: &[u8] = br#"{"jsonrpc":"2.0","method":"commit/event""
 
 struct Operation {
     request_id: u64,
-    tx: mpsc::SyncSender<Streamed>,
+    tx: mpsc::Sender<Streamed>,
+    backlog: Backlog,
 }
+
+/// Output events sent and not yet taken, and output events dropped.
+pub type Backlog = Arc<(AtomicUsize, AtomicUsize)>;
 
 /// The commits in flight, by the operation id the caller chose.
 type Operations = Arc<Mutex<HashMap<String, Operation>>>;
@@ -109,6 +114,7 @@ pub struct Registration {
     operations: Operations,
     pub operation_id: String,
     request_id: u64,
+    pub backlog: Backlog,
 }
 
 impl Drop for Registration {
@@ -141,6 +147,13 @@ struct ResponseId {
     id: Option<u64>,
 }
 
+/// An output event, as opposed to a lock attempt or the cap notice (those are
+/// never dropped). Its text is escaped, so this cannot appear inside it.
+fn is_output(line: &[u8]) -> bool {
+    const OUTPUT: &[u8] = br#""event":"output""#;
+    line.windows(OUTPUT.len()).any(|window| window == OUTPUT)
+}
+
 /// Gives a line that belongs to a commit in flight to that commit. Anything else
 /// (and every line while no commit is in flight) is an ordinary response, which
 /// keeps the one-slot rules: output nobody asked for is still a violation.
@@ -158,8 +171,16 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
             else {
                 return false;
             };
-            map.get(&envelope.params.operation_id)
-                .map(|operation| (operation.tx.clone(), Streamed::Event(line.to_vec())))
+            let operation = map.get(&envelope.params.operation_id);
+            if let Some(operation) = operation.filter(|_| is_output(line)) {
+                let (queued, dropped) = &*operation.backlog;
+                if queued.load(Ordering::SeqCst) >= EVENT_QUEUE {
+                    dropped.fetch_add(1, Ordering::SeqCst);
+                    return true;
+                }
+                queued.fetch_add(1, Ordering::SeqCst);
+            }
+            operation.map(|operation| (operation.tx.clone(), Streamed::Event(line.to_vec())))
         } else {
             let Some(id) = serde_json::from_slice::<ResponseId>(line)
                 .ok()
@@ -176,7 +197,7 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
         }
     };
     match target {
-        // Blocks while the caller is behind; a caller that left drops the message.
+        // A caller that left drops the message.
         Some((tx, message)) => {
             let _ = tx.send(message);
             true
@@ -188,7 +209,7 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
 /// The session ended: every commit still waiting learns why.
 fn end_operations(operations: &Operations, fault: &Fault) {
     for (_, operation) in operations_of(operations).drain() {
-        let _ = operation.tx.try_send(Streamed::Final(Err(fault.copy())));
+        let _ = operation.tx.send(Streamed::Final(Err(fault.copy())));
     }
 }
 
@@ -374,18 +395,26 @@ impl Session {
         line: Vec<u8>,
     ) -> Result<Option<(mpsc::Receiver<Streamed>, Registration)>, Fault> {
         self.check_nothing_unasked()?;
-        let (tx, events) = mpsc::sync_channel(EVENT_QUEUE);
+        let (tx, events) = mpsc::channel();
+        let backlog = Backlog::default();
         {
             let mut operations = operations_of(&self.operations);
             if operations.contains_key(operation_id) {
                 return Ok(None);
             }
-            operations.insert(operation_id.to_owned(), Operation { request_id, tx });
+            let backlog = Arc::clone(&backlog);
+            let operation = Operation {
+                request_id,
+                tx,
+                backlog,
+            };
+            operations.insert(operation_id.to_owned(), operation);
         }
         let registration = Registration {
             operations: Arc::clone(&self.operations),
             operation_id: operation_id.to_owned(),
             request_id,
+            backlog,
         };
         // The reader marks the end before it tells the commits: past this point a
         // session that ended either told this commit or is seen here.
