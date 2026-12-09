@@ -10,6 +10,7 @@ const labels=[
   'Change a file right before staging','Git is busy (clears after retries)','Git is busy (stays busy)',
   'Repository deleted in a terminal','Folder is back','Network path','Watch limit reached',
   'Hook fails (pre-commit)','Hook fails (commit-msg)','Hook runs long','Hook changes files',
+  'Signing waits for a key','Signing fails',
   'Stash pop conflicts','Git is busy during stash','Stash changed in a terminal',
   'Pull request: permission denied','Pull request: already exists','Pull request: reviewers failed',
   'Pull request: push rejected','Pull request: creation failed','Pull request: title rejected',

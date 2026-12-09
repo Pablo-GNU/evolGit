@@ -18,6 +18,9 @@ const running=['Running hooks… pre-commit','Running hooks… commit-msg'];
 const failure=hook=>`${hook} failed (exit 1)`;
 const passed=sha=>`Committed ${sha} · hooks passed (pre-commit, commit-msg)`;
 const skipped=sha=>`Committed ${sha} · hooks skipped`;
+const waiting='Waiting for signing. If Git needs a passphrase or key, Cancel stops the commit.';
+const refused='Git refused the commit (exit 128)';
+const signatureError='Nothing was committed. Signing was on: check the output for the signature error.';
 
 await inChrome(async ({open,size,ev,key,call,errors})=>{
   const failures=[];
@@ -375,6 +378,54 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
       [modalAnnouncement,modalAnnouncement,modalAnnouncement]);
     await noHidden('stopped hook');
   });
+
+  for(const stop of ['Cancel','Escape'])await scenario(`signed commit waits for the signature and ${stop} stops it without committing`,async()=>{
+    const before=await history(),original=await head();
+    await demoEvent(ev,'Signing waits for a key');await stageAndDraft();
+    await enter(ev,'#commit-sign','on','change');await preview('git commit -S -F -');
+    await clearLiveRegions(ev);await activate(submit);
+    await waitText(hookStatus,waiting);
+    assert.equal(await visible(ev,'#commit-hook-consequence'),false);
+    assert.equal(await visible(ev,'#commit-hook-actions'),false);
+    assert.equal(await text('#commit-cancel'),'Cancel');
+    await commitEnabled('Commit in progress');
+    assert.equal(await history(),before);assert.deepEqual(await head(),original);
+    await noHidden('waiting for signing');
+    await announcements('waiting for signing',[...running,waiting],[modalAnnouncement,modalAnnouncement,modalAnnouncement]);
+    if(stop==='Cancel')await activate('#commit-cancel');else await key('Escape');
+    assert.equal(await modalOpen(),true,`${stop} stops the commit instead of closing the editor`);
+    assert.equal(await text(hookStatus),'Commit stopped. Nothing was committed.');
+    assert.equal(await history(),before);assert.deepEqual(await head(),original);
+    assert.deepEqual(await draftFields(),[draft,details]);
+    await commitEnabled('');
+    await announcements('stopped signing',[...running,waiting,'Commit stopped. Nothing was committed.'],
+      [modalAnnouncement,modalAnnouncement,modalAnnouncement,modalAnnouncement]);
+    await noHidden('stopped signing');
+    await key('Escape');await closedEditor();
+  });
+
+  for(const [width,height] of [[1440,900],[1024,640]])await scenario(`refused signature is a failure with in-viewport recovery at ${width}×${height}`,async()=>{
+    const before=await history(),original=await head();
+    await demoEvent(ev,'Signing fails');await stageAndDraft();
+    await enter(ev,'#commit-sign','on','change');
+    await clearLiveRegions(ev);await activate(submit);
+    await waitText(hookStatus,refused);
+    assert.equal(await text('#commit-hook-consequence'),signatureError);
+    assert.match(await text('#commit-hook-log'),/gpg failed to sign the data.*failed to write commit object/);
+    assert.equal(await history(),before);assert.deepEqual(await head(),original);
+    assert.deepEqual(await draftFields(),[draft,details]);
+    assert.equal(await text('#commit-hook-retry'),'Retry');
+    assert.equal(await visible(ev,'#commit-hook-skip'),false,'skipping hooks does not recover a signature failure');
+    await insideViewport('#commit-hook-retry');
+    await noHidden('refused signature');
+    await announcements('refused signature',[...running,waiting,`${refused} ${signatureError}`],[modalAnnouncement,modalAnnouncement,modalAnnouncement,modalAnnouncement]);
+    if(width===1440){
+      await wait(ev,650);await activate('#commit-hook-retry');
+      await waitText(feedback,'hooks passed (pre-commit, commit-msg)');
+      assert.equal(await history(),before+1);
+      await afterSuccess();
+    }
+  },width,height);
 
   await scenario('successful hook that changes files warns the user to check the commit',async()=>{
     const before=await history();

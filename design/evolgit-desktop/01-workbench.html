@@ -2346,7 +2346,7 @@
           current: '', confirming: null, undo: null, discardSerial: 0, undoEnded: false }, historyExpanded: true,
         ref: '', worktree: '', query: '', closedGroups: new Set(['Remotes', 'Tags']),
         hiddenRefs: new Set(), previousHiddenRefs: null, visibilityStatus: '',
-        commit: freshComposer(), nextHook: '', commitSerial: data.revisions.length,
+        commit: freshComposer(), nextHook: '', nextSigning: '', commitSerial: data.revisions.length,
         pr: { head: '', result: null, drafts: new Map(), records: new Map(data.pullRequest?.existing ? [[data.pullRequest.existing.head, { ...data.pullRequest.existing }]] : []),
           number: 57, next: '', conflictView: '', template: 'loaded', fetched: '12 min ago' },
         stash: { list: [...(data.stashes || [])], serial: 0, selected: null, draft: freshStashDraft(), index: stashDefaults.restoreIndex,
@@ -4306,7 +4306,7 @@
       $('commit-hook-actions').hidden = (!hook?.failed && !hook?.long) || Boolean(commit.confirming);
       $('commit-hook-stop').hidden = !hook?.long;
       $('commit-hook-retry').hidden = !hook?.failed;
-      $('commit-hook-skip').hidden = !hook?.failed || !data.hooks?.length;
+      $('commit-hook-skip').hidden = !hook?.failed || hook.signing || !data.hooks?.length;
     }
     function openComposer(mode) {
       const data = repo();
@@ -4337,10 +4337,16 @@
       if (!commitTrigger.hidden) commitOpen.focus({ preventScroll: true });
     }
     commitOpen.addEventListener('click', () => openComposer());
-    $('commit-cancel').addEventListener('click', closeComposer);
+    // While a signed commit waits for its signature, Cancel and Escape stop it instead of closing the editor.
+    function cancelComposer() {
+      const data = repo();
+      if (data?.state.commit.hookRun?.signing) stopHook(data);
+      else closeComposer();
+    }
+    $('commit-cancel').addEventListener('click', cancelComposer);
     composer.addEventListener('cancel', (event) => {
       event.preventDefault();
-      closeComposer();
+      cancelComposer();
     });
     $('commit-options').querySelector('summary').addEventListener('click', (event) => {
       event.preventDefault();
@@ -4462,7 +4468,10 @@
       const commit = state.commit;
       const outcome = state.nextHook;
       state.nextHook = '';
-      if (!hooks?.length || attempt.skip) { completeCommit(data, attempt); return; }
+      const signing = attempt.signing ? state.nextSigning : '';
+      if (signing) state.nextSigning = '';
+      const finish = (run, changed) => signing ? signCommit(data, attempt, run, signing, changed) : completeCommit(data, attempt, changed);
+      if (!hooks?.length || attempt.skip) { finish({ head: branchTip(data).sha, key }, false); return; }
       const run = { head: branchTip(data).sha, key };
       commit.hookRun = run;
       commit.hook = { lines: [] };
@@ -4489,11 +4498,29 @@
               commit.hookRun = null;
               cooldown.arm(key);
               reportHook(data, 'The branch tip changed during the hooks.', 'alert', { consequence: 'Nothing was committed' });
-            } else completeCommit(data, attempt, outcome === 'changes');
+            } else finish(run, outcome === 'changes');
           }
         }, outcome === 'long' ? 3200 : 600);
       }
       runHook(0);
+    }
+    function signCommit(data, attempt, run, signing, hookChangedFiles) {
+      const commit = data.state.commit;
+      run.signing = true;
+      commit.hookRun = run;
+      commit.hook ??= { lines: [] };
+      reportHook(data, 'Waiting for signing. If Git needs a passphrase or key, Cancel stops the commit.', 'info');
+      if (signing === 'waits') return;
+      setTimeout(() => {
+        if (commit.hookRun !== run) return;
+        if (signing === 'fails') {
+          commit.hookRun = null;
+          commit.hook.lines.push('error: gpg failed to sign the data', 'fatal: failed to write commit object');
+          cooldown.arm(run.key);
+          reportHook(data, 'Git refused the commit (exit 128)', 'alert', { failed: true, signing: true,
+            consequence: 'Nothing was committed. Signing was on: check the output for the signature error.' });
+        } else completeCommit(data, attempt, hookChangedFiles);
+      }, 600);
     }
     function stopHook(data, report = true) {
       const commit = data.state.commit;
@@ -4501,7 +4528,7 @@
       commit.hookRun = null;
       if (report && run) {
         cooldown.arm(run.key);
-        reportHook(data, 'Hook stopped. Nothing was committed.', 'alert', { long: false });
+        reportHook(data, (run.signing ? 'Commit stopped' : 'Hook stopped') + '. Nothing was committed.', 'alert', { long: false });
       }
       else commit.hook = null;
     }
@@ -4985,6 +5012,11 @@
           data.state.nextHook = outcome;
           announce(data, 'Demo: ' + label + ' on the next commit.', 'info');
         }, { needsHooks: true }]),
+      ...[['Signing waits for a key', 'waits'], ['Signing fails', 'fails']].map(([label, outcome]) =>
+        [label, (data) => {
+          data.state.nextSigning = outcome;
+          announce(data, 'Demo: ' + label + ' on the next signed commit.', 'info');
+        }]),
       ['Stash pop conflicts', (data) => {
         data.state.stash.nextConflict = true;
         announce(data, 'Demo: The next stash pop or apply will conflict.', 'info');
