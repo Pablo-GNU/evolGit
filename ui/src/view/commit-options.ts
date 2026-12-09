@@ -1,4 +1,4 @@
-import type { SigningConfigDto, TipCommitDto } from "../ipc/types";
+import type { BranchDto, SigningConfigDto, TipCommitDto } from "../ipc/types";
 import type { CommitDraft } from "./drafts";
 
 // Wording and rules of the Commit, Signing and Advanced groups of #commit-composer
@@ -76,3 +76,10 @@ export function stagedNote(draft: CommitDraft, stagedTotal: number): string | un
 export const signingDefaultLabel = (signing: SigningConfigDto) => `Follow Git configuration (signing is ${signing.gpgsign ? "on" : "off"})`;
 export const willSign = (draft: CommitDraft, signing: SigningConfigDto) =>
   draft.signing === "on" || (draft.signing === "follow" && signing.gpgsign);
+
+// What the action cooldown is keyed by with the repository tab (the board's commitKey): an amend by the commit it replaces,
+// a new commit by its branch.
+export function writeTarget(draft: CommitDraft, branch: BranchDto): { object: string; action: "commit" | "amend" } {
+  if (draft.amend) return { object: draft.amend.sha, action: "amend" };
+  return { object: branch.head.kind === "named" ? branch.head.name : branch.head.kind, action: "commit" };
+}

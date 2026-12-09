@@ -237,6 +237,8 @@ const scenarios = [
     await typeInto(ev, "#commit-message", "fix: round course progress");
     await click(ev, "#commit-submit");
     await until(ev, () => !document.querySelector("#commit-hook-skip").hidden);
+    // After a failure the same action waits 600 ms (the cooldown).
+    await ev(() => new Promise((r) => setTimeout(r, 650)));
     await click(ev, "#commit-hook-skip");
     await until(ev, () => !document.querySelector("#commit-confirm").hidden);
   }],
@@ -267,6 +269,18 @@ const scenarios = [
     await until(ev, () => !document.querySelector("#commit-trigger").hidden);
     await click(ev, "#commit-open");
     await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-hook-status")?.textContent.includes("A hook modified files"));
+  }],
+  ["commit composer, Amend with the pointer-confirmation hint showing", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-amend");
+    await ev(() => document.querySelector("#commit-submit").dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true })));
+    await until(ev, () => document.querySelector(".commit-actions [data-confirm-hint]")?.textContent === "Press again to confirm.");
+  }],
+  ["commit composer, the Skip hooks question with its hint after an early pointer yes", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-skip-hooks");
+    await ev(() => document.querySelector("#commit-confirm-skip").dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true })));
+    await until(ev, () => document.querySelector("#commit-confirm [data-confirm-hint]")?.textContent === "Press again to confirm.");
   }],
   ["commit composer, nothing staged", "", async (ev) => { await composer(ev, "/demo/clean"); }],
   ["commit composer after the hook refused", "", async (ev) => {

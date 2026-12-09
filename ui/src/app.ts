@@ -8,6 +8,7 @@ import { createMainPanel } from "./components/main-panel";
 import { createSidebar } from "./components/sidebar";
 import { renderError, renderLocationBanners } from "./components/banners";
 import { h } from "./dom";
+import { createWriteGuard, installInputGate, type WriteGuard } from "./guard";
 import { ipc } from "./ipc";
 import { parseIpcError } from "./ipc/guards";
 import type { CommitContextDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
@@ -42,9 +43,13 @@ export function startApp(root: HTMLElement) {
   // What the Commits column shows for the selected worktree: its status and the commit context the composer opens with.
   let shownStatus: WorktreeStatusDto | undefined;
   let shownContext: CommitContextDto | undefined;
+  // The write guards: the input gate sits on the whole document (M1); the cooldown and the pointer confirmation are the
+  // composer's (M2, P2/P3).
+  const guard: WriteGuard = { ...createWriteGuard(), fresh: installInputGate(document, window).fresh };
   const composer = createCommitComposer({
     api: ipc,
     drafts,
+    guard,
     onDraft: () => renderCommits(),
     onContext: (context) => { shownContext = context; renderCommits(); },
     onCommitted: (outcome) => {

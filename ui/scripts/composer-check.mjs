@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { inChrome } from "../../tests/design/lib/browser.mjs";
 import { controlLayoutIssues, enter, mouseClick, press, renderedControlIssues, settleScroll, wait, waitFor } from "../../tests/design/lib/helpers.mjs";
+import { assertConfirmHints, atCooldownBoundary } from "../../tests/design/specs/activation-assertions.mjs";
 import { assertPoliteAnnouncements, clearLiveRegions, installLiveRegions, readLiveRegions } from "../../tests/design/lib/live-regions.mjs";
 
 const page = resolve("ui/dist-mock/index.html");
@@ -330,6 +331,8 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await type(body, details);
     await key("Escape");
     await closedEditor();
+    // The refused attempt armed the cooldown of this commit: the editor does not open again for 600 ms.
+    await wait(ev, 650);
     await shortcut();
     assert.equal(await modalOpen(), true);
     assert.equal(await active(), body);
@@ -390,6 +393,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await waitText(status, "The staged changes changed");
     await waitFor(ev, () => document.querySelectorAll("#commit-staged-list li").length === 2, "the refreshed staged list");
     assert.deepEqual(await draftFields(), [draft, ""]);
+    await wait(ev, 650);
     await mouseClick(ev, call, submit);
     await closedAfterCommit();
   }, { path: "/demo/commit/stale" });
@@ -426,6 +430,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await noHidden("stopped hook");
     // Escape and Cancel close the editor while a hook runs; the commit keeps running and shows when the editor opens again.
     for (const closeWith of ["Escape", "Cancel"]) {
+      await wait(ev, 650);
       await mouseClick(ev, call, submit);
       await waitText(status, "Running hooks…");
       if (closeWith === "Escape") await key("Escape"); else await mouseClick(ev, call, cancel);
@@ -447,6 +452,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await key("Escape");
     await closedEditor();
     await waitFor(ev, () => document.querySelector("#status").textContent.startsWith("Git refused the commit (exit 1) Nothing was committed"), "the outcome on the status line");
+    await wait(ev, 650);
     await openEditor(body);
     assert.equal(await text(status), "Git refused the commit (exit 1)");
     assert.equal(await text("#commit-hook-consequence"), "Nothing was committed");
@@ -707,6 +713,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
       await layoutIssues("hook refusal");
       await announcements("hook refusal", ["Running hooks…", "Git refused the commit (exit 1) Nothing was committed"], [modalAnnouncement, modalAnnouncement]);
       await clearLiveRegions(ev);
+      await wait(ev, 650);
       await activate("#commit-hook-skip");
       assert.equal(await visible("#commit-confirm"), true);
       assert.equal(await text("#commit-skip-scope"), `${scope}.`);
@@ -758,6 +765,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.match(spoken[4], /^Another Git process is using this repository /);
     await noHidden("locked");
     await layoutIssues("locked");
+    await wait(ev, 650);
     await activate("#commit-hook-retry");
     await closedAfterCommit();
     assert.match(await text("#status"), /^Committed [0-9a-f]{7}\./);
@@ -841,6 +849,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
         // Not signing this commit goes through, and Retry runs it again.
         await enter(ev, "#commit-sign", "off", "change");
         await previewIs(" --no-gpg-sign");
+        await wait(ev, 650);
         await activate("#commit-hook-retry");
         await closedAfterCommit();
         assert.match(await text("#status"), /^Committed [0-9a-f]{7}\./);
@@ -942,6 +951,238 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await previewIs("");
   });
 
+  // ---- T12: the write guards (M1 input gate, M2 cooldown, P2/P3 pointer confirmation) -----------------------------------
+  const enterDown = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, type: "keyDown", text: "\r" };
+  const spoken = async () => (await readLiveRegions(ev)).filter(({ id }) => id === modalAnnouncement).map((entry) => entry.text);
+  const failedHook = async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Git refused the commit (exit 1)");
+  };
+
+  for (const amending of [true, false]) {
+    await scenario(amending ? "Amend rejects each early pointer click but accepts a fresh Enter" : "an ordinary Commit accepts an immediate pointer click", async () => {
+      await openEditor();
+      await type(subject, draft);
+      await type(body, details);
+      await clearLiveRegions(ev);
+      if (amending) {
+        await mouseClick(ev, call, rowOf("#commit-amend"));
+        assert.equal(await text(submit), "Amend commit");
+        for (const attempt of [1, 2]) {
+          await mouseClick(ev, call, submit);
+          assert.equal(await modalOpen(), true, "the early click did not commit");
+          assert.equal(await visible(status), false, "nothing started");
+          await assertConfirmHints(ev, attempt, `early Amend click ${attempt}`);
+        }
+        await activate(submit);
+        await closedAfterCommit();
+        assert.match(await text("#status"), /^Amended 0123456 → /);
+      } else {
+        await mouseClick(ev, call, submit);
+        await closedAfterCommit();
+        assert.match(await text("#status"), /^Committed [0-9a-f]{7}\./);
+      }
+    });
+  }
+
+  await scenario("an amend accepts a pointer click once the 600 ms have passed, and turning Amend off clears the hint", async () => {
+    await openEditor();
+    await mouseClick(ev, call, rowOf("#commit-amend"));
+    await mouseClick(ev, call, submit);
+    assert.equal(await text("#commit-actions [data-confirm-hint], .commit-actions [data-confirm-hint]"), "Press again to confirm.");
+    await mouseClick(ev, call, rowOf("#commit-amend"));
+    assert.equal(await ev(() => document.querySelector(".commit-actions [data-confirm-hint]").textContent), "", "turning Amend off clears the hint");
+    await mouseClick(ev, call, rowOf("#commit-amend"));
+    await wait(ev, 650);
+    await mouseClick(ev, call, submit);
+    await closedAfterCommit();
+  });
+
+  await scenario("the editor guards a reopened amend too: the first pointer click after opening does not commit", async () => {
+    await openEditor();
+    await click("#commit-amend");
+    await key("Escape");
+    await closedEditor();
+    await openEditor(body);
+    assert.equal(await checked("#commit-amend"), true);
+    await mouseClick(ev, call, submit);
+    assert.equal(await modalOpen(), true);
+    assert.equal(await ev(() => document.querySelector(".commit-actions [data-confirm-hint]").textContent), "Press again to confirm.");
+  });
+
+  await scenario("after a failure Retry and Commit without hooks… wait out the cooldown, and a pointer yes needs a second press", async () => {
+    await failedHook();
+    await clearLiveRegions(ev);
+    await mouseClick(ev, call, "#commit-hook-retry");
+    assert.equal(await text(status), "Git refused the commit (exit 1)");
+    await announcements("early Retry", [], []);
+    await activate("#commit-hook-skip");
+    assert.equal(await visible("#commit-confirm"), false, "early Skip recovery cannot open the question");
+    await announcements("early Skip recovery", [], []);
+    await wait(ev, 650);
+    await activate("#commit-hook-skip");
+    assert.equal(await visible("#commit-confirm"), true);
+    assert.equal(await checked("#commit-skip-hooks"), false);
+    await clearLiveRegions(ev);
+    for (const attempt of [1, 2]) {
+      await mouseClick(ev, call, "#commit-confirm-skip");
+      assert.equal(await visible("#commit-confirm"), true, `early pointer yes ${attempt} did not skip the hooks`);
+      assert.equal(await modalOpen(), true);
+      await assertConfirmHints(ev, attempt, `early Commit without hooks click ${attempt}`);
+    }
+    await activate("#commit-confirm-skip");
+    await closedAfterCommit();
+    assert.match(await text("#status"), /^Committed [0-9a-f]{7} · hooks skipped\./, "a fresh Enter commits at once, without the hooks");
+  }, { path: "/demo/commit/hook" });
+
+  await scenario("a retry after the cooldown runs the commit again", async () => {
+    await failedHook();
+    await wait(ev, 650);
+    await clearLiveRegions(ev);
+    await mouseClick(ev, call, "#commit-hook-retry");
+    await waitFor(ev, () => document.querySelector("#commit-hook-status").textContent.includes("Running hooks…") || document.querySelector("#commit-hook-log").textContent.includes("lint"), "the retry to run");
+    await waitText(status, "Git refused the commit (exit 1)");
+    assert.deepEqual((await spoken()).slice(0, 1), ["Running hooks…"]);
+  }, { path: "/demo/commit/hook" });
+
+  await scenario("the cooldown ends exactly 600 ms after the failure", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await atCooldownBoundary(ev, async (setNow) => {
+      await mouseClick(ev, call, submit);
+      await waitText(status, "Git refused the commit (exit 1)");
+      await clearLiveRegions(ev);
+      await setNow(599);
+      await activate("#commit-hook-retry");
+      await announcements("Retry at 599 ms", [], []);
+      assert.equal(await text(status), "Git refused the commit (exit 1)");
+      await setNow(600);
+      await activate("#commit-hook-retry");
+      await waitFor(ev, () => document.querySelector("#commit-hook-status").textContent.includes("Running hooks…") || document.querySelector("#commit-hook-log").textContent.includes("lint"), "the retry at 600 ms to run");
+      assert.deepEqual((await spoken()).slice(0, 1), ["Running hooks…"]);
+    });
+  }, { path: "/demo/commit/hook" });
+
+  await scenario("a refused attempt holds back the same action on every route for 600 ms: Commit, Ctrl+Enter and the trigger", async () => {
+    await openEditor();
+    await activate(submit);
+    await commitEnabled("Enter a commit subject");
+    await type(subject, draft);
+    await clearLiveRegions(ev);
+    await key("Enter", 2);
+    await mouseClick(ev, call, submit);
+    await announcements("held back by the cooldown", [], []);
+    assert.equal(await visible(status), false, "nothing started");
+    assert.equal(await modalOpen(), true);
+    await key("Escape");
+    await closedEditor();
+    await mouseClick(ev, call, opener);
+    assert.equal(await modalOpen(), false, "the trigger waits too");
+    await key("Enter", 2);
+    assert.equal(await modalOpen(), false, "so does Ctrl+Enter");
+    await wait(ev, 650);
+    await key("Enter", 2);
+    assert.equal(await modalOpen(), true);
+    assert.equal(await active(), body);
+  });
+
+  await scenario("the cooldown of a commit does not hold back an amend: each has its own key", async () => {
+    await openEditor();
+    await activate(submit);
+    await commitEnabled("Enter a commit subject");
+    await click("#commit-amend");
+    await activate(submit);
+    await closedAfterCommit();
+    assert.match(await text("#status"), /^Amended /);
+  });
+
+  await scenario("Stop starts the cooldown too", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Running hooks…");
+    await activate("#commit-hook-stop");
+    await waitText(status, "Hook stopped. Nothing was committed.");
+    await clearLiveRegions(ev);
+    await activate(submit);
+    await announcements("Commit during the cooldown after Stop", [], []);
+    assert.equal(await text(status), "Hook stopped. Nothing was committed.");
+    await wait(ev, 650);
+    await activate(submit);
+    await waitText(status, "Running hooks…");
+  }, { path: "/demo/commit/slow" });
+
+  await scenario("the Skip hooks question guards a pointer yes for 600 ms, and never guards Cancel", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, rowOf("#commit-skip-hooks"));
+    assert.equal(await visible("#commit-confirm"), true);
+    assert.equal(await active(), "#commit-confirm-skip");
+    await clearLiveRegions(ev);
+    await mouseClick(ev, call, "#commit-confirm-skip");
+    assert.equal(await visible("#commit-confirm"), true, "an early pointer yes does not skip the hooks");
+    assert.equal(await checked("#commit-skip-hooks"), true, "the box stays checked while the question is open");
+    await assertConfirmHints(ev, 1, "early Skip hooks click");
+    await mouseClick(ev, call, "#commit-cancel-skip");
+    assert.equal(await visible("#commit-confirm"), false, "Cancel answers at once");
+    assert.equal(await checked("#commit-skip-hooks"), false);
+    await mouseClick(ev, call, rowOf("#commit-skip-hooks"));
+    await wait(ev, 650);
+    await mouseClick(ev, call, "#commit-confirm-skip");
+    assert.equal(await visible("#commit-confirm"), false, "a pointer yes after the guard is accepted");
+    assert.equal(await checked("#commit-skip-hooks"), true);
+  });
+
+  await scenario("Cancel and Escape are never guarded", async () => {
+    await openEditor();
+    await mouseClick(ev, call, cancel);
+    await closedEditor();
+    await openEditor();
+    await key("Escape");
+    await closedEditor();
+  });
+
+  await scenario("held keys do not activate write controls, and a fresh Enter does", async () => {
+    await failedHook();
+    await wait(ev, 650);
+    await clearLiveRegions(ev);
+    await focus("#commit-hook-retry");
+    await call("Input.dispatchKeyEvent", { ...enterDown, autoRepeat: true });
+    await call("Input.dispatchKeyEvent", { ...enterDown, type: "keyUp", text: "" });
+    await announcements("held Enter on Retry", [], []);
+    assert.equal(await text(status), "Git refused the commit (exit 1)");
+    // Space went down on Cancel and is released on Retry.
+    const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
+    await focus(cancel);
+    await call("Input.dispatchKeyEvent", { ...space, type: "rawKeyDown" });
+    await focus("#commit-hook-retry");
+    await call("Input.dispatchKeyEvent", { ...space, type: "keyUp" });
+    await announcements("Space released on another control", [], []);
+    assert.equal(await text(status), "Git refused the commit (exit 1)");
+    await key("Enter");
+    await waitFor(ev, () => document.querySelector("#commit-hook-status").textContent.includes("Running hooks…") || document.querySelector("#commit-hook-log").textContent.includes("lint"), "the fresh Enter to retry");
+    assert.deepEqual((await spoken()).slice(0, 1), ["Running hooks…"]);
+  }, { path: "/demo/commit/hook" });
+
+  await scenario("a held Enter in Subject or a held Ctrl+Enter does not commit, and a fresh Ctrl+Enter commits once", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await clearLiveRegions(ev);
+    await focus(subject);
+    await call("Input.dispatchKeyEvent", { ...enterDown, autoRepeat: true });
+    await call("Input.dispatchKeyEvent", { ...enterDown, autoRepeat: true, modifiers: 2 });
+    await call("Input.dispatchKeyEvent", { ...enterDown, type: "keyUp", text: "" });
+    await announcements("held Enter and Ctrl+Enter", [], []);
+    assert.equal(await visible(status), false, "nothing started");
+    await key("Enter", 2);
+    await waitText(status, "Running hooks…");
+    await call("Input.dispatchKeyEvent", { ...enterDown, autoRepeat: true, modifiers: 2 });
+    await call("Input.dispatchKeyEvent", { ...enterDown, type: "keyUp", text: "" });
+    assert.deepEqual(await spoken(), ["Running hooks…"], "a held Ctrl+Enter does not say 'Commit in progress' again");
+  }, { path: "/demo/commit/slow" });
+
   const modalStates = ["open", "local amend", "published amend", "skip confirmation", "hook running", "hook refusal", "recovery question", "Advanced open", "Command open"];
   for (const [width, height, minBody] of [[1440, 900, 200], [1024, 640, 100]]) {
     for (const state of modalStates) {
@@ -970,6 +1211,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
           await waitText(status, "Git refused the commit (exit 1)");
           if (state === "hook refusal") for (const selector of ["#commit-hook-retry", "#commit-hook-skip"]) await insideViewport(selector);
           else {
+            await wait(ev, 650);
             await click("#commit-hook-skip");
             assert.match(await text("#commit-confirm"), /^Skip hooks for this commit\?/);
           }

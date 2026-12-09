@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { SigningConfigDto, TipCommitDto } from "../ipc/types";
+import type { BranchDto, SigningConfigDto, TipCommitDto } from "../ipc/types";
 import {
-  amendCard, askWithoutHooks, enableAmend, signingDefaultLabel, skipHelp, stagedNote, submitLabel, willSign, withoutAmend, resolveSkip, setSkip,
+  amendCard, askWithoutHooks, enableAmend, signingDefaultLabel, skipHelp, stagedNote, submitLabel, willSign, withoutAmend, resolveSkip, setSkip, writeTarget,
 } from "./commit-options";
 import { emptyDraft, type CommitDraft } from "./drafts";
 
@@ -119,5 +119,19 @@ describe("Signing", () => {
     expect(willSign(draft({ signing: "off" }), signing(true))).toBe(false);
     expect(willSign(draft(), signing(true))).toBe(true);
     expect(willSign(draft(), signing(false))).toBe(false);
+  });
+});
+
+describe("what the cooldown is keyed by", () => {
+  const named: BranchDto = { head: { kind: "named", name: "feature/course-progress" } };
+  it("a new commit is keyed by its branch and the action commit", () => {
+    expect(writeTarget(draft(), named)).toEqual({ object: "feature/course-progress", action: "commit" });
+  });
+  it("an amend is keyed by the commit it replaces and the action amend, whatever the branch", () => {
+    expect(writeTarget(draft({ amend: { sha: "0123456789abcdef", stash: draft() } }), named)).toEqual({ object: "0123456789abcdef", action: "amend" });
+  });
+  it("a branch without a name is keyed by its kind", () => {
+    expect(writeTarget(draft(), { head: { kind: "detached" } })).toEqual({ object: "detached", action: "commit" });
+    expect(writeTarget(draft(), { head: { kind: "unknown" } })).toEqual({ object: "unknown", action: "commit" });
   });
 });

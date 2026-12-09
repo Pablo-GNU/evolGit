@@ -4,7 +4,9 @@ import type { CommitContextDto, CommitEventDto } from "../ipc/types";
 import { avatarBadge } from "../view/avatar";
 import {
   amendCard, askWithoutHooks, enableAmend, resolveSkip, setSkip, shortSha, type SkipChange, signingDefaultLabel, skipHelp, stagedNote, submitLabel, willSign, withoutAmend,
+  writeTarget,
 } from "../view/commit-options";
+import type { WriteGuard, CooldownKey } from "../guard";
 import { isCommitShortcut } from "../view/commits";
 import {
   commitBlocked, commitOutcome, commitPlan, effectiveAllowEmpty, errorOutcome, parseCoAuthor, runningView, stagedRows, subjectCounter,
@@ -19,6 +21,8 @@ export interface ComposerSession { repositoryId: string; worktreeRaw: string; co
 export interface ComposerDeps {
   api: Pick<IpcClient, "commitContext" | "commitPreview" | "commit" | "cancelCommit">;
   drafts: DraftStore;
+  // The write guards: the cooldown after a failure, the pointer confirmation, and the input gate's fresh keydowns.
+  guard: WriteGuard;
   // The draft changed: the trigger shows its subject.
   onDraft: () => void;
   // The staged changes were read again (a stale snapshot): the Commits column shows the new count.
@@ -33,6 +37,8 @@ export interface ComposerDeps {
 // the wait for the index lock, if any.
 interface Run {
   session: ComposerSession; operationId?: string; stopping: boolean; attempt: Omit<Attempt, "log">; log: HookLog; lock: string | undefined;
+  // The cooldown this attempt arms when it fails or is stopped.
+  key: CooldownKey;
 }
 
 const coAuthorFormat = "Enter a name and email: Name <email>.";
@@ -44,7 +50,8 @@ const previewSubject = "Preview";
 // Signing, Advanced, the hook states over the streamed output (Stop, Retry, Commit without hooks…), the Command disclosure,
 // Cancel and the primary button. The write guards and the Settings come with T12–T13.
 export function createCommitComposer(deps: ComposerDeps) {
-  const { api, drafts } = deps;
+  const { api, drafts, guard } = deps;
+  const { cooldown, confirmations } = guard;
   let session: ComposerSession | undefined;
   let opener: HTMLElement | undefined;
   let running: Run | undefined;
@@ -87,12 +94,15 @@ export function createCommitComposer(deps: ComposerDeps) {
     h("label", { class: "commit-check" }, amendInput, "Amend previous commit"), amendReason, amendTarget,
     h("label", { class: "commit-check" }, skipInput, "Skip pre-commit and commit-msg hooks"), skipHelpNote);
   const confirmRewrite = h("span", { id: "commit-confirm-rewrite", hidden: true }, "; post-rewrite still runs when amending");
-  const confirmSkip = h("button", { type: "button", class: "control outline", id: "commit-confirm-skip", "aria-describedby": "commit-skip-scope" }, "Skip hooks");
-  const cancelSkip = h("button", { type: "button", class: "control", id: "commit-cancel-skip" }, "Cancel");
+  const confirmSkip = h("button", {
+    type: "button", class: "control outline", id: "commit-confirm-skip", "data-write": "", "aria-describedby": "commit-skip-scope",
+    onclick: (event: Event) => answerSkip(event, true),
+  }, "Skip hooks");
+  const cancelSkip = h("button", { type: "button", class: "control", id: "commit-cancel-skip", onclick: (event: Event) => answerSkip(event, false) }, "Cancel");
   const confirm = h("div", { class: "commit-inline", id: "commit-confirm", hidden: true },
     h("div", {}, h("strong", {}, "Skip hooks for this commit?"),
       h("p", { class: "meta", id: "commit-skip-scope" }, "Skip pre-commit and commit-msg hooks. prepare-commit-msg and post-commit still run", confirmRewrite, ".")),
-    confirmSkip, cancelSkip);
+    confirmSkip, cancelSkip, h("span", { class: "meta", role: "status", "data-confirm-hint": "" }));
   const signOffInput = h("input", { id: "commit-signoff", type: "checkbox" });
   const signDefault = h("option", { value: "follow", id: "commit-sign-default" });
   const signSelect = h("select", { id: "commit-sign" },
@@ -110,9 +120,9 @@ export function createCommitComposer(deps: ComposerDeps) {
   const hookStatus = h("p", { class: "status-note", id: "commit-hook-status", hidden: true });
   const hookConsequence = h("p", { id: "commit-hook-consequence", hidden: true });
   const stopButton = h("button", { type: "button", class: "control outline", id: "commit-hook-stop", hidden: true, onclick: () => stopClick() }, "Stop");
-  const retryButton = h("button", { type: "button", class: "control outline", id: "commit-hook-retry", hidden: true, onclick: () => retryClick() }, "Retry");
+  const retryButton = h("button", { type: "button", class: "control outline", id: "commit-hook-retry", "data-write": "", hidden: true, onclick: (event: Event) => retryClick(event) }, "Retry");
   const withoutHooksButton = h("button", {
-    type: "button", class: "control", id: "commit-hook-skip", "aria-describedby": "commit-skip-help", hidden: true, onclick: () => withoutHooksClick(),
+    type: "button", class: "control", id: "commit-hook-skip", "data-write": "", "aria-describedby": "commit-skip-help", hidden: true, onclick: () => withoutHooksClick(),
   }, "Commit without hooks…");
   const hookActions = h("div", { class: "commit-inline", id: "commit-hook-actions", hidden: true }, stopButton, retryButton, withoutHooksButton);
   const hookLog = h("pre", { id: "commit-hook-log", role: "log", "aria-label": "Hook output", "aria-live": "off", tabindex: "0" });
@@ -124,8 +134,10 @@ export function createCommitComposer(deps: ComposerDeps) {
   const cancel = h("button", { type: "button", class: "control outline", id: "commit-cancel", onclick: () => requestClose() }, "Cancel");
   const submit = h("button", {
     type: "submit", class: "control primary", id: "commit-submit", "aria-keyshortcuts": "Control+Enter",
-    "aria-describedby": "commit-blocked", title: "Ctrl+Enter",
+    "aria-describedby": "commit-blocked", title: "Ctrl+Enter", onclick: (event: Event) => clickSubmit(event),
   }, "Commit");
+  // The footer's actions own the pointer confirmation of an amend: its hint is announced here (the board's .commit-actions).
+  const actions = h("div", { class: "commit-actions" }, h("span", { class: "meta", role: "status", "data-confirm-hint": "" }), cancel, submit);
 
   const form = h("form", { id: "commit-form" },
     h("header", { class: "dialog-head" }, h("h2", { id: "commit-title" }, "Commit")),
@@ -149,7 +161,7 @@ export function createCommitComposer(deps: ComposerDeps) {
       announcement,
       h("div", { class: "commit-hook-feedback" }, hookStatus, hookConsequence, hookActions, hooks),
       blocked, commandDetails,
-      h("div", { class: "commit-actions" }, cancel, submit)));
+      actions));
   const element = h("dialog", { id: "commit-composer", "aria-labelledby": "commit-title" }, form);
 
   const draft = (): CommitDraft => (session ? drafts.get(session.repositoryId) : emptyDraft());
@@ -166,6 +178,16 @@ export function createCommitComposer(deps: ComposerDeps) {
     render();
   }
   const say = (text: string) => announcement.replaceChildren(text);
+  // The cooldown key of the commit or amend the draft would make (the board's commitKey).
+  const writeKey = (from: ComposerSession) => {
+    const target = writeTarget(drafts.get(from.repositoryId), from.context.branch);
+    return cooldown.key(from.repositoryId, target.object, target.action);
+  };
+  const currentKey = (): CooldownKey | undefined => (session ? writeKey(session) : undefined);
+  const isBlocked = () => { const key = currentKey(); return key !== undefined && cooldown.blocked(key); };
+  // An amend rewrites history: a pointer click in the first 600 ms after Amend was turned on or the editor opened does not count.
+  const confirmAmend = (event: Event) => draft().amend === null || confirmations.confirm(event as MouseEvent, actions, actions);
+  const clearHint = (scope: Element) => { const hint = scope.querySelector("[data-confirm-hint]"); if (hint) hint.textContent = ""; };
   const statusIcon = (kind: "check" | "alert" | "info" | "terminal") =>
     (kind === "check" ? checkIcon() : kind === "alert" ? alertIcon() : kind === "terminal" ? terminalIcon() : infoIcon());
 
@@ -297,6 +319,8 @@ export function createCommitComposer(deps: ComposerDeps) {
 
   function open(from: HTMLElement, next: ComposerSession) {
     if (element.open) return;
+    // After a failure the same repository, object and action waits, whatever the route that opens the editor.
+    if (cooldown.blocked(writeKey(next))) return;
     session = { ...next };
     opener = from;
     if (outcomeOf !== next.repositoryId) { outcome = undefined; outcomeOf = next.repositoryId; }
@@ -308,6 +332,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     // The browser restores focus to the element that had it when the modal opened.
     from.focus({ preventScroll: true });
     element.showModal();
+    confirmations.arm(actions, actions);
     (draft().subject.trim() ? body : subject).focus({ preventScroll: true });
     syncScroll();
     void loadPreview();
@@ -329,6 +354,7 @@ export function createCommitComposer(deps: ComposerDeps) {
   async function stop(run: Run) {
     if (run.stopping) return;
     run.stopping = true;
+    cooldown.arm(run.key);
     render();
     say("Stopping the commit…");
     if (run.operationId) await sendCancel(run, run.operationId);
@@ -368,6 +394,8 @@ export function createCommitComposer(deps: ComposerDeps) {
       deps.onCommitted(result);
       return;
     }
+    // A failure, a refusal or a stop: the same action waits before it can be tried again.
+    cooldown.arm(run.key);
     outcome = result;
     renderCoAuthors();
     render();
@@ -398,6 +426,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     const run: Run = {
       session, stopping: false, log: emptyLog(), lock: undefined,
       attempt: { amendedFrom: current.amend ? shortSha(current.amend.sha) : undefined, signed, skipHooks: current.skip },
+      key: writeKey(session),
     };
     running = run;
     outcome = undefined;
@@ -419,10 +448,17 @@ export function createCommitComposer(deps: ComposerDeps) {
     if (run.stopping) await sendCancel(run, run.operationId);
   }
   function submitCommit() {
-    if (!session || !element.open) return;
+    if (!session || !element.open || isBlocked()) return;
     const reason = blockedReason();
-    if (reason) say(reason);
-    else void start();
+    if (reason) {
+      // A refused attempt counts as a failure: the same action waits, and the reason is announced.
+      cooldown.arm(writeKey(session));
+      say(reason);
+    } else void start();
+  }
+  function clickSubmit(event: Event) {
+    if (isBlocked()) { event.preventDefault(); return; }
+    confirmAmend(event);
   }
   form.addEventListener("submit", (event) => { event.preventDefault(); submitCommit(); });
 
@@ -466,7 +502,10 @@ export function createCommitComposer(deps: ComposerDeps) {
     render();
     if (skip) {
       // Asking about the hooks puts focus on the answer, as the board does.
-      if (next.confirming) confirmSkip.focus({ preventScroll: true });
+      if (next.confirming) {
+        confirmations.arm(confirm, confirm);
+        confirmSkip.focus({ preventScroll: true });
+      }
       if (skip.announcement) say(skip.announcement);
     }
     void loadPreview();
@@ -475,9 +514,14 @@ export function createCommitComposer(deps: ComposerDeps) {
     const target = event.target;
     if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
     switch (target.id) {
-      case "commit-amend":
-        change((next) => (target instanceof HTMLInputElement && target.checked ? enableAmend(next, session?.context.tip) : withoutAmend(next)));
+      case "commit-amend": {
+        const turnedOn = target instanceof HTMLInputElement && target.checked;
+        change((next) => (turnedOn ? enableAmend(next, session?.context.tip) : withoutAmend(next)));
+        // Turning Amend on starts the pointer guard of the primary button; turning it off clears its hint.
+        if (turnedOn && draft().amend !== null) confirmations.arm(actions, actions);
+        else if (!turnedOn) clearHint(actions);
         break;
+      }
       case "commit-amend-mode": change((next) => ({ ...next, reword: target.value === "reword" })); break;
       case "commit-reset-author": change((next) => ({ ...next, resetAuthor: target instanceof HTMLInputElement && target.checked })); break;
       case "commit-skip-hooks":
@@ -493,18 +537,20 @@ export function createCommitComposer(deps: ComposerDeps) {
     event.preventDefault();
     if (!running) edit((next) => { next.advanced = !next.advanced; });
   });
-  for (const [button, confirmed] of [[confirmSkip, true], [cancelSkip, false]] as const) {
-    button.addEventListener("click", () => {
-      if (!session || running || draft().confirming === "") return;
-      const result = resolveSkip(draft(), confirmed);
-      save(result.draft);
-      submit.focus({ preventScroll: true });
-      render();
-      if (result.announcement) say(result.announcement);
-      void loadPreview();
-      // A yes to "Commit without hooks…" commits at once.
-      if (result.submit) submitCommit();
-    });
+  // The answer to the Skip hooks question. A yes is guarded: it needs a fresh pointer press, and after a failure the
+  // cooldown of "Commit without hooks…" applies. Cancel is never guarded.
+  function answerSkip(event: Event, confirmed: boolean) {
+    const intent = draft().confirming;
+    if (!session || running || intent === "") return;
+    if (confirmed && ((intent === "commit" && isBlocked()) || !confirmations.confirm(event as MouseEvent, confirm, confirm))) return;
+    const result = resolveSkip(draft(), confirmed);
+    save(result.draft);
+    submit.focus({ preventScroll: true });
+    render();
+    if (result.announcement) say(result.announcement);
+    void loadPreview();
+    // A yes to "Commit without hooks…" commits at once.
+    if (result.submit) submitCommit();
   }
   // Stop stops the running commit (the board moves focus to the primary button, since Stop goes away).
   function stopClick() {
@@ -512,17 +558,18 @@ export function createCommitComposer(deps: ComposerDeps) {
     submit.focus({ preventScroll: true });
     void stop(running);
   }
-  function retryClick() {
-    if (running) return;
+  function retryClick(event: Event) {
+    if (running || isBlocked() || !confirmAmend(event)) return;
     submit.focus({ preventScroll: true });
     submitCommit();
   }
   // "Commit without hooks…" asks the question of Skip hooks without checking the box; a yes commits at once.
   function withoutHooksClick() {
-    if (!session || running) return;
+    if (!session || running || isBlocked()) return;
     const result = askWithoutHooks(draft());
     save(result.draft);
     render();
+    confirmations.arm(confirm, confirm);
     confirmSkip.focus({ preventScroll: true });
     if (result.announcement) say(result.announcement);
   }
@@ -537,7 +584,8 @@ export function createCommitComposer(deps: ComposerDeps) {
     if (event.key !== "Enter" || event.isComposing) return;
     if (isCommitShortcut(event)) {
       event.preventDefault();
-      form.requestSubmit();
+      // Only a fresh press commits: a held Ctrl+Enter does not repeat.
+      if (guard.fresh(event)) form.requestSubmit();
     } else if (event.target === coAuthor) {
       event.preventDefault();
       addCoAuthor();

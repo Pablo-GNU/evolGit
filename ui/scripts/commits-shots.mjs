@@ -37,7 +37,7 @@ const optionParts = ["[aria-labelledby=\"commit-actions-title\"]", "#commit-acti
 // The hook feedback of the footer and what sits around it.
 const hookParts = [".commit-footer", ".commit-hook-feedback", "#commit-hook-status", "#commit-hook-status .icon", "#commit-hook-consequence", "#commit-hook-actions",
   "#commit-hook-stop", "#commit-hook-retry", "#commit-hook-skip", "#commit-hooks", "#commit-hook-log", "#commit-confirm", "#commit-confirm-skip", "#commit-cancel-skip",
-  "#commit-blocked", "#commit-command-details", ".commit-actions", "#commit-cancel", "#commit-submit"];
+  "#commit-blocked", "#commit-command-details", ".commit-actions", ".commit-actions [data-confirm-hint]", "#commit-confirm [data-confirm-hint]", "#commit-cancel", "#commit-submit"];
 // App path and the board's demo event that lead to the same state, and what to do once the composer is open.
 const hookStates = [
   { name: "running", path: "/demo/commit/slow", demo: "Hook runs long", waitMs: 3800, ready: () => !document.querySelector("#commit-hook-stop").hidden },
@@ -145,7 +145,7 @@ await inChrome(async ({ open, size, ev, call }) => {
       await ev(draftIn);
       await ev(() => document.querySelector("#commit-submit").click());
       for (let i = 0; i < 80 && !(await ev(state.ready)); i++) await wait(50);
-      if (state.then === "question") { await ev(() => document.querySelector("#commit-hook-skip").click()); await wait(200); }
+      if (state.then === "question") { await wait(700); await ev(() => document.querySelector("#commit-hook-skip").click()); await wait(200); }
       await wait(200);
       const appHooks = await ev(measure, hookParts, props);
       await shot(`app-${theme}-composer-hooks-${state.name}`);
