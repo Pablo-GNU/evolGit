@@ -2,6 +2,7 @@ import { createCommitComposer } from "./components/commit-composer";
 import { createCommitsColumn } from "./components/commits";
 import { createEnableDialog } from "./components/enable-dialog";
 import { createEnvironmentsView } from "./components/environments";
+import { createCommitSettingsGroup } from "./components/commit-settings";
 import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
 import { createMainPanel } from "./components/main-panel";
@@ -15,6 +16,7 @@ import type { CommitContextDto, IpcError, RepositoryDto, WorktreeDto, WorktreeSt
 import { environmentLabel } from "./view/environments";
 import { changeSummary } from "./view/status";
 import { commitContextErrorBanner, commitsModel, isCommitShortcut } from "./view/commits";
+import { createCommitSettings, draftDefaults } from "./view/commit-settings";
 import { createDraftStore } from "./view/drafts";
 import { errorMessage, locationBanners } from "./view/messages";
 import { directoryName, initialSelection, worktreeItems } from "./view/worktrees";
@@ -38,8 +40,10 @@ export function startApp(root: HTMLElement) {
   });
   const sidebar = createSidebar((key) => void select(key));
   const panel = createMainPanel();
-  // Drafts are in memory only; the composer writes them and T13 owns the remaining settings (D14).
-  const drafts = createDraftStore();
+  // Drafts are in memory only; the composer writes them (D14).
+  // The Commits settings, in memory for the session only (Q6): Settings writes them, the composer and new drafts read them.
+  const commitSettings = createCommitSettings();
+  const drafts = createDraftStore(() => draftDefaults(commitSettings.get()));
   // What the Commits column shows for the selected worktree: its status and the commit context the composer opens with.
   let shownStatus: WorktreeStatusDto | undefined;
   let shownContext: CommitContextDto | undefined;
@@ -49,6 +53,7 @@ export function startApp(root: HTMLElement) {
   const composer = createCommitComposer({
     api: ipc,
     drafts,
+    settings: commitSettings.get,
     guard,
     onDraft: () => renderCommits(),
     onContext: (context) => { shownContext = context; renderCommits(); },
@@ -76,7 +81,9 @@ export function startApp(root: HTMLElement) {
       renderNotes();
     },
   });
-  const settings = createSettings({ section: environments.element, onOpen: () => void environments.refresh() });
+  const settings = createSettings({
+    section: environments.element, git: createCommitSettingsGroup(commitSettings).element, onOpen: () => void environments.refresh(),
+  });
   const workspace = h("div", { class: "workspace" }, sidebar.element, commits.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(

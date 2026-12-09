@@ -208,6 +208,18 @@ ul { padding: 0; list-style: none; }
 .category-rail button:hover { background: var(--raised); }
 .category-rail button[aria-current="true"] { background: var(--selection); border-inline-start: 2px solid var(--text); padding-inline-start: 9px; font-weight: 650; }
 .category-rail .icon { color: var(--muted); }
+.setting-input { min-width: 0; max-width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid var(--muted); border-radius: 4px; background: var(--bg); }
+.refresh-toggle { cursor: pointer; }
+.refresh-toggle > .group-title, .refresh-toggle > .commit-signoff-copy { flex: 1 1 220px; }
+.refresh-control { display: inline-flex; align-items: center; gap: 7px; }
+.refresh-state { min-width: 3ch; }
+.refresh-control input:checked ~ .refresh-off, .refresh-control input:not(:checked) ~ .refresh-on { display: none; }
+.refresh-track { position: relative; display: inline-flex; align-items: center; width: 36px; height: 22px; padding: 3px; border: 1px solid var(--muted); border-radius: 12px; background: var(--bg); }
+.refresh-track::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--text); }
+.refresh-control input:checked + .refresh-track { justify-content: flex-end; background: var(--selection); }
+.refresh-control input:focus-visible + .refresh-track { outline: 2px solid var(--text); outline-offset: 3px; }
+#commit-environment-help { margin: 6px 0 20px; }
+#commit-signoff-help:not([hidden]) { display: block; }
 .settings-content { --settings-block-padding: 23px; overflow: auto; overscroll-behavior: contain; padding: var(--settings-block-padding) 26px; scrollbar-color: var(--muted) var(--panel); }
 .settings-content:focus-visible { outline-offset: -3px; }
 .section-heading { font-size: 22px; line-height: 1.25; font-weight: 650; }

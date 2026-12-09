@@ -1,6 +1,7 @@
 // Screenshots and computed-style comparison of the app mock build against the Workbench board, same theme:
 // the Commits column, and the open commit composer (Command open; then Amend, the skip-hooks question and Advanced open;
-// then the hook states: a hook running with Stop, a hook that refused, and the Commit without hooks… question).
+// then the hook states: a hook running with Stop, a hook that refused, and the Commit without hooks… question), and the
+// Settings "Commits" group against design/evolgit-desktop/02-settings.html.
 // Usage, from the repository root: node ui/scripts/commits-shots.mjs [theme[,theme...]] [outDir]   (`pnpm --dir ui build:mock` first)
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -44,6 +45,11 @@ const hookStates = [
   { name: "failed", path: "/demo/commit/hook", demo: "Hook fails (pre-commit)", waitMs: 1500, ready: () => !document.querySelector("#commit-hook-retry").hidden },
   { name: "question", path: "/demo/commit/hook", demo: "Hook fails (pre-commit)", waitMs: 1500, ready: () => !document.querySelector("#commit-hook-retry").hidden, then: "question" },
 ];
+// The Settings "Commits" group (the app: Settings › Git; the board: its Git category).
+const settingsParts = ["#commit-settings", "#commits-title", "#commit-settings .setting-row", "#commit-settings label.refresh-toggle", "#commit-settings .refresh-toggle > .group-title",
+  "#confirm-skip-hooks + .refresh-track", "#confirm-skip-hooks ~ .refresh-on", "#confirm-skip-hooks ~ .refresh-off", "label[for=hook-output]", "#hook-output",
+  "#warn-amend-remote + .refresh-track", ".commit-signoff-copy", "#commit-signoff-label", "#commit-signoff-help", "label[for=sign-commits]", "#sign-commits",
+  "#commit-environment-help", "#commit-settings-status"];
 const measure = (selectors, names) => selectors.map((selector) => {
   const el = document.querySelector(selector);
   if (!el) return [selector, null];
@@ -165,6 +171,25 @@ await inChrome(async ({ open, size, ev, call }) => {
       await shot(`board-${theme}-composer-hooks-${state.name}`);
       hooks.push(...report(`Composer, hooks ${state.name}`, appHooks, boardHooks));
     }
+
+    // The Settings group: same state in both (Always for Show hook output, the sign-off switch on).
+    await open(resolve("ui/dist-mock/index.html"), `?theme=${theme}`);
+    await ev(() => document.querySelector("#settings-link").click());
+    await wait(300);
+    await ev(() => document.querySelector('#settings .category-rail [aria-controls="git"]').click());
+    await wait(300);
+    await ev(() => { document.querySelector("#signoff-default").click(); const f = document.querySelector("#hook-output"); f.value = "Always"; f.dispatchEvent(new Event("change", { bubbles: true })); });
+    await wait(200);
+    const appSettings = await ev(measure, settingsParts.map((part) => part.replace("#commit-signoff", "#signoff-default").replace("#signoff-default-label", "#commit-signoff-label").replace("#signoff-default-help", "#commit-signoff-help")), props);
+    await shot(`app-${theme}-settings-commits`);
+    await open(resolve("design/evolgit-desktop/02-settings.html"), `?theme=${theme}#git`);
+    await wait(500);
+    await ev(() => { document.querySelector("#commit-signoff").click(); const f = document.querySelector("#hook-output"); f.value = "Always"; f.dispatchEvent(new Event("change", { bubbles: true })); });
+    await ev(() => document.querySelector("#commit-settings").scrollIntoView({ block: "start" }));
+    await wait(200);
+    const boardSettings = await ev(measure, settingsParts, props);
+    await shot(`board-${theme}-settings-commits`);
+    hooks.push(...report("Settings, Commits group", appSettings, boardSettings));
 
     const rows = [
       ...hooks,

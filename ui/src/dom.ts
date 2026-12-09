@@ -48,3 +48,17 @@ export const checkIcon = () => icon("m3 8 3 3 7-7");
 export const infoIcon = () => icon("M8 7.5v3.5M8 5h.01", { cx: "8", cy: "8", r: "6" }, "circle");
 export const alertIcon = () => icon("m8 2 6 11H2Zm0 4v3m0 2h.01");
 export const closeIcon = () => icon("m4 4 8 8m0-8-8 8");
+
+// The board's Git category icon: three nodes and the branch line between them.
+export function gitIcon(): SVGSVGElement {
+  const svg = icon("M4 4.5v7m0-3.5h4a4 4 0 0 0 3.8-2.5");
+  const ns = "http://www.w3.org/2000/svg";
+  for (const [cx, cy] of [["4", "3"], ["4", "13"], ["12", "4"]] as const) {
+    const node = document.createElementNS(ns, "circle");
+    node.setAttribute("cx", cx);
+    node.setAttribute("cy", cy);
+    node.setAttribute("r", "1.5");
+    svg.insertBefore(node, svg.lastChild);
+  }
+  return svg;
+}

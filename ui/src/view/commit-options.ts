@@ -21,21 +21,26 @@ export function withoutAmend(draft: CommitDraft): CommitDraft {
 
 export interface AmendCard { sha: string; title: string; warning: boolean; note: string }
 // The board's #commit-replaces and #commit-upstream: a tip on the upstream warns about the force push.
-export function amendCard(tip: TipCommitDto, upstream: string | undefined): AmendCard {
+// With "Warn before amending a commit that is already on the remote" off a published tip is still said to be on the remote, but
+// without the force-push warning.
+export function amendCard(tip: TipCommitDto, upstream: string | undefined, warn = true): AmendCard {
+  const on = upstream ?? "its upstream";
   const note = tip.published
-    ? `This commit is already on ${upstream ?? "its upstream"}. Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking.`
+    ? warn
+      ? `This commit is already on ${on}. Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking.`
+      : `This commit is already on ${on}.`
     : upstream ? `Not on ${upstream}` : "No upstream configured";
-  return { sha: shortSha(tip.sha), title: tip.subject, warning: tip.published, note };
+  return { sha: shortSha(tip.sha), title: tip.subject, warning: tip.published && warn, note };
 }
 
 // `announcement` is what the live region says (nothing when the answer is followed by a commit); `submit` is set when the
 // answer was a yes to "Commit without hooks…", which commits at once.
 export interface SkipChange { draft: CommitDraft; announcement: string | undefined; submit: boolean }
 const skipQuestion = "Skip hooks for this commit? This skips pre-commit and commit-msg hooks only.";
-// Checking the box asks first (the board's "Confirm before skipping hooks" default) unless it was already confirmed.
-export function setSkip(draft: CommitDraft, enabled: boolean): SkipChange {
+// Checking the box asks first (the "Confirm before skipping hooks" setting, on by default) unless it was already confirmed.
+export function setSkip(draft: CommitDraft, enabled: boolean, confirmFirst = true): SkipChange {
   if (!enabled) return { draft: { ...draft, skip: false, confirming: "" }, announcement: "Pre-commit and commit-msg hooks will run.", submit: false };
-  if (draft.skipConfirmed) return { draft: { ...draft, skip: true, confirming: "" }, announcement: "Pre-commit and commit-msg hooks will be skipped.", submit: false };
+  if (draft.skipConfirmed || !confirmFirst) return { draft: { ...draft, skip: true, confirming: "" }, announcement: "Pre-commit and commit-msg hooks will be skipped.", submit: false };
   return { draft: { ...draft, skip: true, confirming: "skip" }, announcement: skipQuestion, submit: false };
 }
 // "Commit without hooks…" after a failure asks the same question and leaves the box alone.

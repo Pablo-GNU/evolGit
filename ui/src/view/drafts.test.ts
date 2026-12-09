@@ -35,3 +35,18 @@ it("clears a repository's draft after its commit", () => {
   expect(drafts.get("repo-1")).toEqual(emptyDraft());
   expect(drafts.get("repo-2").subject).toBe("Other");
 });
+
+it("starts a new draft from the Commits settings: Signed-off-by and the Sign choice", () => {
+  let defaults = { signOff: true, signing: "on" as const };
+  const drafts = createDraftStore(() => defaults);
+  expect(drafts.get("repo-1")).toMatchObject({ signOff: true, signing: "on" });
+  expect(emptyDraft(defaults)).toMatchObject({ signOff: true, signing: "on" });
+  // A draft that was saved keeps its own choices when the settings change later.
+  drafts.set("repo-1", { ...drafts.get("repo-1"), subject: "Fix" });
+  defaults = { signOff: false, signing: "off" } as never;
+  expect(drafts.get("repo-1")).toMatchObject({ signOff: true, signing: "on" });
+  // A repository with no draft, and one just cleared after its commit, follow the settings as they are now.
+  expect(drafts.get("repo-2")).toMatchObject({ signOff: false, signing: "off" });
+  drafts.clear("repo-1");
+  expect(drafts.get("repo-1")).toMatchObject({ signOff: false, signing: "off" });
+});

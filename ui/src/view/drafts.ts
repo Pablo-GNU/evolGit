@@ -1,5 +1,5 @@
 // One commit draft per open repository, in memory for the session only: nothing is written to disk (D14).
-// The composer writes it, with the options of its Commit, Signing and Advanced groups; T13 owns the Settings.
+// The composer writes it, with the options of its Commit, Signing and Advanced groups.
 export interface MessageDraft {
   subject: string;
   body: string;
@@ -30,19 +30,24 @@ export interface CommitDraft extends MessageDraft {
   advanced: boolean;
 }
 
-export const emptyDraft = (): CommitDraft => ({
+// What a new draft starts with besides empty text: the Commits settings give Signed-off-by and the Sign choice.
+export interface DraftDefaults { signOff: boolean; signing: SigningChoice }
+const plainDefaults: DraftDefaults = { signOff: false, signing: "follow" };
+
+export const emptyDraft = (defaults: DraftDefaults = plainDefaults): CommitDraft => ({
   subject: "", body: "", coAuthors: [], coAuthorInput: "", amend: null, reword: false, resetAuthor: false, skip: false,
-  skipConfirmed: false, confirming: "", signOff: false, signing: "follow", allowEmpty: false, advanced: false,
+  skipConfirmed: false, confirming: "", signOff: defaults.signOff, signing: defaults.signing, allowEmpty: false, advanced: false,
 });
 const copy = (draft: CommitDraft): CommitDraft => ({
   ...draft, coAuthors: [...draft.coAuthors],
   amend: draft.amend && { ...draft.amend, stash: { ...draft.amend.stash, coAuthors: [...draft.amend.stash.coAuthors] } },
 });
 
-export function createDraftStore() {
+// `defaults` is read each time a draft is made, so a repository with no saved draft follows the settings as they are now.
+export function createDraftStore(defaults: () => DraftDefaults = () => plainDefaults) {
   const drafts = new Map<string, CommitDraft>();
   return {
-    get: (repositoryId: string): CommitDraft => copy(drafts.get(repositoryId) ?? emptyDraft()),
+    get: (repositoryId: string): CommitDraft => copy(drafts.get(repositoryId) ?? emptyDraft(defaults())),
     set: (repositoryId: string, draft: CommitDraft): void => { drafts.set(repositoryId, copy(draft)); },
     clear: (repositoryId: string): void => { drafts.delete(repositoryId); },
   };

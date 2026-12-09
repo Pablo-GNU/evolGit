@@ -12,6 +12,8 @@ import {
   commitBlocked, commitOutcome, commitPlan, effectiveAllowEmpty, errorOutcome, parseCoAuthor, runningView, stagedRows, subjectCounter,
   type Attempt, type CommitOutcome,
 } from "../view/composer";
+import type { CommitSettings } from "../view/commit-settings";
+import { showHookOutput } from "../view/commit-settings";
 import { emptyDraft, type CommitDraft, type DraftStore, type SigningChoice } from "../view/drafts";
 import { emptyLog, liveText, logEvent, type HookLog } from "../view/hook-log";
 import { errorMessage } from "../view/messages";
@@ -21,6 +23,8 @@ export interface ComposerSession { repositoryId: string; worktreeRaw: string; co
 export interface ComposerDeps {
   api: Pick<IpcClient, "commitContext" | "commitPreview" | "commit" | "cancelCommit">;
   drafts: DraftStore;
+  // The Commits settings as they are now.
+  settings: () => CommitSettings;
   // The write guards: the cooldown after a failure, the pointer confirmation, and the input gate's fresh keydowns.
   guard: WriteGuard;
   // The draft changed: the trigger shows its subject.
@@ -253,7 +257,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     amendMode.value = current.reword ? "reword" : "include";
     resetAuthor.checked = current.resetAuthor;
     if (current.amend && context.tip) {
-      const card = amendCard(context.tip, context.branch.upstream);
+      const card = amendCard(context.tip, context.branch.upstream, deps.settings().warnAmendRemote);
       const target = h("span", { class: "commit-target-title", title: card.title }, card.title);
       fill(replaces, h("span", { class: "acquire-live" }, "Replaces "), h("span", { class: "commit-target-verb", "aria-hidden": "true" }),
         h("code", {}, card.sha), h("span", { class: "acquire-live" }, " · "), target);
@@ -294,7 +298,12 @@ export function createCommitComposer(deps: ComposerDeps) {
     fill(hookStatus, shown && statusIcon(shown.icon), shown?.text);
     hookConsequence.hidden = !outcome?.consequence;
     hookConsequence.textContent = outcome?.consequence ?? "";
-    const text = outcome ? outcome.detail?.text ?? "" : running ? liveText(running.log) : "";
+    // Show hook output decides what is displayed, never what is read; explanations of a refusal are not hook output.
+    const mode = deps.settings().hookOutput;
+    const raw = outcome ? outcome.detail?.text ?? "" : running ? liveText(running.log) : "";
+    const isOutput = outcome ? outcome.detail?.label === "Hook output" : true;
+    const source = outcome ? (outcome.refused ? "refused" : "other") : "running";
+    const text = raw !== "" && (!isOutput || showHookOutput(mode, source)) ? raw : "";
     hooks.hidden = text === "";
     hookLog.setAttribute("aria-label", outcome?.detail?.label ?? "Hook output");
     if (hookLog.textContent !== text) hookLog.textContent = text;
@@ -525,7 +534,7 @@ export function createCommitComposer(deps: ComposerDeps) {
       case "commit-amend-mode": change((next) => ({ ...next, reword: target.value === "reword" })); break;
       case "commit-reset-author": change((next) => ({ ...next, resetAuthor: target instanceof HTMLInputElement && target.checked })); break;
       case "commit-skip-hooks":
-        change((next) => setSkip(next, target instanceof HTMLInputElement && target.checked));
+        change((next) => setSkip(next, target instanceof HTMLInputElement && target.checked, deps.settings().confirmSkipHooks));
         break;
       case "commit-signoff": change((next) => ({ ...next, signOff: target instanceof HTMLInputElement && target.checked })); break;
       case "commit-sign": change((next) => ({ ...next, signing: target.value as SigningChoice })); break;

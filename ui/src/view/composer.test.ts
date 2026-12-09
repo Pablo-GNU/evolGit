@@ -134,6 +134,12 @@ describe("outcome of a commit", () => {
     expect(outcome.detail).toEqual({ label: "Hook output", text: "running pre-commit\nlint: 2 problems\n" });
     expect(commitOutcome(final("failed", (item) => item.outcome === "failed" && item.code === undefined), plain).status).toBe("Git refused the commit");
   });
+  it("marks a refusal of Git, for the Show hook output setting, and no other outcome", () => {
+    expect(commitOutcome(final("failed"), plain).refused).toBe(true);
+    expect(commitOutcome({ outcome: "cancelled", head: { state: "commit", oid: "0123456789" }, headMoved: false }, plain).refused).toBe(false);
+    expect(commitOutcome(committed, plain).refused).toBe(false);
+    expect(errorOutcome({ code: "index_locked", message: "m" }).refused).toBe(false);
+  });
   it("does not offer to skip hooks that were already skipped, or after a signed commit, where hooks may not be the cause", () => {
     const refused = final("failed", (item) => item.outcome === "failed" && item.code === 1);
     expect(commitOutcome(refused, { ...plain, skipHooks: true })).toMatchObject({ retry: true, withoutHooks: false });

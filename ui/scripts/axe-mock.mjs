@@ -59,6 +59,16 @@ const choose = (ev, selector, value) => ev((s, v) => {
   const field = document.querySelector(s); field.value = v; field.dispatchEvent(new Event("change", { bubbles: true }));
 }, selector, value);
 
+// Show hook output is in Settings › Git; "Only when a hook fails" is the default, so a log that shows while a hook runs needs Always.
+const showHookOutput = async (ev, option) => {
+  await click(ev, "#settings-link");
+  await until(ev, () => document.querySelector("#settings")?.open);
+  await click(ev, '#settings .category-rail [aria-controls="git"]');
+  await choose(ev, "#hook-output", option);
+  await click(ev, "#close-settings");
+  await until(ev, () => !document.querySelector("#settings").open);
+};
+
 const scenarios = [
   ["empty", "", async () => {}],
   ["repository /demo/main (Linux)", "", async (ev) => { await open(ev, "/demo/main"); }],
@@ -213,7 +223,10 @@ const scenarios = [
     await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Waiting for signing"));
   }],
   ["commit composer, a hook running with Stop and its streamed output", "", async (ev) => {
-    await composer(ev, "/demo/commit/slow");
+    await open(ev, "/demo/commit/slow");
+    await showHookOutput(ev, "Always");
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
     await typeInto(ev, "#commit-message", "fix: round course progress");
     await click(ev, "#commit-submit");
     await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("Waiting for lint checks") && !document.querySelector("#commit-hook-stop").hidden);
@@ -249,7 +262,10 @@ const scenarios = [
     await until(ev, () => !document.querySelector("#commit-hook-retry").hidden);
   }],
   ["commit composer, output past the stream's cap while it runs", "", async (ev) => {
-    await composer(ev, "/demo/commit/capped");
+    await open(ev, "/demo/commit/capped");
+    await showHookOutput(ev, "Always");
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
     await typeInto(ev, "#commit-message", "fix: round course progress");
     await click(ev, "#commit-submit");
     await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("live output stopped after 60 bytes"));
@@ -261,7 +277,10 @@ const scenarios = [
     await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("showing the end of the output"));
   }],
   ["commit composer, a hook modified files (notice kept when the editor opens again)", "", async (ev) => {
-    await composer(ev, "/demo/commit/hookedit");
+    await open(ev, "/demo/commit/hookedit");
+    await showHookOutput(ev, "Always");
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
     await click(ev, "#commit-amend");
     await choose(ev, "#commit-amend-mode", "reword");
     await click(ev, "#commit-submit");
@@ -300,6 +319,37 @@ const scenarios = [
     await typeInto(ev, "#commit-message", "fix: round course progress");
     await click(ev, "#commit-submit");
     await until(ev, () => document.querySelector("#commit-blocked")?.textContent.includes("Commit in progress"));
+  }],
+  ["Settings › Git, the Commits group with its defaults", "", async (ev) => {
+    await click(ev, "#settings-link");
+    await until(ev, () => document.querySelector("#settings")?.open);
+    await click(ev, '#settings .category-rail [aria-controls="git"]');
+    await until(ev, () => !document.querySelector("#git").hidden && document.querySelector("#commit-settings"));
+  }],
+  ["Settings › Git, the Commits group with every setting changed", "", async (ev) => {
+    await click(ev, "#settings-link");
+    await until(ev, () => document.querySelector("#settings")?.open);
+    await click(ev, '#settings .category-rail [aria-controls="git"]');
+    await ev(() => {
+      for (const id of ["confirm-skip-hooks", "warn-amend-remote", "signoff-default"]) document.querySelector(`#${id}`).click();
+      for (const [id, value] of [["hook-output", "Never"], ["sign-commits", "Always"]]) {
+        const field = document.querySelector(`#${id}`); field.value = value; field.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    await until(ev, () => document.querySelector("#commit-settings-status").textContent === "Sign commits: Always.");
+  }],
+  ["commit composer after Commits settings were changed (sign-off and signing preset, no skip question)", "", async (ev) => {
+    await click(ev, "#settings-link");
+    await until(ev, () => document.querySelector("#settings")?.open);
+    await click(ev, '#settings .category-rail [aria-controls="git"]');
+    await ev(() => {
+      for (const id of ["confirm-skip-hooks", "signoff-default"]) document.querySelector(`#${id}`).click();
+      const field = document.querySelector("#sign-commits"); field.value = "Always"; field.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector("#close-settings").click();
+    });
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-skip-hooks");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--no-verify -s -S"));
   }],
   ["Linux host", "&host=linux", async (ev) => { await environments(ev); }],
   ["Windows without WSL (Install WSL disabled)", "&host=nowsl", async (ev) => {

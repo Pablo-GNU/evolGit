@@ -63,6 +63,8 @@ export interface CommitOutcome {
   detail?: { label: string; text: string };
   // The staged set or HEAD differ from what was reviewed: read the staged changes again.
   refresh: boolean;
+  // Git refused the commit: the output of the hooks is shown unless Show hook output is Never.
+  refused: boolean;
   // Retry (#commit-hook-retry) and Commit without hooks… (#commit-hook-skip) are offered.
   retry: boolean;
   withoutHooks: boolean;
@@ -71,12 +73,12 @@ export interface CommitOutcome {
 }
 
 const shortOid = (oid: string) => oid.slice(0, 7);
-type Fields = Omit<CommitOutcome, "announcement" | "refresh" | "retry" | "withoutHooks"> & Partial<Pick<CommitOutcome, "refresh" | "retry" | "withoutHooks">>;
+type Fields = Omit<CommitOutcome, "announcement" | "refresh" | "retry" | "withoutHooks" | "refused"> & Partial<Pick<CommitOutcome, "refresh" | "retry" | "withoutHooks" | "refused">>;
 // A commit that went through reads "status · notice" (the board's feedback); a refusal reads "status consequence".
 function outcome(fields: Fields): CommitOutcome {
-  const { refresh = false, retry = false, withoutHooks = false, ...rest } = fields;
+  const { refresh = false, retry = false, withoutHooks = false, refused = false, ...rest } = fields;
   const joined = rest.consequence ? `${rest.status}${rest.committed ? " ·" : ""} ${rest.consequence}` : rest.status;
-  return { ...rest, refresh, retry, withoutHooks, announcement: joined };
+  return { ...rest, refresh, retry, withoutHooks, refused, announcement: joined };
 }
 
 export function errorOutcome(error: IpcError): CommitOutcome {
@@ -142,7 +144,7 @@ export function commitOutcome(result: CommitFinalDto, attempt: Attempt): CommitO
         committed: false, icon: "alert", status: `Git refused the commit${result.code === undefined ? "" : ` (exit ${result.code})`}`,
         consequence: attempt.signed ? "Nothing was committed. Signing was on: check the output for the signature error." : "Nothing was committed",
         ...(text && { detail: { label: "Hook output", text } }),
-        retry: true,
+        retry: true, refused: true,
         // A failed signed commit may have failed in the signature, which skipping hooks does not fix.
         withoutHooks: !attempt.skipHooks && !attempt.signed,
       });

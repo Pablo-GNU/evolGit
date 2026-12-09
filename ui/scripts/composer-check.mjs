@@ -129,6 +129,22 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
   };
   const rewordOnly = async () => { await focus("#commit-amend-mode"); assert.equal(await active(), "#commit-amend-mode"); await key("End"); };
 
+  // The Commits settings live in Settings › Git: open the overlay, change the setting and close it again (Escape).
+  const withSettings = async (apply) => {
+    await click("#settings-link");
+    await waitFor(ev, () => document.querySelector("#settings")?.open === true, "Settings to open");
+    await click('#settings .category-rail [aria-controls="git"]');
+    await apply();
+    await key("Escape");
+    await waitFor(ev, () => document.querySelector("#settings")?.open === false, "Settings to close");
+  };
+  const toggleSetting = (id) => withSettings(() => mouseClick(ev, call, `#commit-settings label:has(#${id})`));
+  const chooseSetting = (id, option) => withSettings(() => enter(ev, `#${id}`, option, "change"));
+  const settingSwitches = () => ev(() => [...document.querySelectorAll("#commit-settings label.refresh-toggle")].map((row) => [
+    row.querySelector(".group-title").innerText.trim(), row.querySelector("input").checked,
+    [...row.querySelectorAll(".refresh-state")].find((state) => state.getClientRects().length)?.innerText.trim(),
+  ]));
+
   const scenario = async (label, test, { path = "/demo/main", width = 1440, height = 900 } = {}) => {
     await size(width, height);
     await open(page, "?theme=evolgit");
@@ -399,6 +415,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
   }, { path: "/demo/commit/stale" });
 
   await scenario("Stop stops a running hook; Cancel and Escape close the editor and the commit goes on", async () => {
+    await chooseSetting("hook-output", "Always");
     await openEditor();
     await type(subject, draft);
     await clearLiveRegions(ev);
@@ -772,6 +789,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
   }, { path: "/demo/commit/locked" });
 
   await scenario("the stream's cap shows one notice, however often it is reported, and Stop keeps the log", async () => {
+    await chooseSetting("hook-output", "Always");
     await openEditor();
     await type(subject, draft);
     await mouseClick(ev, call, submit);
@@ -801,6 +819,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
   }, { path: "/demo/commit/cappedfail" });
 
   await scenario("files changed by a hook warn the user to check the commit, on the status line and when the editor opens again", async () => {
+    await chooseSetting("hook-output", "Always");
     const notice = "A hook modified files while committing. Check what the commit contains.";
     await openEditor();
     await click("#commit-amend");
@@ -1182,6 +1201,211 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await call("Input.dispatchKeyEvent", { ...enterDown, type: "keyUp", text: "" });
     assert.deepEqual(await spoken(), ["Running hooks…"], "a held Ctrl+Enter does not say 'Commit in progress' again");
   }, { path: "/demo/commit/slow" });
+
+  // ---- T13: the Commits group of Settings, and the composer honouring it --------------------------------------------------
+  await scenario("Settings › Git holds the Commits group with the board's controls, texts and defaults", async () => {
+    await click("#settings-link");
+    await waitFor(ev, () => document.querySelector("#settings")?.open === true, "Settings to open");
+    await click('#settings .category-rail [aria-controls="git"]');
+    assert.equal(await ev(() => document.querySelector('#settings .category-rail [aria-controls="git"]').getAttribute("aria-current")), "true");
+    assert.equal(await text("#git-title"), "Git");
+    assert.deepEqual(await ev(() => [...document.querySelectorAll("#git > section > h3")].filter((h) => h.getClientRects().length).map((h) => h.innerText.trim())), ["Commits"]);
+    assert.deepEqual(await settingSwitches(), [
+      ["Confirm before skipping hooks", true, "On"],
+      ["Warn before amending a commit that is already on the remote", true, "On"],
+      ["Add Signed-off-by to commits by default", false, "Off"],
+    ]);
+    assert.equal(await text("#commit-signoff-help"), "Git has no setting for this, so EvolGit adds the option itself.");
+    assert.equal(await text("#commit-environment-help"), "Hooks run with the Git of the repository's environment (Windows, or the WSL distribution).");
+    assert.deepEqual(await ev(() => [...document.querySelectorAll("#hook-output option")].map((option) => option.textContent)), ["Only when a hook fails", "Always", "Never"]);
+    assert.deepEqual(await ev(() => [...document.querySelectorAll("#sign-commits option")].map((option) => option.textContent)), ["Follow Git configuration", "Always", "Never"]);
+    assert.equal(await ev(() => document.querySelector("#hook-output").selectedOptions[0].textContent), "Only when a hook fails");
+    assert.equal(await ev(() => document.querySelector("#sign-commits").selectedOptions[0].textContent), "Follow Git configuration");
+    assert.equal(await text("label[for=hook-output]"), "Show hook output");
+    assert.equal(await text("label[for=sign-commits]"), "Sign commits");
+    assert.equal(await ev(() => document.querySelector("#signoff-default").getAttribute("aria-labelledby")), "commit-signoff-label");
+    assert.equal(await ev(() => document.querySelector("#confirm-skip-hooks").getAttribute("role")), "switch");
+    // A switch is a keyboard control and announces itself in the group's own polite status.
+    await installLiveRegions(ev);
+    await focus("#confirm-skip-hooks");
+    await settleScroll(ev, "#confirm-skip-hooks");
+    assert.equal(await active(), "#confirm-skip-hooks");
+    await press(call, " ", "Space", 32);
+    assert.deepEqual((await settingSwitches())[0], ["Confirm before skipping hooks", false, "Off"]);
+    let said = await readLiveRegions(ev);
+    assertPoliteAnnouncements(said, ["Confirm before skipping hooks: Off."], "confirm switch");
+    assert.equal(said[0].id, "commit-settings-status");
+    await clearLiveRegions(ev);
+    await enter(ev, "#hook-output", "Never", "change");
+    await enter(ev, "#sign-commits", "Always", "change");
+    said = await readLiveRegions(ev);
+    assertPoliteAnnouncements(said, ["Show hook output: Never.", "Sign commits: Always."], "selects");
+    assert.deepEqual(await renderedControlIssues(ev, "#settings", { minSize: 24 }), [], "Settings controls are at least 24×24 px and do not overlap");
+    await key("Escape");
+  });
+
+  await scenario("the Commits settings are kept for the session only: nothing is written to disk and a reload starts from the defaults", async () => {
+    await toggleSetting("warn-amend-remote");
+    await chooseSetting("hook-output", "Never");
+    const stored = await ev(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)].join(" "));
+    assert.doesNotMatch(stored, /commit|hook|sign|amend|warn|draft|message/i, `nothing about the commits is stored: ${stored}`);
+    await openEditor();
+    await type(subject, draft);
+    const stored2 = await ev(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)].join(" ") + JSON.stringify({ ...localStorage, ...sessionStorage }));
+    assert.equal(stored2.includes(draft), false, "no message text is stored");
+    await key("Escape");
+    await open(page, "?theme=evolgit");
+    await ev(() => { document.querySelector("#repo-path").value = "/demo/main"; document.querySelector(".path-form").requestSubmit(); });
+    await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "the Commit trigger");
+    await click("#settings-link");
+    await waitFor(ev, () => document.querySelector("#settings")?.open === true, "Settings to open");
+    await click('#settings .category-rail [aria-controls="git"]');
+    assert.deepEqual((await settingSwitches())[1], ["Warn before amending a commit that is already on the remote", true, "On"]);
+    assert.equal(await ev(() => document.querySelector("#hook-output").selectedOptions[0].textContent), "Only when a hook fails");
+  });
+
+  await scenario("the settings stay for the session while the page lives, including after the overlay is closed and opened again", async () => {
+    await toggleSetting("signoff-default");
+    await click("#settings-link");
+    await waitFor(ev, () => document.querySelector("#settings")?.open === true, "Settings to open");
+    assert.equal(await ev(() => document.querySelector('#settings .category-rail [aria-controls="git"]').hasAttribute("aria-current")), true, "Settings opens on the last category");
+    assert.deepEqual((await settingSwitches())[2], ["Add Signed-off-by to commits by default", true, "On"]);
+    await key("Escape");
+  });
+
+  await scenario("Confirm before skipping hooks off: checking Skip hooks asks nothing, while Commit without hooks… still asks", async () => {
+    await toggleSetting("confirm-skip-hooks");
+    await openEditor();
+    await type(subject, draft);
+    await clearLiveRegions(ev);
+    await click("#commit-skip-hooks");
+    assert.equal(await visible("#commit-confirm"), false, "no question");
+    assert.equal(await checked("#commit-skip-hooks"), true);
+    assert.equal(await text(submit), "Commit · hooks skipped");
+    await commitEnabled("");
+    await announcements("skipped at once", ["Pre-commit and commit-msg hooks will be skipped."], [modalAnnouncement]);
+    await previewIs(" --no-verify");
+    await click("#commit-skip-hooks");
+    assert.equal(await checked("#commit-skip-hooks"), false);
+    assert.equal(await text(submit), "Commit");
+  });
+  await scenario("with Confirm before skipping hooks off, the recovery after a failed hook still asks before committing without hooks", async () => {
+    await toggleSetting("confirm-skip-hooks");
+    await failedHook();
+    await wait(ev, 650);
+    await activate("#commit-hook-skip");
+    assert.equal(await visible("#commit-confirm"), true, "the board asks on recovery whatever the setting");
+    assert.equal(await checked("#commit-skip-hooks"), false);
+  }, { path: "/demo/commit/hook" });
+
+  await scenario("Show hook output: by default only a failed hook's output is shown", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Running hooks…");
+    await wait(ev, 400);
+    assert.equal(await visible("#commit-hooks"), false, "the output of a running hook is not shown");
+    await activate("#commit-hook-stop");
+    await waitText(status, "Hook stopped. Nothing was committed.");
+    assert.equal(await visible("#commit-hooks"), false, "nor is that of a hook that was stopped");
+  }, { path: "/demo/commit/slow" });
+  await scenario("Show hook output: a failed hook's output is shown by default, and the status stays when it is Never", async () => {
+    await failedHook();
+    assert.match(await text("#commit-hook-log"), /lint: 2 problems/);
+    await key("Escape");
+    await closedEditor();
+    await chooseSetting("hook-output", "Never");
+    await wait(ev, 650);
+    await openEditor(body);
+    assert.equal(await text(status), "Git refused the commit (exit 1)", "the refusal is still reported");
+    assert.equal(await text("#commit-hook-consequence"), "Nothing was committed");
+    assert.equal(await visible("#commit-hooks"), false, "its output is not shown");
+    assert.equal(await text("#commit-hook-retry"), "Retry");
+    await wait(ev, 650);
+    await mouseClick(ev, call, "#commit-hook-retry");
+    await waitText(status, "Git refused the commit (exit 1)");
+    assert.equal(await visible("#commit-hooks"), false, "still not shown on the next refusal");
+  }, { path: "/demo/commit/hook" });
+  await scenario("Show hook output: Never keeps the explanation of a refusal, which is not hook output", async () => {
+    await chooseSetting("hook-output", "Never");
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Git does not know who you are");
+    assert.equal(await visible("#commit-hooks"), true);
+    assert.match(await text("#commit-hook-log"), /git config --global user\.email/);
+  }, { path: "/demo/commit/identity" });
+  await scenario("Show hook output: Always shows the output while the hook runs and after it was stopped", async () => {
+    await chooseSetting("hook-output", "Always");
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText("#commit-hook-log", "Waiting for lint checks to finish…");
+    await activate("#commit-hook-stop");
+    await waitText(status, "Hook stopped. Nothing was committed.");
+    assert.match(await text("#commit-hook-log"), /Waiting for lint checks/);
+  }, { path: "/demo/commit/slow" });
+
+  await scenario("Warn before amending off: a published tip is still said to be on the remote, without the force-push warning", async () => {
+    await openEditor();
+    await click("#commit-amend");
+    assert.match(await text("#commit-upstream"), /already on origin\/[^.]+\. Amending replaces it; pushing it afterwards needs a force push/);
+    await key("Escape");
+    await closedEditor();
+    await toggleSetting("warn-amend-remote");
+    await openEditor(body);
+    assert.equal(await text("#commit-upstream"), "This commit is already on origin/topic.");
+    assert.equal(await ev(() => document.querySelectorAll("#commit-upstream .icon").length), 1);
+    await noHidden("warning off");
+  }, { path: "/demo/commit/published" });
+
+  await scenario("Sign-off by default pre-checks -s for a new draft, and a draft that was saved keeps its own choice", async () => {
+    await toggleSetting("signoff-default");
+    await openEditor();
+    assert.equal(await checked("#commit-signoff"), true);
+    await previewIs(" -s");
+    await type(subject, draft);
+    await key("Escape");
+    await closedEditor();
+    await toggleSetting("signoff-default");
+    await openEditor(body);
+    assert.equal(await checked("#commit-signoff"), true, "the saved draft keeps its option");
+    await click("#commit-signoff");
+    await key("Escape");
+    await closedEditor();
+    await toggleSetting("signoff-default");
+    await openEditor(body);
+    assert.equal(await checked("#commit-signoff"), false, "and the choice made in the draft stays too");
+  });
+  await scenario("after a commit the next draft starts from the settings again", async () => {
+    await toggleSetting("signoff-default");
+    await openEditor();
+    await click("#commit-signoff");
+    assert.equal(await checked("#commit-signoff"), false);
+    await type(subject, draft);
+    await key("Enter", 2);
+    await closedAfterCommit();
+    await openEditor();
+    assert.equal(await checked("#commit-signoff"), true, "pre-checked again by the setting");
+  });
+
+  await scenario("Sign commits sets the Sign select of a new draft: Always signs, Never does not, Follow leaves Git's configuration", async () => {
+    await openEditor();
+    assert.equal(await value("#commit-sign"), "follow");
+    await key("Escape");
+    await closedEditor();
+    await chooseSetting("sign-commits", "Always");
+    await openEditor();
+    assert.equal(await value("#commit-sign"), "on");
+    assert.equal(await ev(() => document.querySelector("#commit-sign").selectedOptions[0].textContent), "Sign this commit");
+    await previewIs(" -S");
+    await key("Escape");
+    await closedEditor();
+    await chooseSetting("sign-commits", "Never");
+    await openEditor();
+    assert.equal(await value("#commit-sign"), "off");
+    await previewIs(" --no-gpg-sign");
+  });
 
   const modalStates = ["open", "local amend", "published amend", "skip confirmation", "hook running", "hook refusal", "recovery question", "Advanced open", "Command open"];
   for (const [width, height, minBody] of [[1440, 900, 200], [1024, 640, 100]]) {

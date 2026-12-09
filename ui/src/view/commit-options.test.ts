@@ -24,6 +24,13 @@ describe("Amend previous commit", () => {
     expect(enableAmend({ ...amending, subject: "edited" }, tip).subject).toBe("edited");
     expect(withoutAmend(draft({ subject: "x" }))).toEqual(draft({ subject: "x" }));
   });
+  it("says a published tip is on the remote without the force-push warning when Warn before amending is off", () => {
+    const published = { ...tip, published: true };
+    expect(amendCard(published, "origin/topic", false)).toEqual({ sha: "0123456", title: "Add the parser", warning: false, note: "This commit is already on origin/topic." });
+    expect(amendCard(published, undefined, false).note).toBe("This commit is already on its upstream.");
+    expect(amendCard(published, "origin/topic", true).warning).toBe(true);
+    expect(amendCard(tip, "origin/topic", false).note).toBe("Not on origin/topic");
+  });
   it("shows the replaced commit and says whether it is on the upstream, as the board does", () => {
     expect(amendCard(tip, "origin/topic")).toEqual({
       sha: "0123456", title: "Add the parser", warning: false, note: "Not on origin/topic",
@@ -52,6 +59,13 @@ describe("Skip pre-commit and commit-msg hooks", () => {
     const cancelled = resolveSkip(asked, false);
     expect(cancelled.draft).toMatchObject({ skip: false, confirming: "", skipConfirmed: false });
     expect(cancelled.announcement).toBe("Pre-commit and commit-msg hooks will run.");
+  });
+  it("does not ask when Confirm before skipping hooks is off, and says the hooks will be skipped", () => {
+    const direct = setSkip(draft(), true, false);
+    expect(direct.draft).toMatchObject({ skip: true, confirming: "", skipConfirmed: false });
+    expect(direct.announcement).toBe("Pre-commit and commit-msg hooks will be skipped.");
+    expect(setSkip(draft(), true, true).draft.confirming).toBe("skip");
+    expect(setSkip(draft(), false, false).announcement).toBe("Pre-commit and commit-msg hooks will run.");
   });
   it("does not ask again once confirmed, and turning it off says the hooks will run", () => {
     const again = setSkip(draft({ skipConfirmed: true }), true);
