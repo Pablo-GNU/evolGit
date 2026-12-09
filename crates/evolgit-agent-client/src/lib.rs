@@ -413,14 +413,7 @@ impl AgentClient {
                 "snapshotToken": snapshot_token,
                 "operationId": operation_id,
             })),
-        );
-        // The agent refuses a longer line without saying which request it was; nothing
-        // would ever answer this commit.
-        if line.len() > MAX_REQUEST_LINE_BYTES + 1 {
-            return Err(IpcError::invalid_commit_plan(format!(
-                "The commit request is larger than the {MAX_REQUEST_LINE_BYTES} bytes the agent accepts"
-            )));
-        }
+        )?;
         match running.start_operation(operation_id, request_id, line) {
             Ok(Some((events, registration))) => Ok(RunningCommit {
                 events,
@@ -628,7 +621,8 @@ impl AgentClient {
         let State::Ready(running) = &inner.state else {
             return Err(IpcError::agent_failed("The EvolGit agent is not running"));
         };
-        match request(running, id, method, params, timeout) {
+        let line = request_line(id, method, params)?;
+        match request(running, id, line, timeout) {
             Ok(Reply::Result(value)) => match serde_json::from_value(value) {
                 Ok(result) => {
                     inner.backoff.record_success();
@@ -703,7 +697,8 @@ impl AgentClient {
         let session = session::spawn(&self.launcher, ring)
             .map_err(|error| spawn_error(self.launcher.program(), &error))?;
         inner.last_id += 1;
-        match request(&session, inner.last_id, "hello", None, self.start_timeout) {
+        let hello = request_line(inner.last_id, "hello", None)?;
+        match request(&session, inner.last_id, hello, self.start_timeout) {
             Ok(Reply::Result(hello)) => match hello.get("protocolVersion").and_then(Value::as_u64) {
                 Some(PROTOCOL_VERSION) => {
                     inner.agent_version = hello["agentVersion"].as_str().map(str::to_owned);
@@ -825,27 +820,27 @@ fn map_rpc_error(error: RpcError) -> IpcError {
     }
 }
 
-fn request_line(id: u64, method: &str, params: Option<Value>) -> Vec<u8> {
+/// The one place a request line is made, so that none goes out longer than the
+/// agent reads. It refuses a longer line with a parse error that names no request,
+/// which would end the session (and leave a commit pending on it waiting): a long
+/// request is refused here, before it is sent, and nothing else is affected.
+fn request_line(id: u64, method: &str, params: Option<Value>) -> Result<Vec<u8>, IpcError> {
     let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
     if let Some(params) = params {
         message["params"] = params;
     }
     let mut line = message.to_string().into_bytes();
+    if line.len() > MAX_REQUEST_LINE_BYTES {
+        return Err(IpcError::invalid_commit_plan(format!(
+            "The request is larger than the {MAX_REQUEST_LINE_BYTES} bytes the agent accepts"
+        )));
+    }
     line.push(b'\n');
-    line
+    Ok(line)
 }
 
-fn request(
-    session: &Session,
-    id: u64,
-    method: &str,
-    params: Option<Value>,
-    timeout: Duration,
-) -> Result<Reply, Fault> {
-    parse_reply(
-        &session.exchange(id, request_line(id, method, params), timeout)?,
-        id,
-    )
+fn request(session: &Session, id: u64, line: Vec<u8>, timeout: Duration) -> Result<Reply, Fault> {
+    parse_reply(&session.exchange(id, line, timeout)?, id)
 }
 
 /// The event of a `commit/event` line routed to `operation_id`. `Finished` is

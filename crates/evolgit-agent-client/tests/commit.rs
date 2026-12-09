@@ -604,6 +604,45 @@ fn a_request_the_agent_would_refuse_as_too_long_is_refused_before_it_is_sent() {
     assert!(!sent.exists(), "the request was sent");
 }
 
+/// Under 1 MiB as a message, over it once every quote is escaped in the request line.
+fn quote_heavy_plan() -> CommitPlanDto {
+    CommitPlanDto {
+        message: "\"".repeat(716_809),
+        ..plan()
+    }
+}
+
+#[test]
+fn an_oversized_preview_is_refused_and_leaves_the_session_and_a_running_commit_alone() {
+    let dir = TempDir::new();
+    let sent = dir.path("sent");
+    // The commit ends when `list_worktrees` is answered; a preview line would be recorded.
+    let launcher = fake(
+        &dir,
+        r#"hello
+read -r commit_line
+while read -r line; do
+  case "$line" in
+  *'"method":"commit_preview"'*) echo x >> "$1";;
+  *'"method":"list_worktrees"'*) reply "$(rid "$line")" '[]'; reply "$(rid "$commit_line")" "$COMMITTED";;
+  esac
+done"#,
+        &[&sent],
+    );
+    let client = quick(launcher);
+    let running = started(&client, "op1");
+    let error = client
+        .commit_preview(&handle(), "L3g=", &quote_heavy_plan())
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_commit_plan");
+    assert!(!sent.exists(), "the request was sent");
+    assert_eq!(client.state(), AgentState::Ready);
+    // The same session still serves, and the commit running on it ends normally.
+    assert!(client.list_worktrees(&handle()).unwrap().is_empty());
+    let result = client.wait_commit(running, |_| {}).unwrap();
+    assert!(matches!(result, CommitFinalDto::Committed { .. }));
+}
+
 #[test]
 fn a_reply_with_the_wrong_id_ends_a_pending_commit_while_the_pipe_stays_open() {
     let dir = TempDir::new();

@@ -742,7 +742,14 @@ fn a_read_that_registers_late_returns_a_token_that_commits() {
 #[test]
 fn the_agent_dying_mid_commit_ends_it_with_an_explicit_error() {
     let fixture = Fixture::new(Route::Wsl);
-    fixture.hook("pre-commit", "echo ready; sleep 60");
+    // The hook is its own `sleep` (`exec`) and records its pid, so the test can end it:
+    // the agent is killed below, and nothing else would stop it for a minute.
+    let hook_pid = fixture.repo.join("hook.pid");
+    let body = format!(
+        "echo $$ > '{}'; echo ready; exec sleep 60",
+        hook_pid.display()
+    );
+    fixture.hook("pre-commit", &body);
     let token = fixture.context().snapshot_token;
     let (_, receiver) = fixture.start(plan("Orphaned"), &token).unwrap();
     // The hook is running once its first line arrives.
@@ -755,6 +762,12 @@ fn the_agent_dying_mid_commit_ends_it_with_an_explicit_error() {
     assert!(killed.success());
 
     let (_, result) = finish(&receiver);
+    let hook = fs::read_to_string(&hook_pid).unwrap();
+    assert!(Command::new("kill")
+        .args(["-9", hook.trim()])
+        .status()
+        .unwrap()
+        .success());
     let CommitFinalDto::Error { code, message, .. } = result else {
         panic!("not an error: {result:?}");
     };
