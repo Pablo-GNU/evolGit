@@ -578,3 +578,22 @@ fn requests_that_cannot_run_are_refused_before_anything_starts() {
     agent.result("close_repository", json!({"repositoryId": id}));
     assert_stable_error(&agent.error("commit", good()), "unknown_repository");
 }
+
+#[test]
+fn a_newer_read_of_a_worktree_invalidates_the_older_token() {
+    let repo = Repo::new(true);
+    let mut agent = Agent::spawn();
+    let (id, raw) = agent.open(&repo);
+    let older = agent.token(&id, &raw);
+    let newer = agent.token(&id, &raw);
+    let before = repo.head();
+    // The repository did not change, but a review is the latest read only.
+    let stale = commit_params(&id, &raw, "Old", &older, "op-old");
+    assert_stable_error(&agent.error("commit", stale), "stale_snapshot");
+    assert_eq!(repo.head(), before);
+    let request = agent.send("commit", commit_params(&id, &raw, "New", &newer, "op-new"));
+    assert_eq!(
+        agent.until_response(request).1["result"]["outcome"],
+        "committed"
+    );
+}

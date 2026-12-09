@@ -489,8 +489,22 @@ fn a_commit_of_a_handle_from_an_earlier_session_never_reaches_the_agent() {
     assert_eq!(error.code, "unknown_repository");
 }
 
+/// Output events as the agent writes them, and with JSON whitespace the agent never
+/// writes but that is valid: both count against the same backlog.
+const PLAIN: &str = r#""event":"output","seq":%s,"stream":"stderr","text":"line %s\\n""#;
+const SPACED: &str = r#""event" : "output" , "seq":%s,"stream":"stderr","text":"line %s\\n""#;
+
 #[test]
 fn a_consumer_that_falls_behind_never_blocks_cancel_and_the_gap_is_reported() {
+    behind_the_consumer(PLAIN);
+}
+
+#[test]
+fn the_backlog_limit_holds_for_output_events_spelled_with_whitespace() {
+    behind_the_consumer(SPACED);
+}
+
+fn behind_the_consumer(spelling: &str) {
     let dir = TempDir::new();
     let emitted = dir.path("emitted");
     let launcher = fake(
@@ -499,14 +513,14 @@ fn a_consumer_that_falls_behind_never_blocks_cancel_and_the_gap_is_reported() {
 read -r commit_line
 op="$(oid "$commit_line")"
 n=0
-while [ $n -lt 2000 ]; do event "$op" "$(printf "$OUT" $n $n)"; n=$((n + 1)); done
+while [ $n -lt 2000 ]; do event "$op" "$(printf "$2" $n $n)"; n=$((n + 1)); done
 : > "$1"
 while read -r line; do
   case "$line" in
   *'"method":"cancel_commit"'*) reply "$(rid "$line")" null; reply "$(rid "$commit_line")" "$CANCELLED";;
   esac
 done"#,
-        &[&emitted],
+        &[&emitted, Path::new(spelling)],
     );
     let client = Arc::new(quick(launcher));
     let running = started(&client, "op1");
@@ -539,6 +553,81 @@ done"#,
     let (result, seen, capped) = waiter.join().unwrap();
     assert!(matches!(result.unwrap(), CommitFinalDto::Cancelled { .. }));
     assert!(seen < 2000 && capped, "{seen} events, capped: {capped}");
+}
+
+#[test]
+fn an_output_event_the_reader_did_not_count_never_unbalances_the_backlog() {
+    let dir = TempDir::new();
+    // One spaced event, taken by the consumer well before the plain ones arrive.
+    let launcher = fake(
+        &dir,
+        r#"hello
+read -r line
+op="$(oid "$line")"
+event "$op" "$(printf "$1" 0 0)"
+sleep 0.4
+for n in 1 2 3; do event "$op" "$(printf "$OUT" $n $n)"; done
+reply "$(rid "$line")" "$COMMITTED"
+read -r _"#,
+        &[Path::new(SPACED)],
+    );
+    let client = quick(launcher);
+    let running = started(&client, "op1");
+    let mut events = Vec::new();
+    client
+        .wait_commit(running, |event| events.push(event))
+        .unwrap();
+    assert_eq!(texts(&events).len(), 4, "{events:?}");
+}
+
+#[test]
+fn a_request_the_agent_would_refuse_as_too_long_is_refused_before_it_is_sent() {
+    let dir = TempDir::new();
+    let sent = dir.path("sent");
+    let launcher = fake(
+        &dir,
+        "hello\nwhile read -r _; do echo x >> \"$1\"; done",
+        &[&sent],
+    );
+    let client = quick(launcher);
+    client.ensure_started().unwrap();
+    let big = CommitPlanDto {
+        message: "x".repeat(1024 * 1024),
+        ..plan()
+    };
+    let error = client
+        .start_commit(&handle(), "L3g=", &big, "token", "op1")
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_commit_plan");
+    thread::sleep(Duration::from_millis(100));
+    assert!(!sent.exists(), "the request was sent");
+}
+
+#[test]
+fn a_reply_with_the_wrong_id_ends_a_pending_commit_while_the_pipe_stays_open() {
+    let dir = TempDir::new();
+    // The pipe stays open for 5 s: a caller that only waits for the commit would sit here.
+    let launcher = fake(
+        &dir,
+        "hello\nread -r line\nreply 9999 \"$COMMITTED\"\nsleep 5",
+        &[],
+    );
+    let client = quick(launcher);
+    let running = started(&client, "op1");
+    let began = Instant::now();
+    let error = client.wait_commit(running, |_| {}).unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(error.code, "agent_failed");
+    assert!(
+        error.message.contains("matches no request"),
+        "{}",
+        error.message
+    );
 }
 
 // ---- the real agent ----

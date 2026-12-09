@@ -7,7 +7,7 @@ use std::{
     io::{self, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc, Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
@@ -76,8 +76,9 @@ impl fmt::Display for Fault {
 
 /// What a running commit is told, in the order the agent wrote it.
 pub enum Streamed {
-    /// One `commit/event` notification line.
-    Event(Vec<u8>),
+    /// One `commit/event` notification line; whether it counts in the backlog
+    /// (an output event), decided once, where it was read.
+    Event(Vec<u8>, bool),
     /// The response to the `commit` request, or why there will be none.
     Final(Result<Vec<u8>, Fault>),
 }
@@ -140,18 +141,12 @@ struct Envelope {
 #[serde(rename_all = "camelCase")]
 struct NotificationParams {
     operation_id: String,
+    event: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ResponseId {
     id: Option<u64>,
-}
-
-/// An output event, as opposed to a lock attempt or the cap notice (those are
-/// never dropped). Its text is escaped, so this cannot appear inside it.
-fn is_output(line: &[u8]) -> bool {
-    const OUTPUT: &[u8] = br#""event":"output""#;
-    line.windows(OUTPUT.len()).any(|window| window == OUTPUT)
 }
 
 /// Gives a line that belongs to a commit in flight to that commit. Anything else
@@ -172,7 +167,9 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
                 return false;
             };
             let operation = map.get(&envelope.params.operation_id);
-            if let Some(operation) = operation.filter(|_| is_output(line)) {
+            // Lock attempts and the cap notice are never dropped.
+            let output = envelope.params.event.as_deref() == Some("output");
+            if let Some(operation) = operation.filter(|_| output) {
                 let (queued, dropped) = &*operation.backlog;
                 if queued.load(Ordering::SeqCst) >= EVENT_QUEUE {
                     dropped.fetch_add(1, Ordering::SeqCst);
@@ -180,7 +177,8 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
                 }
                 queued.fetch_add(1, Ordering::SeqCst);
             }
-            operation.map(|operation| (operation.tx.clone(), Streamed::Event(line.to_vec())))
+            operation
+                .map(|operation| (operation.tx.clone(), Streamed::Event(line.to_vec(), output)))
         } else {
             let Some(id) = serde_json::from_slice::<ResponseId>(line)
                 .ok()
@@ -206,6 +204,12 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
     }
 }
 
+/// Commits are waiting and `line` is not the response to request `awaiting`.
+fn answers_nothing(operations: &Operations, awaiting: u64, line: &[u8]) -> bool {
+    let id = serde_json::from_slice::<ResponseId>(line).ok();
+    !operations_of(operations).is_empty() && id.and_then(|response| response.id) != Some(awaiting)
+}
+
 /// The session ended: every commit still waiting learns why.
 fn end_operations(operations: &Operations, fault: &Fault) {
     for (_, operation) in operations_of(operations).drain() {
@@ -226,6 +230,8 @@ pub struct Session {
     /// Disconnects when the stderr reader finishes; nothing is ever sent.
     stderr_ended: mpsc::Receiver<()>,
     operations: Operations,
+    /// The id of the ordinary request in flight, 0 when none.
+    awaiting: Arc<AtomicU64>,
 }
 
 /// CREATE_NO_WINDOW prevents a console flash in the desktop app. Unverified on Windows.
@@ -281,6 +287,8 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
     let ended = Arc::new(AtomicBool::new(false));
     let reader_ended = Arc::clone(&ended);
     let reader_operations = Arc::clone(&operations);
+    let awaiting = Arc::new(AtomicU64::new(0));
+    let reader_awaiting = Arc::clone(&awaiting);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let operations = reader_operations;
@@ -288,11 +296,14 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
             match line::read_line(&mut reader, MAX_RESPONSE_BYTES) {
                 Ok(Line::Text(text)) if route(&operations, &text) => {}
                 Ok(Line::Text(text)) => {
-                    // A notification that no commit in flight claims is output nobody
-                    // asked for; nobody reads the one-slot reply while only commits
-                    // wait, so it ends their wait here as well.
-                    if text.starts_with(NOTIFICATION_PREFIX) {
-                        end_operations(&operations, &Fault::Unsolicited);
+                    // While commits wait, a line that no commit claims is legitimate only
+                    // as the answer to the one ordinary request in flight. Anything
+                    // else (a notification nobody asked for, a reply with another id,
+                    // an error with no id) will never reach the commits through the
+                    // one-slot reply, so it ends their wait here.
+                    if answers_nothing(&operations, reader_awaiting.load(Ordering::SeqCst), &text) {
+                        let reason = "a message matches no request in flight".into();
+                        end_operations(&operations, &Fault::Malformed(reason));
                     }
                     match response_tx.try_send(Ok(text)) {
                         Ok(()) => {}
@@ -347,6 +358,7 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
         stderr: stderr_ring,
         stderr_ended,
         operations,
+        awaiting,
     })
 }
 
@@ -426,14 +438,17 @@ impl Session {
     }
 
     /// Sends one line and waits at most `timeout` for the next line back.
-    pub fn exchange(&self, line: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, Fault> {
+    pub fn exchange(&self, id: u64, line: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, Fault> {
         self.check_nothing_unasked()?;
+        self.awaiting.store(id, Ordering::SeqCst);
         self.requests.send(line).map_err(|_| Fault::Closed)?;
-        match self.responses.recv_timeout(timeout) {
+        let response = match self.responses.recv_timeout(timeout) {
             Ok(response) => response,
             Err(mpsc::RecvTimeoutError::Timeout) => Err(Fault::Timeout(timeout)),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(Fault::Closed),
-        }
+        };
+        self.awaiting.store(0, Ordering::SeqCst);
+        response
     }
 
     /// What this process wrote to stderr (the last 8 KiB).

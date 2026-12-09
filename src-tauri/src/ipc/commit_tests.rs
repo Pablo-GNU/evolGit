@@ -17,13 +17,12 @@ use evolgit_core::RepositoryService;
 use evolgit_git::GitRunner;
 
 use super::{
-    commit::Reviewed,
     commit::{cancel_commit, commit, commit_context, commit_preview},
     dto::{
         CommitContextDto, CommitEventDto, CommitFinalDto, CommitModeDto, CommitPlanDto,
         CommitStartedDto, HeadDto, IdentityDto, OutputStreamDto, SigningDto, WorktreeDto,
     },
-    handlers::{close_repository, list_worktrees, open_repository, AppState, Entry},
+    handlers::{close_repository, list_worktrees, open_repository, AppState},
     tests::{
         assert_code, git, git_output, path_string,
         wsl::{debian, isolated_agent, unc},
@@ -689,24 +688,49 @@ fn a_wsl_path_served_natively_is_refused_and_nothing_runs() {
     );
 }
 
-/// Two reads of one worktree registered by the app in reverse order: the older
-/// agent token is then the app's current one, and it must still commit.
+/// Read A is held between the agent's answer and the app's registration while later
+/// reads of the same worktree (more than the agent could keep) complete: the token
+/// the UI ends up with, A's, must still commit, though nothing changed in the repository.
 #[test]
-fn a_token_registered_after_a_newer_read_still_commits() {
+fn a_read_that_registers_late_returns_a_token_that_commits() {
     let fixture = Fixture::new(Route::Wsl);
-    let Ok(Entry::Wsl { client, remote, .. }) = fixture.state.repository(&fixture.id) else {
-        panic!("not a WSL repository");
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (gate, armed) = (
+        std::sync::Mutex::new(gate),
+        std::sync::atomic::AtomicBool::new(true),
+    );
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_paused = Arc::clone(&paused);
+    let hook = move || {
+        if armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            hook_paused.store(true, std::sync::atomic::Ordering::SeqCst);
+            // `release` is dropped when the test ends, however it ends.
+            let _ = gate.lock().unwrap().recv_timeout(TIMEOUT);
+        }
     };
-    let read = || client.commit_context(&remote, &fixture.root_raw).unwrap();
-    let (older, newer) = (read().snapshot_token, read().snapshot_token);
-    let path = evolgit_wire::input::decode_worktree_path(&fixture.root_raw).unwrap();
-    let register = |agent| {
-        let commits = &fixture.state.commits;
-        commits.remember(&fixture.id, path.clone(), Reviewed::Agent(agent), || Ok(()))
+    *fixture.state.commits.after_read.lock().unwrap() = Some(Arc::new(hook));
+    let late = {
+        let (state, id, raw) = (
+            Arc::clone(&fixture.state),
+            fixture.id.clone(),
+            fixture.root_raw.clone(),
+        );
+        std::thread::spawn(move || commit_context(&state, id, raw))
     };
-    register(newer).unwrap();
-    let current = register(older).unwrap();
-    let (_, receiver) = fixture.start(plan("Current"), &current).unwrap();
+    let began = Instant::now();
+    while !paused.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            began.elapsed() < TIMEOUT,
+            "the first read never reached the hold"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for _ in 0..5 {
+        fixture.context();
+    }
+    drop(release);
+    let token = late.join().unwrap().unwrap().snapshot_token;
+    let (_, receiver) = fixture.start(plan("Current"), &token).unwrap();
     assert!(matches!(
         finish(&receiver).1,
         CommitFinalDto::Committed { .. }

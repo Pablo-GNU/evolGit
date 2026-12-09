@@ -63,6 +63,8 @@ use session::{Fault, Registration, Session, Streamed};
 /// call. 2: `RepositoryDto` gained `environment`. 3: the commit methods and the
 /// `commit/event` notifications.
 pub const PROTOCOL_VERSION: u64 = 3;
+/// The longest request line the agent reads (`MAX_LINE_BYTES` in its framing).
+const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer than a request: starting a stopped distribution boots it.
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -412,6 +414,13 @@ impl AgentClient {
                 "operationId": operation_id,
             })),
         );
+        // The agent refuses a longer line without saying which request it was; nothing
+        // would ever answer this commit.
+        if line.len() > MAX_REQUEST_LINE_BYTES + 1 {
+            return Err(IpcError::invalid_commit_plan(format!(
+                "The commit request is larger than the {MAX_REQUEST_LINE_BYTES} bytes the agent accepts"
+            )));
+        }
         match running.start_operation(operation_id, request_id, line) {
             Ok(Some((events, registration))) => Ok(RunningCommit {
                 events,
@@ -446,16 +455,20 @@ impl AgentClient {
         let mut sent = 0;
         let fault = loop {
             match events.recv() {
-                Ok(Streamed::Event(line)) => match parse_event(&line, &registration.operation_id) {
-                    Ok(event) => {
-                        if let CommitEventDto::Output { text, .. } = &event {
-                            sent += text.len();
-                            registration.backlog.0.fetch_sub(1, Ordering::SeqCst);
-                        }
-                        on_event(event);
+                Ok(Streamed::Event(line, counted)) => {
+                    if counted {
+                        registration.backlog.0.fetch_sub(1, Ordering::SeqCst);
                     }
-                    Err(fault) => break fault,
-                },
+                    match parse_event(&line, &registration.operation_id) {
+                        Ok(event) => {
+                            if let CommitEventDto::Output { text, .. } = &event {
+                                sent += text.len();
+                            }
+                            on_event(event);
+                        }
+                        Err(fault) => break fault,
+                    }
+                }
                 Ok(Streamed::Final(Ok(line))) => {
                     // Output the client had to drop because the caller fell behind.
                     let gap = registration.backlog.1.load(Ordering::SeqCst) > 0;
@@ -830,7 +843,7 @@ fn request(
     timeout: Duration,
 ) -> Result<Reply, Fault> {
     parse_reply(
-        &session.exchange(request_line(id, method, params), timeout)?,
+        &session.exchange(id, request_line(id, method, params), timeout)?,
         id,
     )
 }

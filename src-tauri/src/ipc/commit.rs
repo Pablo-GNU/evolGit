@@ -50,6 +50,17 @@ struct Snapshot {
     snapshot: Reviewed,
 }
 
+/// The number in an agent token (`s<number>`, growing with every read), 0 if it has none.
+fn sequence(agent_token: &str) -> u64 {
+    agent_token
+        .strip_prefix('s')
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Reads of a worktree that may be overtaken before they register, one after another.
+const CONTEXT_ATTEMPTS: usize = 3;
+
 /// How a running commit is stopped.
 #[derive(Clone)]
 enum Cancel {
@@ -77,6 +88,10 @@ struct Registry {
 pub struct CommitState {
     registry: Mutex<Registry>,
     next_operation: AtomicU64,
+    /// Tests: runs after the agent answered a context read and before the app
+    /// registers it, so that overlapping reads can be held apart.
+    #[cfg(test)]
+    pub(super) after_read: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl CommitState {
@@ -89,13 +104,16 @@ impl CommitState {
     /// Registers `snapshot` only while `still_open` says the repository handle exists, checked under
     /// the registry lock. `close_repository` drops the handle first and then forgets the repository's
     /// snapshots under the same lock, so a read that finished after the close can never leave one behind.
+    /// `None`: an agent token older than the one this worktree already has, which
+    /// the agent invalidated when it issued the newer one. Reads of one worktree can
+    /// be registered out of order; the mapping never goes back to an older read.
     pub(super) fn remember(
         &self,
         repository_id: &str,
         worktree: GitPath,
         snapshot: Reviewed,
         still_open: impl FnOnce() -> Result<(), IpcError>,
-    ) -> Result<String, IpcError> {
+    ) -> Result<Option<String>, IpcError> {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|error| {
             IpcError::new(
@@ -106,9 +124,21 @@ impl CommitState {
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut registry = self.registry()?;
         still_open()?;
-        registry
+        let same =
+            |known: &Snapshot| known.repository_id == repository_id && known.worktree == worktree;
+        let newer = registry
             .snapshots
-            .retain(|_, known| known.repository_id != repository_id || known.worktree != worktree);
+            .values()
+            .any(|known| match (&known.snapshot, &snapshot) {
+                (Reviewed::Agent(have), Reviewed::Agent(new)) => {
+                    same(known) && sequence(have) > sequence(new)
+                }
+                _ => false,
+            });
+        if newer {
+            return Ok(None);
+        }
+        registry.snapshots.retain(|_, known| !same(known));
         registry.snapshots.insert(
             token.clone(),
             Snapshot {
@@ -117,7 +147,7 @@ impl CommitState {
                 snapshot,
             },
         );
-        Ok(token)
+        Ok(Some(token))
     }
 
     /// The snapshot `token` names, only for the repository and worktree it was read for.
@@ -252,19 +282,40 @@ pub fn commit_context(
                 Reviewed::Native(context.snapshot.clone()),
                 still_open,
             )?;
-            Ok(CommitContextDto::new(context, token))
+            Ok(CommitContextDto::new(
+                context,
+                token.ok_or_else(IpcError::unknown_snapshot)?,
+            ))
         }
         Served::Wsl { client, remote, .. } => {
-            let mut context = client.commit_context(&remote, &worktree_path_raw)?;
-            // The agent's token stays here; the UI gets the app's own.
-            let agent_token = std::mem::take(&mut context.snapshot_token);
-            context.snapshot_token = state.commits.remember(
-                &repository_id,
-                path,
-                Reviewed::Agent(agent_token),
-                still_open,
-            )?;
-            Ok(context)
+            // A read that registers after a newer one of the same worktree has an
+            // invalidated agent token; it reads again, so the UI always holds the token
+            // of its own latest read.
+            for _ in 0..CONTEXT_ATTEMPTS {
+                let mut context = client.commit_context(&remote, &worktree_path_raw)?;
+                #[cfg(test)]
+                {
+                    let hook = state
+                        .commits
+                        .after_read
+                        .lock()
+                        .ok()
+                        .and_then(|hook| hook.clone());
+                    hook.iter().for_each(|hook| hook());
+                }
+                // The agent's token stays here; the UI gets the app's own.
+                let agent_token = std::mem::take(&mut context.snapshot_token);
+                let reviewed = Reviewed::Agent(agent_token);
+                let remembered =
+                    state
+                        .commits
+                        .remember(&repository_id, path.clone(), reviewed, still_open)?;
+                if let Some(token) = remembered {
+                    context.snapshot_token = token;
+                    return Ok(context);
+                }
+            }
+            Err(IpcError::unknown_snapshot())
         }
     }
 }
