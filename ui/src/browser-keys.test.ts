@@ -31,7 +31,6 @@ const blocked: KeyChord[] = [
   // address bar
   chord("l", "ctrl"), chord("d", "alt"),
   // back and forward
-  chord("ArrowLeft", "alt"), chord("ArrowRight", "alt"),
   chord("BrowserBack"), chord("BrowserForward"), chord("BrowserRefresh"), chord("BrowserSearch"),
   chord("BrowserHome"), chord("BrowserStop"), chord("BrowserFavorites"),
   // caret browsing and fullscreen
@@ -76,6 +75,15 @@ describe("the browser keys the app blocks", () => {
     // Ctrl+Backspace and Alt+Backspace are not navigation.
     expect(isBrowserKey(chord("Backspace", "ctrl"), release)).toBe(false);
     expect(isBrowserKey(chord("Backspace", "alt"), release)).toBe(false);
+  });
+
+  it("blocks Alt+Left and Alt+Right as history outside text fields only, where they move the caret by word", () => {
+    for (const key of ["ArrowLeft", "ArrowRight"]) {
+      expect(isBrowserKey(chord(key, "alt"), release), key).toBe(true);
+      expect(isBrowserKey(chord(key, "alt"), { debug: false, editable: true }), `${key} in a field`).toBe(false);
+    }
+    // Alt+D (address bar) is a browser key wherever it is pressed.
+    expect(isBrowserKey(chord("d", "alt"), { debug: false, editable: true })).toBe(true);
   });
 
   it("leaves devtools to debug builds, and nothing else", () => {

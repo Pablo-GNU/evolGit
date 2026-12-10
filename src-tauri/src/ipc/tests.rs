@@ -391,6 +391,17 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
     }
 }
 
+#[test]
+fn only_the_main_window_is_built_by_setup() {
+    let window = |label: &str| tauri::utils::config::WindowConfig {
+        label: label.into(),
+        ..Default::default()
+    };
+    let windows = [window("other"), window("main")];
+    assert_eq!(crate::main_window(&windows).unwrap().label, "main");
+    assert!(crate::main_window(&windows[..1]).is_none());
+}
+
 /// WSL routing. The "distribution" is a fake launcher; one of them `exec`s the
 /// real `evolgit-agent` on this machine, so the repositories are Linux paths
 /// reached through a `\\wsl.localhost\...` location. This is NOT WSL proof.

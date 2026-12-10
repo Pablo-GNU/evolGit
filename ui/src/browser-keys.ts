@@ -22,13 +22,18 @@ const devtoolsLetters = new Set(["i", "j", "c"]);
 // Reload, find next, caret browsing, fullscreen: with Ctrl or Shift too, but Alt disqualifies them (Alt+F5 is not a browser key).
 const functionKeys = new Set(["F3", "F5", "F7", "F11"]);
 const browserKeys = new Set(["BrowserBack", "BrowserForward", "BrowserRefresh", "BrowserSearch", "BrowserHome", "BrowserStop", "BrowserFavorites"]);
-// With Alt only: address bar, back, forward.
-const altKeys = new Set(["d", "ArrowLeft", "ArrowRight"]);
+// With Alt only: the address bar.
+const altKeys = new Set(["d"]);
+// With Alt only: history back and forward, except in a text field, where they move the caret by word on macOS (Option).
+const altHistoryKeys = new Set(["ArrowLeft", "ArrowRight"]);
 
 export function isBrowserKey(event: KeyChord, { debug, editable }: KeyContext): boolean {
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const primary = event.ctrlKey || event.metaKey;
-  if (event.altKey) return !primary && !event.shiftKey && altKeys.has(key);
+  if (event.altKey) {
+    if (primary || event.shiftKey) return false;
+    return altKeys.has(key) || (altHistoryKeys.has(key) && !editable);
+  }
   if (browserKeys.has(event.key) || functionKeys.has(event.key)) return true;
   if (event.key === "F12") return !debug;
   if (primary) {

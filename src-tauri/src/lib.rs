@@ -16,12 +16,19 @@ const fn browser_accelerator_keys() -> bool {
 /// bundle is always a production build, so its own `import.meta.env.DEV` is false in `cargo run`.
 const DEBUG_BUILD_SCRIPT: &str = "window.__EVOLGIT_DEBUG__ = true;";
 
+fn main_window(
+    windows: &[tauri::utils::config::WindowConfig],
+) -> Option<&tauri::utils::config::WindowConfig> {
+    windows.iter().find(|window| window.label == "main")
+}
+
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // The windows of the config are created here (`"create": false`) to set the accelerator keys per build.
-            for config in &app.config().app.windows {
+            // The main window is created here (`"create": false`) to set the accelerator keys per build; any other
+            // window of the config is left to Tauri.
+            if let Some(config) = main_window(&app.config().app.windows) {
                 let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
                     .browser_accelerator_keys(browser_accelerator_keys());
                 if cfg!(debug_assertions) {
