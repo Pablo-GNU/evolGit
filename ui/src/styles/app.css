@@ -20,15 +20,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .brand { font-size: inherit; font-weight: 700; }
 .caption { padding-left: 9px; border-left: 1px solid var(--line); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.global-actions, .path-form { display: flex; align-items: center; gap: 4px; }
+.global-actions { display: flex; align-items: center; gap: 4px; }
 .control { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 30px; min-width: 24px; padding: 3px 9px; border: 1px solid transparent; border-radius: 4px; background: transparent; white-space: nowrap; }
 .control:hover { background: var(--selection); }
 .control:disabled { cursor: default; color: var(--muted); background: transparent; opacity: .8; }
 .control.outline { border-color: var(--line); }
 .control.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 650; }
 .control.primary:hover { box-shadow: inset 0 0 0 1px var(--on-accent); }
-.path-input { width: 280px; min-height: 30px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); }
-.path-input::placeholder { color: var(--muted); }
 
 .banners:empty { display: none; }
 .banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 0; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--conflict-bg); }
@@ -185,6 +183,49 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .environment { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .note-action { margin-left: 8px; }
+
+/* The Open dialog of design/evolgit-desktop/01-workbench.html (#open-repository-dialog, .acquire): title, Recent,
+   Location and the polite validation line. The Clone dialog's own rules belong to T10. */
+.acquire { width: min(660px, calc(100% - 24px)); max-height: calc(100dvh - 32px); margin: auto; padding: 0; overflow: hidden; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 18px 58px #0006; }
+.acquire::backdrop { background: #10172570; }
+.acquire form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 34px); }
+.acquire .dialog-head, .acquire .dialog-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 16px; background: var(--raised); }
+.acquire .dialog-head { justify-content: space-between; }
+.acquire .dialog-head div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; }
+.acquire .dialog-foot { justify-content: flex-end; border-top: 1px solid var(--line); font-size: 12px; }
+.acquire h2 { font-size: 15px; }
+.acquire h3 { margin: 0 0 6px; font-size: 13px; }
+.acquire-body { min-height: 0; overflow: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.acquire-body section { padding: 12px 16px; min-width: 0; }
+.acquire-body section + section { border-top: 1px solid var(--line); }
+.acquire-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 5px 8px; align-items: end; }
+.acquire label { display: grid; gap: 3px; min-width: 0; font-size: 12px; font-weight: 600; }
+.acquire input, .acquire select { min-width: 0; width: 100%; min-height: 30px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); padding: 3px 7px; }
+.acquire input::placeholder { color: var(--muted); }
+/* The app's .mono is 12px; the board's sets the face only, so the dialog's path keeps the dialog's size. */
+.acquire .mono { font-size: inherit; }
+.acquire-list { margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--line); }
+.acquire-list li + li { border-top: 1px solid var(--line); }
+.acquire-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, auto); align-items: start; gap: 3px 8px; width: 100%; border: 0; background: transparent; padding: 4px 6px; text-align: left; overflow-wrap: anywhere; }
+.acquire-row:is(:hover, [aria-pressed="true"]):not(:disabled) { background: var(--selection); }
+.acquire-row:disabled { cursor: default; }
+.acquire-row .icon { margin-top: 2px; }
+.acquire-row code { display: block; font-size: 11px; }
+.acquire-row .meta { font-size: 11px; }
+.acquire-unavailable { padding-bottom: 4px; }
+.acquire-unavailable > .acquire-link { margin-left: 30px; }
+/* The board's themed link is an <a>; Settings is the app's overlay, so it is a button that reads and looks the same. */
+.acquire-link { padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-align: start; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.acquire-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; margin-top: 7px; min-height: 20px; overflow-wrap: anywhere; }
+.acquire-status-item { display: inline-flex; gap: 6px; min-width: 0; }
+.acquire-status .icon { align-self: flex-start; margin-top: 2px; }
+.acquire .control:disabled { background: transparent; border-color: var(--line); color: var(--muted); }
+@media (max-width: 530px) {
+  .acquire-fields { grid-template-columns: minmax(0, 1fr) auto; }
+  .acquire-fields > label:first-child { grid-column: 1 / -1; }
+  .acquire-row { grid-template-columns: 16px minmax(0, 1fr); }
+  .acquire-row > :last-child { grid-column: 2; }
+}
 
 /* Settings overlay and confirmation: the rules of design/evolgit-desktop/02-settings.html (#settings, #fixture-confirm, WSL rows). */
 h4, ul { margin: 0; }

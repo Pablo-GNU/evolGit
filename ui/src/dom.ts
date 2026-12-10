@@ -48,6 +48,9 @@ export const checkIcon = () => icon("m3 8 3 3 7-7");
 export const infoIcon = () => icon("M8 7.5v3.5M8 5h.01", { cx: "8", cy: "8", r: "6" }, "circle");
 export const alertIcon = () => icon("m8 2 6 11H2Zm0 4v3m0 2h.01");
 export const closeIcon = () => icon("m4 4 8 8m0-8-8 8");
+// The board's #i-folder and #i-repo: the Open control and a Recent repository's row.
+export const folderIcon = () => icon("M2 4h5l1.5 1.5H14v7H2z");
+export const repoIcon = () => icon("M4 2h10v10H4a1.5 1.5 0 1 0 0 3h10M4 2a1.5 1.5 0 0 0-1.5 1.5v10M6 5h5m-5 3h3");
 
 // The board's Git category icon: three nodes and the branch line between them.
 export function gitIcon(): SVGSVGElement {

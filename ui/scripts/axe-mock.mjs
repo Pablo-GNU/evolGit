@@ -21,16 +21,47 @@ const until = async (ev, predicate, ...args) => {
   throw new Error(`timed out waiting for ${predicate}`);
 };
 const click = (ev, selector) => ev((s) => document.querySelector(s).click(), selector);
-const open = async (ev, path) => {
+// Open is a dialog from slice 4 on: its Path field is checked while typing and its button waits for a ready answer.
+const openDialog = async (ev) => {
+  await click(ev, "#open-repository");
+  await until(ev, () => document.querySelector("#open-repository-dialog")?.open);
+};
+const openPath = async (ev, path) => {
+  await openDialog(ev);
   await ev((p) => {
-    document.querySelector("#repo-path").value = p;
-    document.querySelector(".path-form").requestSubmit();
+    const field = document.querySelector("#open-path");
+    field.value = p;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   }, path);
+  await until(ev, () => !document.querySelector("#open-submit").disabled);
+  await click(ev, "#open-submit");
+};
+const open = async (ev, path) => {
+  await openPath(ev, path);
   // "Opened" is announced with the status; the commit trigger arrives after the commit context. It is replaced by the
   // error banner, or silently by the location note when that note already explains why a WSL path cannot commit.
   await until(ev, () => (document.querySelector("#status")?.textContent.startsWith("Opened")
     && (!document.querySelector("#commit-trigger")?.hidden || document.querySelector("[data-banner]")))
     || document.querySelector(".banner.error"));
+};
+// Open dialog with a path entered (or none): the validation line has answered once it shows anything.
+const openState = async (ev, path) => {
+  await openDialog(ev);
+  if (path !== undefined) {
+    await ev((p) => {
+      const field = document.querySelector("#open-path");
+      field.value = p;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, path);
+  }
+  await until(ev, () => document.querySelector("#open-validation").textContent.trim() !== "");
+};
+// A Recent row opens its repository without a check, so a row that is no longer a repository ends in the error banner.
+const openRecent = async (ev, name) => {
+  await openDialog(ev);
+  await ev((n) => [...document.querySelectorAll("#recent-repositories button")]
+    .find((button) => button.querySelector("strong").textContent === n).click(), name);
+  await until(ev, () => document.querySelector(".banner.error"));
 };
 // Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
 const environments = async (ev) => {
@@ -74,14 +105,48 @@ const scenarios = [
   ["repository /demo/main (Linux)", "", async (ev) => { await open(ev, "/demo/main"); }],
   ["repository C:\\demo\\main (Windows)", "", async (ev) => { await open(ev, "C:\\demo\\main"); }],
   ["repository conflicts", "", async (ev) => { await open(ev, "/demo/conflict"); }],
-  ["error banner", "", async (ev) => { await open(ev, "/demo/errors/agent_failed"); }],
+  ["error banner from a Recent row that is no longer a repository", "", async (ev) => { await openRecent(ev, "evolgit"); }],
   ["repository served by the Debian agent (WSL · Debian)", "", async (ev) => { await open(ev, "/demo/wsl"); }],
-  ["WSL note with Enable in Settings", "", async (ev) => { await open(ev, "/demo/wsl-unc"); }],
-  ["Settings opened from the note", "", async (ev) => {
-    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+  ["Open dialog, the Recent list with a distribution that is not enabled", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Debian");
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));
+    await click(ev, "#close-settings"); await until(ev, () => !document.querySelector("#settings").open);
+    await openDialog(ev);
+    await until(ev, () => document.querySelector("#open-repository-dialog").open && document.querySelector("#recent-repositories li"));
+  }],
+  ["Open dialog, Enable in Settings from a distribution that is not enabled", "", async (ev) => {
+    // Ubuntu-24.04 is off in the mock, as a distribution the user has not enabled is.
+    await openDialog(ev);
+    await ev(() => {
+      const field = document.querySelector("#open-path");
+      field.value = "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until(ev, () => document.querySelector("#open-validation .acquire-link"));
+  }],
+  ["Settings opened from the Open dialog's Enable in Settings", "", async (ev) => {
+    await openDialog(ev);
+    await ev(() => {
+      const field = document.querySelector("#open-path");
+      field.value = "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until(ev, () => document.querySelector("#open-validation .acquire-link"));
+    await click(ev, "#open-validation .acquire-link");
     await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li"));
   }],
   ["Settings, WSL distributions listed (Windows host)", "", async (ev) => { await environments(ev); }],
+  // Every state of the Open dialog's Location, as the board draws them (slice 4 T9).
+  ["Open dialog, nothing entered", "", async (ev) => { await openState(ev); }],
+  ["Open dialog, ready to open", "", async (ev) => { await openState(ev, "/demo/main"); }],
+  ["Open dialog, already open (Go to tab)", "", async (ev) => {
+    await open(ev, "/demo/main"); await openState(ev, "/demo/main");
+  }],
+  ["Open dialog, subfolder of a repository", "", async (ev) => { await openState(ev, "/demo/main/src"); }],
+  ["Open dialog, a linked worktree's folder", "", async (ev) => { await openState(ev, "/demo/worktree"); }],
+  ["Open dialog, not a Git repository", "", async (ev) => { await openState(ev, "/demo/errors/agent_failed"); }],
+  ["Open dialog, a folder that is not there", "", async (ev) => { await openState(ev, "/demo/missing"); }],
+  ["Open dialog, the slow Windows mount note", "", async (ev) => { await openState(ev, "/mnt/c/Users/user/evolgit"); }],
   ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {
     await environments(ev); await click(ev, "#wsl-show-tool");
     await rowHas(ev, "docker-desktop", "Managed by Docker Desktop");
@@ -149,13 +214,23 @@ const scenarios = [
     await environments(ev); await toggle(ev, "Debian");
     await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));
   }],
-  ["note after enabling from the note", "", async (ev) => {
-    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+  ["Open dialog after its Enable in Settings link enabled the distribution", "", async (ev) => {
+    await openDialog(ev);
+    await ev(() => {
+      const field = document.querySelector("#open-path");
+      field.value = "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until(ev, () => document.querySelector("#open-validation .acquire-link"));
+    await click(ev, "#open-validation .acquire-link");
     await until(ev, () => document.querySelector("#wsl-list li"));
     await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev); await settled(ev);
     await rowHas(ev, "Ubuntu-24.04", "Git: Found");
     await click(ev, "#close-settings");
-    await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
+    await until(ev, () => !document.querySelector("#settings").open);
+    await openDialog(ev);
+    await until(ev, () => [...document.querySelectorAll("#open-environment option")]
+      .find((option) => option.value === "Ubuntu-24.04" && !option.disabled && option.textContent === "WSL · Ubuntu-24.04"));
   }],
   ["commit composer open, nothing typed (blocked on the subject)", "", async (ev) => { await composer(ev, "/demo/main"); }],
   ["commit composer, a refused commit shows its banner (empty subject)", "", async (ev) => {

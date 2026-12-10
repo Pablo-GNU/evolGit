@@ -6,12 +6,12 @@ import { createCommitSettingsGroup } from "./components/commit-settings";
 import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
 import { createMainPanel } from "./components/main-panel";
+import { createOpenDialog } from "./components/open-dialog";
 import { createSidebar } from "./components/sidebar";
 import { renderError, renderLocationBanners } from "./components/banners";
 import { h } from "./dom";
 import { createWriteGuard, installInputGate, type WriteGuard } from "./guard";
 import { ipc } from "./ipc";
-import { parseIpcError } from "./ipc/guards";
 import type { CommitContextDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
 import { environmentLabel } from "./view/environments";
 import { changeSummary } from "./view/status";
@@ -33,8 +33,7 @@ export function startApp(root: HTMLElement) {
   let statusEpoch = 0;
 
   const header = createHeader({
-    onPick: () => void pick(),
-    onOpenPath: (path) => void open(path),
+    onOpen: (from) => void openDialog.open(from),
     onRefresh: () => void refresh(),
     onSettings: () => settings.toggle(header.settingsButton),
   });
@@ -84,10 +83,20 @@ export function startApp(root: HTMLElement) {
   const settings = createSettings({
     section: environments.element, git: createCommitSettingsGroup(commitSettings).element, onOpen: () => void environments.refresh(),
   });
+  // Open is a dialog from slice 4 on (D1): it owns the path, checks it without opening anything and opens the
+  // repository the check found. The tab strip and the close confirmation are T12 and T13, so this view still shows
+  // one repository and app.ts still closes the previous one on a new Open (T12 replaces that).
+  const openDialog = createOpenDialog({
+    api: ipc,
+    current: () => repository,
+    busy: () => opening,
+    onOpen: (path) => void open(path),
+    onEnableSettings: (from) => settings.open(from, true),
+  });
   const workspace = h("div", { class: "workspace" }, sidebar.element, commits.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(
-    header.element, locations, errors, workspace, live, settings.element, dialog.element, composer.element);
+    header.element, locations, errors, workspace, live, settings.element, openDialog.element, dialog.element, composer.element);
 
   const announce = (text: string) => { live.textContent = text; };
   const renderNotes = () => {
@@ -194,7 +203,9 @@ export function startApp(root: HTMLElement) {
     worktrees = listed.value;
     selected = initialSelection(worktrees);
     renderSidebar();
-    await loadStatus(`Opened ${directoryName(repository.root.display)}. `);
+    // An Open of a repository the app already has registers nothing (D2): the board calls that "Switched to".
+    const verb = opened.value.outcome === "alreadyOpen" ? "Switched to" : "Opened";
+    await loadStatus(`${verb} ${directoryName(repository.root.display)}. `);
   }
 
   async function refresh() {
@@ -222,20 +233,11 @@ export function startApp(root: HTMLElement) {
     await loadStatus("");
   }
 
-  async function pick() {
-    try {
-      const path = await ipc.pickFolder();
-      if (path === null) return;
-      header.setPath(path);
-      await open(path);
-    } catch (error) {
-      try { showError(parseIpcError(error)); } catch { showError({ code: "internal_error", message: "Folder picker failed" }); }
-    }
-  }
-
   document.addEventListener("keydown", (event) => {
     // The composer is modal: the app's shortcuts stay inert behind it, and Ctrl+Enter is the composer's own.
     if (composer.isOpen) return;
+    // So is Open: the board keeps every repository shortcut inert while a dialog acquires a repository.
+    if (openDialog.isOpen) return;
     if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.key === ",") {
       // Ctrl+, opens and closes Settings, as on the board.
       event.preventDefault();
@@ -248,9 +250,10 @@ export function startApp(root: HTMLElement) {
     } else if (event.key === "F5") {
       event.preventDefault();
       void refresh();
-    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
+    } else if (event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.key.toLowerCase() === "o") {
+      // Ctrl+O opens the Open dialog (D1); it was the folder picker before slice 4.
       event.preventDefault();
-      void pick();
+      if (!event.repeat) void openDialog.open(header.openButton);
     } else if (event.key === "Escape" && errors.firstChild && !document.querySelector("dialog[open]")) {
       event.preventDefault();
       dismissError();

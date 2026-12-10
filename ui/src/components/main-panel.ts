@@ -29,7 +29,7 @@ export function createMainPanel() {
     if (model.kind === "empty") {
       fill(element, h("div", { class: "empty" },
         h("h2", {}, "Open a repository to see its worktrees"),
-        h("p", { class: "muted" }, "Use Open… (Ctrl+O) or paste a path above.")));
+        h("p", { class: "muted" }, "Use Open (Ctrl+O) to choose a repository.")));
     } else if (model.kind === "message") {
       fill(element, h("div", { class: "empty" },
         h("h2", {}, model.title), model.detail && h("p", { class: "muted" }, model.detail)));
