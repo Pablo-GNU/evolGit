@@ -42,7 +42,14 @@ const optionParts = ["[aria-labelledby=\"commit-actions-title\"]", "#commit-acti
 const hookParts = [".commit-footer", ".commit-hook-feedback", "#commit-hook-status", "#commit-hook-status .icon", "#commit-hook-consequence", "#commit-hook-actions",
   "#commit-hook-stop", "#commit-hook-retry", "#commit-hook-skip", "#commit-hooks", "#commit-hook-log", "#commit-confirm", "#commit-confirm-skip", "#commit-cancel-skip",
   "#commit-blocked", "#commit-command-details", ".commit-actions", ".commit-actions [data-confirm-hint]", "#commit-confirm [data-confirm-hint]", "#commit-cancel", "#commit-submit"];
+// The banner of a refused attempt, and what sits around it.
+const bannerParts = ["#commit-composer .dialog-head", "#commit-banner", "#commit-banner .commit-banner", "#commit-banner .commit-banner .icon", ".commit-scroll",
+  "#commit-message", "#commit-blocked", ".commit-actions", "#commit-submit"];
 const upstreamParts = ["#commit-amend-target", "#commit-replaces", "#commit-upstream", "#commit-upstream .icon", ".commit-sidebar", "#commit-submit"];
+const settingsParts = ["#commit-settings", "#commits-title", "#commit-settings .setting-row", "#commit-settings label.refresh-toggle", "#commit-settings .refresh-toggle > .group-title",
+  "#confirm-skip-hooks + .refresh-track", "#confirm-skip-hooks ~ .refresh-on", "#confirm-skip-hooks ~ .refresh-off", "label[for=hook-output]", "#hook-output",
+  "#warn-amend-remote + .refresh-track", ".commit-signoff-copy", "#commit-signoff-label", "#commit-signoff-help", "label[for=sign-commits]", "#sign-commits",
+  "#commit-environment-help", "#commit-settings-status"];
 const measure = (selectors, names) => selectors.map((selector) => {
   const el = document.querySelector(selector);
   if (!el) return [selector, null];
@@ -108,6 +115,12 @@ await inChrome(async ({ open, size, ev, call }) => {
       await side.load({ path: "/demo/clean" });
       await click("#commit-open"); await wait(400);
       await side.snap("Composer, nothing staged, nothing typed", composerParts, "composer-initial");
+    }],
+    ["refused", async (side) => {
+      await side.load({ path: "/demo/main" });
+      await side.stage();
+      await click("#commit-open"); await wait(300); await click("#commit-submit"); await wait(300);
+      await side.snap("Composer, refused: Enter a commit subject", bannerParts, "composer-refused", "#commit-composer");
     }],
     ["published", async (side) => {
       await side.load({ path: "/demo/commit/published", tab: 1 });

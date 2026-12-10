@@ -32,24 +32,35 @@ describe("subject counter", () => {
 
 describe("what blocks the commit", () => {
   const ok = { running: false, confirming: "" as "" | "skip" | "commit", amend: false, tipChanged: false, stagedTotal: 1, allowEmpty: false, subject: "Fix" };
+  const reason = (input: Parameters<typeof commitBlocked>[0]) => commitBlocked(input).reason;
   it("reads as the board: running, asking about hooks, a changed tip, nothing staged, no subject", () => {
-    expect(commitBlocked(ok)).toBe("");
-    expect(commitBlocked({ ...ok, running: true })).toBe("Commit in progress");
-    expect(commitBlocked({ ...ok, confirming: "skip" })).toBe("Confirm whether to skip hooks");
-    expect(commitBlocked({ ...ok, amend: true, tipChanged: true })).toBe("Branch tip changed. Turn Amend off and on to load the new commit.");
-    expect(commitBlocked({ ...ok, stagedTotal: 0 })).toBe("Stage changes to commit");
-    expect(commitBlocked({ ...ok, subject: "  \t" })).toBe("Enter a commit subject");
+    expect(reason(ok)).toBe("");
+    expect(reason({ ...ok, running: true })).toBe("Commit in progress");
+    expect(reason({ ...ok, confirming: "skip" })).toBe("Confirm whether to skip hooks");
+    expect(reason({ ...ok, amend: true, tipChanged: true })).toBe("Branch tip changed. Turn Amend off and on to load the new commit.");
+    expect(reason({ ...ok, stagedTotal: 0 })).toBe("Stage changes to commit");
+    expect(reason({ ...ok, subject: "  \t" })).toBe("Enter a commit subject");
   });
   it("names the first cause: running, then asking, then the tip, then nothing staged, then the subject", () => {
-    expect(commitBlocked({ running: true, confirming: "skip", amend: true, tipChanged: true, stagedTotal: 0, allowEmpty: false, subject: "" })).toBe("Commit in progress");
-    expect(commitBlocked({ ...ok, confirming: "commit", amend: true, tipChanged: true, stagedTotal: 0, subject: "" })).toBe("Confirm whether to skip hooks");
-    expect(commitBlocked({ ...ok, amend: true, tipChanged: true, stagedTotal: 0, subject: "" })).toMatch(/^Branch tip changed/);
-    expect(commitBlocked({ ...ok, stagedTotal: 0, subject: "" })).toBe("Stage changes to commit");
+    expect(reason({ running: true, confirming: "skip", amend: true, tipChanged: true, stagedTotal: 0, allowEmpty: false, subject: "" })).toBe("Commit in progress");
+    expect(reason({ ...ok, confirming: "commit", amend: true, tipChanged: true, stagedTotal: 0, subject: "" })).toBe("Confirm whether to skip hooks");
+    expect(reason({ ...ok, amend: true, tipChanged: true, stagedTotal: 0, subject: "" })).toMatch(/^Branch tip changed/);
+    expect(reason({ ...ok, stagedTotal: 0, subject: "" })).toBe("Stage changes to commit");
   });
   it("lets an amend and an allowed empty commit go ahead with nothing staged, but still wants a subject", () => {
-    expect(commitBlocked({ ...ok, amend: true, stagedTotal: 0 })).toBe("");
-    expect(commitBlocked({ ...ok, stagedTotal: 0, allowEmpty: true })).toBe("");
-    expect(commitBlocked({ ...ok, stagedTotal: 0, allowEmpty: true, subject: "" })).toBe("Enter a commit subject");
+    expect(reason({ ...ok, amend: true, stagedTotal: 0 })).toBe("");
+    expect(reason({ ...ok, stagedTotal: 0, allowEmpty: true })).toBe("");
+    expect(reason({ ...ok, stagedTotal: 0, allowEmpty: true, subject: "" })).toBe("Enter a commit subject");
+  });
+  it("names the control that fixes the reason, and none when no control in the editor does", () => {
+    expect(commitBlocked(ok)).toEqual({ reason: "" });
+    expect(commitBlocked({ ...ok, subject: " " })).toEqual({ reason: "Enter a commit subject", focus: "commit-message" });
+    expect(commitBlocked({ ...ok, confirming: "skip" })).toEqual({ reason: "Confirm whether to skip hooks", focus: "commit-confirm-skip" });
+    expect(commitBlocked({ ...ok, confirming: "commit" }).focus).toBe("commit-confirm-skip");
+    expect(commitBlocked({ ...ok, amend: true, tipChanged: true }))
+      .toEqual({ reason: "Branch tip changed. Turn Amend off and on to load the new commit.", focus: "commit-amend" });
+    expect(commitBlocked({ ...ok, stagedTotal: 0 })).toEqual({ reason: "Stage changes to commit" });
+    expect(commitBlocked({ ...ok, running: true })).toEqual({ reason: "Commit in progress" });
   });
 });
 

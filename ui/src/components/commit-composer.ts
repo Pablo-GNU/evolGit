@@ -10,7 +10,7 @@ import type { WriteGuard, CooldownKey } from "../guard";
 import { isCommitShortcut } from "../view/commits";
 import {
   commitBlocked, commitOutcome, commitPlan, effectiveAllowEmpty, errorOutcome, parseCoAuthor, runningView, stagedRows, subjectCounter,
-  type Attempt, type CommitOutcome,
+  type Attempt, type CommitBlock, type CommitOutcome,
 } from "../view/composer";
 import type { CommitSettings } from "../view/commit-settings";
 import { showHookOutput } from "../view/commit-settings";
@@ -63,6 +63,8 @@ export function createCommitComposer(deps: ComposerDeps) {
   let outcome: CommitOutcome | undefined;
   let outcomeOf: string | undefined;
   let invalidCoAuthor = false;
+  // The reason of the last refused attempt, shown in the banner while it still applies (the board's commit.refusal).
+  let refusal = "";
   let previewEpoch = 0;
 
   const subject = h("input", {
@@ -120,6 +122,8 @@ export function createCommitComposer(deps: ComposerDeps) {
   const optionsList = h("fieldset", { class: "commit-options-list", "aria-label": "Advanced commit options" }, allowEmptyOption, allowEmptyNote);
   const advanced = h("details", { id: "commit-options" }, h("summary", {}, "Advanced"), optionsList);
 
+  // A refused attempt shows its reason here, above Message: the banner is the announcement (the board's #commit-banner).
+  const banner = h("div", { id: "commit-banner", role: "status", "aria-atomic": "true" });
   const announcement = h("span", { class: "acquire-live", id: "commit-announcement", role: "status", "aria-atomic": "true" });
   const hookStatus = h("p", { class: "status-note", id: "commit-hook-status", hidden: true });
   const hookConsequence = h("p", { id: "commit-hook-consequence", hidden: true });
@@ -145,6 +149,7 @@ export function createCommitComposer(deps: ComposerDeps) {
 
   const form = h("form", { id: "commit-form" },
     h("header", { class: "dialog-head" }, h("h2", { id: "commit-title" }, "Commit")),
+    banner,
     h("div", { class: "commit-scroll", id: "commit-scroll" },
       h("section", { class: "commit-message", "aria-labelledby": "commit-message-title" },
         h("h3", { id: "commit-message-title" }, "Message"),
@@ -223,7 +228,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     addCoAuthorButton.disabled = running !== undefined;
   }
   const stagedTotal = () => session?.context.staged.counts.total ?? 0;
-  const blockedReason = () => {
+  const blockedReason = (): CommitBlock => {
     const current = draft();
     return commitBlocked({
       running: running !== undefined, confirming: current.confirming, amend: current.amend !== null,
@@ -280,10 +285,13 @@ export function createCommitComposer(deps: ComposerDeps) {
 
     const label = submitLabel(current);
     fill(submit, label.alert && alertIcon(), label.text);
-    const reason = blockedReason();
+    const { reason } = blockedReason();
     submit.setAttribute("aria-disabled", String(Boolean(reason)));
     blocked.hidden = !reason;
     fill(blocked, reason && infoIcon(), reason && ` ${reason}`);
+    // The banner goes as soon as its reason no longer applies. It is only redrawn when its text changes, so typing does not speak it again.
+    if (refusal !== reason) refusal = "";
+    if (banner.textContent !== refusal) fill(banner, refusal && h("p", { class: "status-note commit-banner" }, alertIcon(), refusal));
     coAuthorError.hidden = !invalidCoAuthor;
     coAuthor.setAttribute("aria-invalid", String(invalidCoAuthor));
     renderFeedback();
@@ -335,6 +343,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     opener = from;
     if (outcomeOf !== next.repositoryId) { outcome = undefined; outcomeOf = next.repositoryId; }
     invalidCoAuthor = false;
+    refusal = "";
     commandDetails.open = false;
     announcement.replaceChildren();
     renderCoAuthors();
@@ -459,11 +468,15 @@ export function createCommitComposer(deps: ComposerDeps) {
   }
   function submitCommit() {
     if (!session || !element.open || isBlocked()) return;
-    const reason = blockedReason();
+    const { reason, focus } = blockedReason();
     if (reason) {
-      // A refused attempt counts as a failure: the same action waits, and the reason is announced.
+      // A refused attempt counts as a failure: the same action waits. The banner announces the reason; emptying it first
+      // makes a repeated refusal speak again. Focus goes to the control that fixes it, if there is one.
       cooldown.arm(writeKey(session));
-      say(reason);
+      refusal = reason;
+      banner.replaceChildren();
+      render();
+      if (focus) ({ "commit-message": subject, "commit-confirm-skip": confirmSkip, "commit-amend": amendInput })[focus].focus({ preventScroll: true });
     } else void start();
   }
   function clickSubmit(event: Event) {

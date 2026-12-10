@@ -96,6 +96,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 #commit-composer::backdrop { background: #10172570; }
 #commit-composer .dialog-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 8px 13px; background: var(--raised); border-bottom: 1px solid var(--line); }
 #commit-title { font-size: 16px; }
+.commit-banner { display: flex; align-items: flex-start; margin: 8px 13px 0; padding: 6px 8px; border: 1px solid var(--red); border-inline-start-width: 3px; border-radius: 4px; background: var(--del-bg); font-weight: 650; }
+.commit-banner .icon { color: var(--red); }
 #commit-form { display: flex; flex-direction: column; height: 100%; }
 .commit-scroll { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 16px; padding: 10px 13px; }
 .commit-message, .commit-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }

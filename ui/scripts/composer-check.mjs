@@ -14,8 +14,10 @@ assert.ok(existsSync(page), "run `pnpm --dir ui build:mock` first");
 const advanced = "#commit-options";
 const dialog = "#commit-composer", opener = "#commit-open", subject = "#commit-message", body = "#commit-body", submit = "#commit-submit";
 const command = "#commit-command-details", status = "#commit-hook-status", cancel = "#commit-cancel";
+// The path of the board's alert icon (#i-alert), which the app draws inline.
+const alertPath = "m8 2 6 11H2Zm0 4v3m0 2h.01";
 const draft = "fix: round course progress", details = "Keep fractional values until rendering.";
-const modalAnnouncement = "commit-announcement";
+const modalAnnouncement = "commit-announcement", bannerAnnouncement = "commit-banner";
 
 await inChrome(async ({ open, size, ev, key, call, errors }) => {
   const failures = [];
@@ -89,9 +91,21 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     return el.getClientRects().length && el.innerText.trim().includes(expected);
   }, `${selector} to show ${expected}`, selector, expected);
   const announcements = async (label, expected, regions) => {
-    const entries = (await readLiveRegions(ev)).filter(({ id }) => ["status", modalAnnouncement].includes(id));
+    const entries = (await readLiveRegions(ev)).filter(({ id }) => ["status", modalAnnouncement, bannerAnnouncement].includes(id));
     assertPoliteAnnouncements(entries, expected, label);
     assert.deepEqual(entries.map(({ id }) => id), regions, `${label}: live region`);
+  };
+  // A refused attempt shows its reason in a banner above Message (the announcement, no close button); "" = no banner.
+  const banner = async (reason) => {
+    assert.equal(await text("#commit-banner"), reason);
+    assert.deepEqual(await ev(() => {
+      const region = document.querySelector("#commit-banner"), note = region.querySelector(".commit-banner");
+      return {
+        role: region.getAttribute("role"), live: region.getAttribute("aria-live"), inside: region.closest("#commit-composer") !== null,
+        above: region.nextElementSibling?.id === "commit-scroll", buttons: region.querySelectorAll("button,[role=button]").length,
+        alertIcon: note?.querySelector(".icon") ? note.querySelector(".icon").querySelector("path").getAttribute("d") : null,
+      };
+    }), { role: "status", live: null, inside: true, above: true, buttons: 0, alertIcon: reason ? alertPath : null });
   };
   const draftFields = async () => [await value(subject), await value(body)];
   const preview = async () => {
@@ -192,8 +206,29 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await key("Enter", 2);
     assert.equal(await modalOpen(), true, "a blocked Ctrl+Enter leaves the modal open");
     await commitEnabled("Stage changes to commit");
-    await announcements("Ctrl+Enter blocked", ["Stage changes to commit"], [modalAnnouncement]);
+    await banner("Stage changes to commit");
+    await announcements("Ctrl+Enter blocked", ["Stage changes to commit"], [bannerAnnouncement]);
     await noHidden("nothing staged");
+  }, { path: "/demo/clean" });
+
+  await scenario("a refused click on the primary button with nothing staged shows the banner and leaves focus where it is", async () => {
+    await openEditor();
+    await commitEnabled("Stage changes to commit");
+    await banner("");
+    await clearLiveRegions(ev);
+    await activate(submit);
+    await banner("Stage changes to commit");
+    assert.equal(await active(), submit, "no control in the editor fixes it: focus stays");
+    await commitEnabled("Stage changes to commit");
+    await announcements("primary button blocked", ["Stage changes to commit"], [bannerAnnouncement]);
+    await noHidden("refused with nothing staged");
+    await layoutIssues("banner");
+    // Reopening starts without it.
+    await mouseClick(ev, call, cancel);
+    await closedEditor();
+    await wait(ev, 650);
+    await openEditor();
+    await banner("");
   }, { path: "/demo/clean" });
 
   await scenario("a commit needs a subject; the counter says when it is long", async () => {
@@ -202,8 +237,10 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await clearLiveRegions(ev);
     await key("Enter", 2);
     assert.equal(await modalOpen(), true);
-    await announcements("Ctrl+Enter blocked", ["Enter a commit subject"], [modalAnnouncement]);
+    await banner("Enter a commit subject");
+    await announcements("Ctrl+Enter blocked", ["Enter a commit subject"], [bannerAnnouncement]);
     await type(subject, draft);
+    await banner("");
     await commitEnabled("");
     assert.equal(await text("#commit-length"), `${draft.length} / 72`);
     await type(subject, "x".repeat(80));
@@ -211,6 +248,46 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await ev(() => document.querySelectorAll("#commit-length .icon").length), 1);
     await commitEnabled("");
     await noHidden("subject typed");
+  });
+
+  await scenario("an empty subject shows the banner and sends focus to Subject; the banner is spoken once and goes when the subject is typed", async () => {
+    await openEditor();
+    await banner("");
+    await clearLiveRegions(ev);
+    await focus(submit);
+    await key("Enter");
+    await banner("Enter a commit subject");
+    assert.equal(await active(), subject, "an empty subject sends focus to Subject");
+    await commitEnabled("Enter a commit subject");
+    await announcements("primary button blocked", ["Enter a commit subject"], [bannerAnnouncement]);
+    assert.equal(await ev(() => document.querySelector("#commit-banner").nextElementSibling.id), "commit-scroll");
+    assert.equal(await visible("#commit-announcement"), true, "the footer announcement region is not the one that spoke");
+    // Other edits do not speak it again while the reason applies; the same refusal after the cooldown does, and refocuses Subject.
+    await clearLiveRegions(ev);
+    await type(body, details);
+    await banner("Enter a commit subject");
+    await announcements("typing in Body", [], []);
+    await wait(ev, 650);
+    await key("Enter", 2);
+    await banner("Enter a commit subject");
+    assert.equal(await active(), subject, "a repeated refusal focuses Subject again");
+    await announcements("repeated refusal", ["Enter a commit subject"], [bannerAnnouncement]);
+    await clearLiveRegions(ev);
+    await type(subject, draft);
+    await banner("");
+    await commitEnabled("");
+    await announcements("reason resolved", [], []);
+    // A refusal is gone when the editor opens again.
+    await enter(ev, subject, "");
+    await focus(subject);
+    await wait(ev, 650);
+    await key("Enter", 2);
+    await banner("Enter a commit subject");
+    await key("Escape");
+    await closedEditor();
+    await wait(ev, 650);
+    await openEditor();
+    await banner("");
   });
 
   await scenario("the Command disclosure shows the IPC preview as display text and opens downwards", async () => {
@@ -358,8 +435,16 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await shortcut();
     assert.equal(await modalOpen(), true, "invalid submission leaves the modal open");
     await commitEnabled("Enter a commit subject");
-    await announcements("Ctrl+Enter blocked", ["Enter a commit subject"], [modalAnnouncement]);
+    await banner("Enter a commit subject");
+    assert.equal(await active(), subject, "focus goes to the control that fixes it");
+    await announcements("Ctrl+Enter blocked", ["Enter a commit subject"], [bannerAnnouncement]);
+    await focus(body);
+    await wait(ev, 650);
+    await shortcut();
+    await banner("Enter a commit subject");
+    assert.equal(await active(), subject, "a repeated refusal focuses Subject again");
     await type(subject, draft);
+    await banner("");
     await type(body, details);
     await key("Escape");
     await closedEditor();
@@ -476,6 +561,23 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
       await activate("#commit-hook-stop");
       await waitText(status, "Hook stopped. Nothing was committed.");
     }
+  }, { path: "/demo/commit/slow" });
+
+  await scenario("a fresh Ctrl+Enter while a commit runs shows the banner without moving focus, and it goes when the run ends", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Running hooks…");
+    await banner("");
+    const focused = await active();
+    await clearLiveRegions(ev);
+    await key("Enter", 2);
+    await banner("Commit in progress");
+    assert.equal(await active(), focused, "no control fixes it: focus stays");
+    await announcements("Ctrl+Enter while running", ["Commit in progress"], [bannerAnnouncement]);
+    await activate("#commit-hook-stop");
+    await waitText(status, "Hook stopped. Nothing was committed.");
+    await banner("");
   }, { path: "/demo/commit/slow" });
 
   await scenario("a hook that finishes while the editor is closed says so on the status line, and the editor shows it when opened", async () => {
@@ -616,8 +718,16 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await commitEnabled("Confirm whether to skip hooks");
     await announcements("asking", ["Skip hooks for this commit? This skips pre-commit and commit-msg hooks only."], [modalAnnouncement]);
     await noHidden("plain skip confirmation");
+    await banner("");
+    await focus(subject);
+    await clearLiveRegions(ev);
+    await key("Enter", 2);
+    await banner("Confirm whether to skip hooks");
+    assert.equal(await active(), "#commit-confirm-skip", "a pending confirmation sends focus to its button");
+    await announcements("Ctrl+Enter during the skip confirmation", ["Confirm whether to skip hooks"], [bannerAnnouncement]);
     await clearLiveRegions(ev);
     await activate("#commit-cancel-skip");
+    await banner("");
     assert.equal(await checked("#commit-skip-hooks"), false);
     assert.equal(await active(), "#commit-submit");
     await announcements("cancelled", ["Pre-commit and commit-msg hooks will run."], [modalAnnouncement]);
@@ -1378,7 +1488,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.match(await text("#commit-hook-log"), /git config --global user\.email/);
   }, { path: "/demo/commit/identity" });
 
-  const alertPath = "m8 2 6 11H2Zm0 4v3m0 2h.01", infoPath = "M8 7.5v3.5M8 5h.01";
+  const infoPath = "M8 7.5v3.5M8 5h.01";
   const upstreamIcon = () => ev(() => document.querySelector("#commit-upstream .icon path").getAttribute("d"));
   await scenario("Warn before amending Off: a published tip says where it is without the force-push warning, with the info icon", async () => {
     await openEditor();

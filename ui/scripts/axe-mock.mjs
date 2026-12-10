@@ -158,6 +158,16 @@ const scenarios = [
     await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
   }],
   ["commit composer open, nothing typed (blocked on the subject)", "", async (ev) => { await composer(ev, "/demo/main"); }],
+  ["commit composer, a refused commit shows its banner (empty subject)", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-banner").textContent === "Enter a commit subject");
+  }],
+  ["commit composer, a refused commit shows its banner (nothing staged)", "", async (ev) => {
+    await composer(ev, "/demo/clean");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-banner").textContent === "Stage changes to commit");
+  }],
   ["commit composer with a subject, body, co-author chip and Command open", "", async (ev) => {
     await composer(ev, "/demo/main");
     await typeInto(ev, "#commit-message", "fix: round course progress");

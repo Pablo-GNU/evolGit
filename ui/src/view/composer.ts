@@ -16,15 +16,20 @@ export function subjectCounter(subject: string): SubjectCounter {
     : { text: `${length} / ${SUBJECT_LIMIT}`, long: false };
 }
 
-// The first cause that blocks the commit, or "" when nothing does. `allowEmpty` is the effective one (see commitPlan).
+// Why the commit is refused, and the control of the editor that fixes it (none when no control does: nothing staged,
+// a commit running). `reason` is "" when nothing blocks it. The board's commitBlock.
+export interface CommitBlock { reason: string; focus?: "commit-message" | "commit-confirm-skip" | "commit-amend" }
+// The first cause that blocks the commit. `allowEmpty` is the effective one (see commitPlan).
 export function commitBlocked(input: {
   running: boolean; confirming: "" | "skip" | "commit"; amend: boolean; tipChanged: boolean; stagedTotal: number; allowEmpty: boolean; subject: string;
-}): string {
-  if (input.running) return "Commit in progress";
-  if (input.confirming !== "") return "Confirm whether to skip hooks";
-  if (input.amend && input.tipChanged) return "Branch tip changed. Turn Amend off and on to load the new commit.";
-  if (!input.amend && input.stagedTotal === 0 && !input.allowEmpty) return "Stage changes to commit";
-  return input.subject.trim() ? "" : "Enter a commit subject";
+}): CommitBlock {
+  if (input.running) return { reason: "Commit in progress" };
+  if (input.confirming !== "") return { reason: "Confirm whether to skip hooks", focus: "commit-confirm-skip" };
+  if (input.amend && input.tipChanged) {
+    return { reason: "Branch tip changed. Turn Amend off and on to load the new commit.", focus: "commit-amend" };
+  }
+  if (!input.amend && input.stagedTotal === 0 && !input.allowEmpty) return { reason: "Stage changes to commit" };
+  return input.subject.trim() ? { reason: "" } : { reason: "Enter a commit subject", focus: "commit-message" };
 }
 
 // "Name <email>" as Rust accepts it (no control characters or angle brackets, no spaces in the email); Rust checks again.
