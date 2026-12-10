@@ -560,7 +560,7 @@ fn a_second_clone_into_the_same_destination_is_busy() {
 
 /// Two clones into one real folder are one clone, whichever way its name is cased:
 /// each host's filesystem decides. A Windows host's own paths are compared as NTFS
-/// compares them, a distribution's and a Linux host's exactly (`D1`).
+/// compares them, a distribution's and a Linux host's exactly (`T7`).
 #[test]
 fn one_destination_is_compared_the_way_its_own_filesystem_compares_names() {
     let fixture = Fixture::new();
@@ -598,8 +598,9 @@ fn one_destination_is_compared_the_way_its_own_filesystem_compares_names() {
 
 /// A destination inside a distribution is one destination however the same folder is
 /// spelled: either UNC host form, either case of the distribution's name, `.` and `..`
-/// components and a trailing separator all name it, while its own path keeps its case
-/// and another distribution is another destination (`D1`).
+/// components, a doubled separator after the host and a trailing separator all name
+/// it, while its own path keeps its case and another distribution is another
+/// destination (`T8`).
 #[test]
 fn a_distribution_destination_is_one_identity_however_it_is_spelled() {
     let identity = |host: Host, parent: &str, folder: &str| {
@@ -623,11 +624,17 @@ fn a_distribution_destination_is_one_identity_however_it_is_spelled() {
             r"\\wsl.localhost\Debian\home\u\.\dev",
             r"\\wsl.localhost\Debian\home\other\..\u\dev",
             r"\\wsl.localhost\Debian\home\u\\dev",
+            // A doubled separator after the host is the same share and folder.
+            r"\\wsl.localhost\\Debian\home\u\dev",
+            r"\\wsl$\\debian\home\u\dev",
+            r"\\wsl.localhost\Debian\\home\u\dev",
+            r"\\wsl.localhost\/Debian\home/u/dev",
         ];
         if host == Host::Windows {
             // `//host/share` is a UNC path only on Windows.
             spellings.push("//wsl.localhost/Debian/home/u/dev");
             spellings.push("//wsl$/debian/home/./u/other/../dev/");
+            spellings.push("//wsl.localhost//Debian/home/u/dev");
         }
         for spelling in spellings {
             assert_eq!(
@@ -650,6 +657,65 @@ fn a_distribution_destination_is_one_identity_however_it_is_spelled() {
             "{host:?}"
         );
     }
+}
+
+/// A destination whose parent does not exist yet is still one destination however its
+/// name is spelled: `…/missing` and `…/missing/x/..` are one folder, `.` changes
+/// nothing, and a Windows host's own case fold still applies (`T7`). Canonicalising is
+/// impossible there, so the app normalises the path lexically.
+#[test]
+fn a_missing_native_parent_is_one_identity_however_it_is_spelled() {
+    let fixture = Fixture::new();
+    let parent = fixture.parent.join("missing");
+    let identity = |host: Host, parent: &Path, folder: &str| {
+        let plan = ClonePlan::new(
+            "https://git.example.invalid/owner/repo.git",
+            parent.to_path_buf(),
+            folder,
+        )
+        .unwrap();
+        destination_identity(host, &plan)
+    };
+    for host in [Host::Windows, Host::Linux] {
+        let one = identity(host, &parent, "repo");
+        for spelling in [
+            parent.join("x").join(".."),
+            parent.join("."),
+            parent.join("x").join(".").join(".."),
+            PathBuf::from(parent.display().to_string() + "/"),
+        ] {
+            assert_eq!(
+                one,
+                identity(host, &spelling, "repo"),
+                "{host:?}: {spelling:?}"
+            );
+        }
+        // Another folder below the missing parent is another destination.
+        assert_ne!(
+            one,
+            identity(host, &parent.join("other"), "repo"),
+            "{host:?}"
+        );
+    }
+    // The Windows case fold still applies when the parent does not exist…
+    assert_eq!(
+        identity(Host::Windows, &parent, "repo"),
+        identity(Host::Windows, &fixture.parent.join("Missing"), "repo")
+    );
+    // …and a Linux host's filesystem is case-sensitive.
+    assert_ne!(
+        identity(Host::Linux, &parent, "repo"),
+        identity(Host::Linux, &fixture.parent.join("Missing"), "repo")
+    );
+    // A `..` never climbs above the path's root, so the root is kept.
+    assert_eq!(
+        identity(Host::Linux, Path::new("/missing/x/../.."), "repo"),
+        identity(Host::Linux, Path::new("/"), "repo")
+    );
+    assert_eq!(
+        identity(Host::Windows, Path::new(r"C:\missing\x\..\.."), "repo"),
+        identity(Host::Windows, Path::new(r"C:\"), "repo")
+    );
 }
 
 #[test]
@@ -1008,7 +1074,7 @@ fn an_acceptance_names_a_remote_the_ssh_module_can_use() {
     let known_hosts = fixture.ssh_environment(SSH_HOST, &[], &[]);
     let state = fixture.state(&fixture.temp.0.join("git-never"));
     // A host the environment's tools would read as an option is refused as an input
-    // the clone cannot be run with, in its own words (`D3`).
+    // the clone cannot be run with, in its own words (`T7`).
     let refused = accept_host_key(
         &state,
         EnvironmentDto::Native,
@@ -1210,8 +1276,9 @@ mod distribution {
 
     /// One clone at a time per destination, and a folder inside a distribution is one
     /// destination however it is spelled: the other UNC host form, the case of the
-    /// distribution's name, a trailing separator and a `..` component all name the
-    /// running clone, so no second Git ever writes in it (`D1`).
+    /// distribution's name, a doubled separator after the host, a trailing separator
+    /// and a `..` component all name the running clone, so no second Git ever writes
+    /// in it (`T8`).
     #[test]
     fn a_second_clone_into_a_distribution_folder_by_another_spelling_is_busy() {
         let fixture = Fixture::new();

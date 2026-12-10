@@ -62,11 +62,8 @@ pub fn classify_location(path: &str) -> LocationKind {
 
 /// `classify_location` for a given host.
 pub fn classify_location_on(host: Host, path: &str) -> LocationKind {
-    if let Some((server, distro)) = unc_share(path) {
-        let is_unc = host == Host::Windows || path.starts_with(r"\\");
-        if is_unc
-            && (server.eq_ignore_ascii_case("wsl$") || server.eq_ignore_ascii_case("wsl.localhost"))
-        {
+    if host == Host::Windows || path.starts_with(r"\\") {
+        if let Some((distro, _)) = wsl_unc_parts(path) {
             return LocationKind::WslUnc {
                 distro: distro.into(),
             };
@@ -138,13 +135,10 @@ fn route(host: Host, path: &str, enabled_distros: &[String]) -> Route {
             .iter()
             .find(|name| name.eq_ignore_ascii_case(&distro))
         {
-            // classify_location guarantees `\\host\distro` or `//host/distro` here.
-            let rest = path.get(2..).unwrap_or_default();
-            let segments: Vec<&str> = rest
-                .split(['\\', '/'])
-                .skip(2)
-                .filter(|segment| !segment.is_empty())
-                .collect();
+            // `classify_location_on` answered `WslUnc`, so these parts exist.
+            let segments = wsl_unc_parts(path)
+                .map(|(_, segments)| segments)
+                .unwrap_or_default();
             return Route::Wsl {
                 distro: enabled.clone(),
                 linux_path: format!("/{}", segments.join("/")),
@@ -171,12 +165,28 @@ fn is_drive_absolute(path: &str) -> bool {
 }
 
 fn unc_share(path: &str) -> Option<(&str, &str)> {
+    let mut fields = unc_fields(path)?;
+    Some((fields.next()?, fields.next()?))
+}
+
+/// A WSL UNC path's distribution and the segments of its path inside that
+/// distribution. Repeated separators are dropped, so a doubled separator after the
+/// host (`\\wsl.localhost\\Debian\home`) is the same path as `\\wsl.localhost\Debian\home`.
+fn wsl_unc_parts(path: &str) -> Option<(&str, Vec<&str>)> {
+    let mut fields = unc_fields(path)?;
+    let server = fields.next()?;
+    if !(server.eq_ignore_ascii_case("wsl$") || server.eq_ignore_ascii_case("wsl.localhost")) {
+        return None;
+    }
+    Some((fields.next()?, fields.collect()))
+}
+
+/// What follows a path's leading `\\` or `//`, with repeated separators dropped.
+fn unc_fields(path: &str) -> Option<impl Iterator<Item = &str>> {
     let prefix = path
         .strip_prefix(r"\\")
         .or_else(|| path.strip_prefix("//"))?;
-    let mut fields = prefix.split(['\\', '/']);
-    let (host, share) = (fields.next()?, fields.next()?);
-    (!host.is_empty() && !share.is_empty()).then_some((host, share))
+    Some(prefix.split(['\\', '/']).filter(|field| !field.is_empty()))
 }
 
 #[cfg(test)]

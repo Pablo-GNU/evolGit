@@ -489,7 +489,7 @@ fn every_ssh_failure_becomes_a_stable_code() {
 #[test]
 fn a_source_or_host_the_ssh_module_rejects_is_a_plan_git_cannot_run() {
     // The clone dialog's own copy for a plan it cannot run: what to check is the
-    // source, not this environment's tools (`D3`).
+    // source, not this environment's tools (`T7`).
     let invalid = IpcError::from(SshError::InvalidUrl {
         url: "ssh://".into(),
         reason: "the host is empty".into(),

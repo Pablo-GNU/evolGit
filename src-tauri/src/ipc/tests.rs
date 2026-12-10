@@ -1195,6 +1195,44 @@ done
         assert_eq!(again.root, ready.root);
     }
 
+    /// A distribution path with a doubled separator after the host is the same
+    /// location: Open and the location check both reach that distribution's agent,
+    /// and a clone's destination is its parent, so the routes agree (`T7`, `T8`).
+    #[test]
+    fn a_doubled_separator_after_the_host_reaches_the_same_distribution() {
+        let temp = TempDir::new();
+        let main = temp.committed_repo();
+        let state = debian(real_agent());
+        let canonical = unc("wsl.localhost", "Debian", &main);
+        let doubled = canonical.replacen(r"\\wsl.localhost\", r"\\wsl.localhost\\", 1);
+        let mixed = format!(r"\\wsl.localhost\/Debian{}", path_string(&main));
+
+        let opened = open_repository(&state, canonical).unwrap().repository;
+        for spelling in [doubled, mixed] {
+            let checked = check_location(&state, spelling.clone()).unwrap();
+            assert_eq!(
+                checked.state,
+                LocationCheckStateDto::AlreadyOpen,
+                "{spelling}"
+            );
+            assert_eq!(
+                checked.environment,
+                EnvironmentDto::Wsl {
+                    distro: "Debian".into()
+                },
+                "{spelling}"
+            );
+            assert_eq!(
+                checked.repository_id.as_deref(),
+                Some(&*opened.id),
+                "{spelling}"
+            );
+            let again = open_repository(&state, spelling).unwrap();
+            assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
+            assert_eq!(again.repository.id, opened.id);
+        }
+    }
+
     #[test]
     fn a_location_check_opens_and_closes_with_the_agents_read_methods_only() {
         let temp = TempDir::new();

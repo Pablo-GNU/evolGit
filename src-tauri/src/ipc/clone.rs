@@ -137,9 +137,11 @@ impl Drop for Running {
 /// `.../dev` and `.../dev/.` are one destination, and a clone into one of them
 /// never meets a half-written folder of the other. Names are compared the way the
 /// destination's own filesystem compares them: a Windows host's own paths ignore
-/// case, a distribution's and a Linux host's do not (`D1`). A destination inside a
-/// distribution cannot be canonicalised from here at all, so it is compared as the
-/// distribution's own Linux path ([`distribution_identity`]).
+/// case, a distribution's and a Linux host's do not (`T7`, `T8`). A destination
+/// inside a distribution cannot be canonicalised from here at all, so it is
+/// compared as the distribution's own Linux path ([`distribution_identity`]). A
+/// native destination whose parent does not exist yet cannot be canonicalised
+/// either, so it is normalised lexically ([`lexical_identity`]).
 pub(super) fn destination_identity(host: Host, plan: &ClonePlan) -> PathBuf {
     let parent = plan.parent.to_string_lossy();
     if let LocationKind::WslUnc { distro } = classify_location_on(host, &parent) {
@@ -147,7 +149,7 @@ pub(super) fn destination_identity(host: Host, plan: &ClonePlan) -> PathBuf {
     }
     let identity = match fs::canonicalize(&plan.parent) {
         Ok(parent) => parent.join(&plan.folder),
-        Err(_) => plan.destination(),
+        Err(_) => lexical_identity(&plan.destination()),
     };
     if names_ignore_case(host, &identity) {
         PathBuf::from(identity.to_string_lossy().to_lowercase())
@@ -158,11 +160,11 @@ pub(super) fn destination_identity(host: Host, plan: &ClonePlan) -> PathBuf {
 
 /// The identity of a destination inside a distribution: its name as the distribution
 /// list compares names, plus the Linux-side path of the folder, compared exactly
-/// because that filesystem is case-sensitive (`D1`). Both UNC host forms
+/// because that filesystem is case-sensitive (`T8`). Both UNC host forms
 /// (`\\wsl.localhost\`, `\\wsl$\`), the case of the distribution's name, `.` and
-/// `..` components and trailing separators therefore name one destination. The
-/// identity is a relative path of plain components, so it can never be mistaken for
-/// a native absolute one.
+/// `..` components, a doubled separator after the host and trailing separators
+/// therefore name one destination. The identity is a relative path of plain
+/// components, so it can never be mistaken for a native absolute one.
 fn distribution_identity(distro: &str, unc_parent: &str, folder: &str) -> PathBuf {
     PathBuf::from("wsl")
         .join(distro.to_ascii_lowercase())
@@ -179,10 +181,17 @@ fn linux_side_path(unc: &str) -> String {
         .strip_prefix(r"\\")
         .or_else(|| unc.strip_prefix("//"))
         .unwrap_or(unc);
+    // The server and the distribution's name are not part of its own path, and a
+    // doubled separator after them is not an empty component.
+    let mut fields = rest
+        .split(['\\', '/'])
+        .filter(|segment| !segment.is_empty());
+    fields.next();
+    fields.next();
     let mut segments: Vec<&str> = Vec::new();
-    for segment in rest.split(['\\', '/']).skip(2) {
+    for segment in fields {
         match segment {
-            "" | "." => {}
+            "." => {}
             ".." => {
                 segments.pop();
             }
@@ -190,6 +199,58 @@ fn linux_side_path(unc: &str) -> String {
         }
     }
     segments.join("/")
+}
+
+/// A Windows drive path (`C:\…`, `C:/…`), recognised as such whatever host this
+/// runs on, so a destination typed on Windows keeps its own spelling.
+fn is_drive_path(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
+}
+
+/// The lexical identity of a native destination whose parent cannot be
+/// canonicalised: [`linux_side_path`]'s rules — `/` separators, no empty, `.` or
+/// `..` component and no trailing separator — with the path's root kept (a drive, a
+/// UNC share, or the leading separator), so `/dev` and `C:/dev` never become one
+/// destination. Nothing on the filesystem is consulted, because the destination may
+/// not exist yet, so `…/missing` and `…/missing/x/..` are one identity.
+fn lexical_identity(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let fields: Vec<&str> = text
+        .split(['\\', '/'])
+        .filter(|field| !field.is_empty())
+        .collect();
+    let (root, root_fields) = lexical_root(&text, &fields);
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in &fields[root_fields..] {
+        match *segment {
+            "." => {}
+            ".." => {
+                segments.pop();
+            }
+            name => segments.push(name),
+        }
+    }
+    let mut identity = root;
+    for segment in segments {
+        if !identity.ends_with('/') {
+            identity.push('/');
+        }
+        identity.push_str(segment);
+    }
+    PathBuf::from(identity)
+}
+
+/// The root of a native path and how many of its leading components belong to it: a
+/// `..` never removes them, so two drives or two shares never become one destination.
+fn lexical_root(text: &str, fields: &[&str]) -> (String, usize) {
+    match fields.first() {
+        Some(drive) if is_drive_path(text) => (drive.to_string(), 1),
+        _ if (text.starts_with(r"\\") || text.starts_with("//")) && fields.len() >= 2 => {
+            (format!("//{}/{}", fields[0], fields[1]), 2)
+        }
+        _ if text.starts_with(['\\', '/']) => ("/".to_string(), 0),
+        _ => (String::new(), 0),
+    }
 }
 
 /// Whether the filesystem this destination is on ignores case in names: a Windows

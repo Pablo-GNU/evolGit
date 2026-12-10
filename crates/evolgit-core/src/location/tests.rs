@@ -104,6 +104,81 @@ fn classifies_native_unc_wsl_and_windows_mounts() {
 }
 
 #[test]
+fn a_doubled_separator_after_a_wsl_host_is_still_a_wsl_unc_path() {
+    // Spellings a hand-typed path or a copied one can produce: a doubled separator
+    // after the host, repeated ones after the distribution's name and mixed `/` and
+    // `\` below it. One path, one distribution, routed to that distribution's agent.
+    for (path, distro, linux_path) in [
+        (
+            r"\\wsl.localhost\\Debian\home\u\dev",
+            "Debian",
+            "/home/u/dev",
+        ),
+        (r"\\wsl$\\Debian\home\u\dev", "Debian", "/home/u/dev"),
+        (
+            r"\\WSL.LocalHost\\debian\\home\\u\\dev",
+            "debian",
+            "/home/u/dev",
+        ),
+        (
+            r"\\wsl.localhost\/Debian\home/u/dev",
+            "Debian",
+            "/home/u/dev",
+        ),
+        (
+            r"\\wsl.localhost\Debian\\\home\u\dev",
+            "Debian",
+            "/home/u/dev",
+        ),
+        (r"\\\\wsl.localhost\Debian\home", "Debian", "/home"),
+    ] {
+        for host in [Host::Windows, Host::Linux] {
+            assert_eq!(
+                classify_location_on(host, path),
+                LocationKind::WslUnc {
+                    distro: distro.into()
+                },
+                "{host:?}: {path:?}"
+            );
+            // The enabled spelling of the distribution's name wins.
+            assert_eq!(
+                on(host, path, &["Debian", "Ubuntu"]).unwrap(),
+                wsl("Debian", linux_path),
+                "{host:?}: {path:?}"
+            );
+            // A distribution that is not enabled stays Windows Git's path.
+            assert_eq!(on(host, path, &[]).unwrap(), native(path), "{host:?}");
+        }
+    }
+    // `//host/share` is a UNC path only on Windows, where the doubled separator is
+    // the same share.
+    for (path, distro) in [
+        ("//wsl.localhost//Debian/home/u/dev", "Debian"),
+        ("//wsl$//debian/home/u/dev", "debian"),
+        ("//wsl.localhost/\\Debian/home/u/dev", "Debian"),
+    ] {
+        assert_eq!(
+            classify_location_on(Host::Windows, path),
+            LocationKind::WslUnc {
+                distro: distro.into()
+            },
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Windows, path, &["Debian"]).unwrap(),
+            wsl("Debian", "/home/u/dev"),
+            "{path:?}"
+        );
+        assert_eq!(
+            classify_location_on(Host::Linux, path),
+            LocationKind::Native,
+            "{path:?}"
+        );
+        assert_eq!(on(Host::Linux, path, &["Debian"]).unwrap(), native(path));
+    }
+}
+
+#[test]
 fn derives_location_warnings() {
     for (kind, expected) in [
         (LocationKind::Native, vec![]),
@@ -152,6 +227,12 @@ fn routes_enabled_wsl_unc_paths_to_the_distro() {
         (r"\\WSL.LocalHost\Debian\a\b", wsl("Debian", "/a/b")),
         (r"\\WSL$\Debian\a", wsl("Debian", "/a")),
         (r"\\wsl$\Debian\home\u\", wsl("Debian", "/home/u")),
+        // A doubled separator after the host names the same distribution and path.
+        (
+            r"\\wsl.localhost\\Debian\home\u\repo",
+            wsl("Debian", "/home/u/repo"),
+        ),
+        (r"\\wsl$\\Debian\home", wsl("Debian", "/home")),
         (r"\\wsl$\Debian\", wsl("Debian", "/")),
         (r"\\wsl$\Debian", wsl("Debian", "/")),
         (

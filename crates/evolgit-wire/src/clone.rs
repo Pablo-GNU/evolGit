@@ -109,11 +109,11 @@ impl From<SshError> for IpcError {
             }
             // A source or host this module refuses is an input the clone cannot be run
             // with, not a check that failed: it keeps the plan's own code and hint
-            // (`D3`).
+            // (`T7`).
             SshError::InvalidUrl { .. } | SshError::NotApplicable { .. } => "invalid_clone_plan",
             // The host could not be reached: what to check is the network, not this
             // environment's tools, so it carries what the clone's own network
-            // failures carry and keeps that hint (`D3`).
+            // failures carry and keeps that hint (`T7`).
             SshError::Timeout { .. } | SshError::Unreachable { .. } => "clone_network_unreachable",
             // The key could not be read: a tool that is missing, failed or could not be
             // started, and the message names the tool and what it said. `SshError`
