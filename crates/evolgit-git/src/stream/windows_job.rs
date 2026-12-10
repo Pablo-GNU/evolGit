@@ -261,6 +261,8 @@ mod tests {
         let breakaway = JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
         assert_eq!(limit_flags(&job), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
         job.release().unwrap();
+        // Release clears KILL_ON_JOB_CLOSE and sets no other limit.
+        assert_eq!(limit_flags(&job), 0);
         assert_eq!(limit_flags(&job) & breakaway, 0);
     }
 }

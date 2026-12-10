@@ -681,8 +681,12 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.equal(await modalOpen(),true);
     assert.equal(await active(),subject);
     await invalid('Enter a commit subject',1,subject);
-    await focus(ev,body);await wait(ev,650);await shortcut();await banner('Enter a commit subject');
+    await focus(ev,body);await wait(ev,650);
+    // The banner already shows this text, so reset the capture first: only a fresh
+    // announcement from the retry can satisfy the assertion below.
+    await clearLiveRegions(ev);await shortcut();await banner('Enter a commit subject');
     assert.equal(await active(),subject,'a repeated refusal focuses Subject again');
+    await announcements('repeated Ctrl+Enter refusal',['Enter a commit subject'],[bannerAnnouncement]);
     await type(subject,draft);await banner('');await type(body,details);
     await key('Escape');await closedEditor();
     await wait(ev,650);await shortcut();
