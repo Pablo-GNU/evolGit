@@ -1,6 +1,6 @@
 # EvolGit — third implementation slice: commit composer
 Scope: create commits from the staged set of the selected worktree, on Windows, Linux and WSL (through `evolgit-agent`), with the commit editor modal of the Workbench board: message, co-authors, amend and reword, hooks (streamed output, cancel, bypass), signing, and a side-effect-free Command preview. This is the first slice that writes to a repository.
-Resume: follow [the technical plan](evolgit.md#technical-plan), row `3 · Commit composer`, and build on [slice 1](evolgit-app-slice1.md) and [slice 2](evolgit-app-slice2.md), both implemented (slice 2 follow-ups T8–T11 done). This is a tracking document. Status (2026-12-10): T1–T14 done on Linux, T15–T16 not started; commits and evidence in [L4](#log), [L5](#log), [L6](#log) and [L7–L12](#log), decisions [D9](#d9) (refined) and [D16](#d16) (new). The user answered the open questions on 2026-12-09 (see [Resolved questions](#resolved-questions), [L3](#log)). Next: T15. Linux and headless tests do not count as Windows or WSL proof.
+Resume: follow [the technical plan](evolgit.md#technical-plan), row `3 · Commit composer`, and build on [slice 1](evolgit-app-slice1.md) and [slice 2](evolgit-app-slice2.md), both implemented (slice 2 follow-ups T8–T11 done). This is a tracking document. Status (2026-12-10): T1–T15 done on Linux, T16 not started; commits and evidence in [L4](#log), [L5](#log), [L6](#log) and [L7–L13](#log), decisions [D9](#d9) (refined) and [D16](#d16) (new). The user answered the open questions on 2026-12-09 (see [Resolved questions](#resolved-questions), [L3](#log)). Next: T16 (the [Windows checklist](#windows-checklist-for-the-user) is for the user). Linux and headless tests do not count as Windows or WSL proof.
 
 ## Specs
 - <a id="s1"></a>S1 — Plan row `3 · Commit composer`, goal cell (verbatim):
@@ -31,7 +31,7 @@ Resume: follow [the technical plan](evolgit.md#technical-plan), row `3 · Commit
 - <a id="s10"></a>S10 — Boundary inherited from slice 2: [slice 2 S5](evolgit-app-slice2.md#s5) (“this slice never mutates a repository (no stage, commit, checkout, fetch)”; the agent exposes only `hello`, `open_repository`, `list_worktrees`, `worktree_status` and `close_repository`) was true for slices 1 and 2 only. Slice 3 is the first write: the read-only Git runner and the agent's read-only methods stay as they are, and the write path is separate (see [D1](#d1), [D8](#d8), [Q3](#q3)). [D9](evolgit-app-slice2.md#d9) (bare Linux paths on Windows are refused) and [D10](evolgit-app-slice2.md#d10) (the app never prunes agents) stay in force.
 
 ## Tasks
-Status per task below (T1–T14 done with commits in the [Log](#log), T15–T16 not started); route: writer unless noted. Order is backend first, then UI, tests alongside each task (RED first).
+Status per task below (T1–T15 done with commits in the [Log](#log), T16 not started); route: writer unless noted. Order is backend first, then UI, tests alongside each task (RED first).
 - <a id="t1"></a>T1 · [S1](#s1), [S5](#s5), [S10](#s10), [D1](#d1), [D2](#d2), [D16](#d16) · done (Linux; 26d5363 + 19f9930, fixes 28460c9 + 9fa29d3, 294e93c) · `evolgit-git`: a write path separate from the read-only runner with a typed commit plan (message on stdin `-F -`, amend / reword (`--amend --only`) / `--reset-author`, `--no-verify`, `-s`, sign mode, `--allow-empty`; co-authors are not passed with `--trailer` but appended to the stdin message per [D16](#d16)), argument arrays only, input validation (co-author `Name <email>`), no `--no-optional-locks`; tests with real Git in disposable repositories, including message bytes and a non-ASCII message.
 - <a id="t2"></a>T2 · [S1](#s1), [S2](#s2), [S6](#s6), [D4](#d4), [D5](#d5) · done (Linux; 26d5363 + 19f9930, fixes 28460c9 + 9fa29d3, 294e93c) · Streaming process for the write path: hook stdout and stderr as ordered chunks with a retained-output cap, stdin written concurrently and closed (no TTY), Cancel stops the Git process tree (Linux process group; Windows job object) and reports what HEAD and the index hold afterwards; tests with hook scripts that print, wait for input, ignore signals and spawn children.
 - <a id="t3"></a>T3 · [S1](#s1), [S2](#s2), [D9](#d9) · done (Linux; 058c4e2, identity fix in 294e93c) · Read side for the editor, through the existing read-only runner: staged summary (from `status`), HEAD sha, subject and body for the amend card, whether the tip is already on the branch's upstream (published = on the upstream; no upstream = not published; [D12](#d12)), effective author identity and signing configuration from the repository's own Git config, and the capability for `--trailer`; DTOs for each; tests with real Git (no upstream, ahead, published, unborn branch, detached HEAD).
@@ -46,8 +46,8 @@ Status per task below (T1–T14 done with commits in the [Log](#log), T15–T16 
 - <a id="t12"></a>T12 · [S9](#s9) · done (Linux; f20810f) · UI: input gate (M1), cooldown (M2) and pointer confirmation guards (P2/P3) on every write control of the composer, with tests.
 - <a id="t13"></a>T13 · [S7](#s7), [Q6](#q6) · done (Linux; bdad17f; board dd0f65c makes the board composer honour the settings) · Settings “Commits” group (Confirm before skipping hooks, Show hook output, Warn before amending, Sign-off by default, Sign commits) in the existing Settings overlay with the board defaults, held in memory for the session only, plus one draft per open repository in memory (decided in Q6); nothing is written to disk and no message text is persisted.
 - <a id="t14"></a>T14 · [S7](#s7) · done (Linux; f613311) · Mock IPC scenarios and checks: scenarios for every composer state in the mock build (`pnpm --dir ui build:mock`), the axe run (`node ui/scripts/axe-mock.mjs`, 0 violations in five themes), screenshots against the board, and the assertions of `commit-composer.spec.mjs` reproduced.
-- <a id="t15"></a>T15 · [S2](#s2), [S6](#s6) · not started · Verify on Linux: `cargo test --workspace`, clippy, `pnpm --dir ui test`, typecheck, mock build and axe; an independent verifier is proposed because this slice writes to repositories · route: parent + verifier.
-- <a id="t16"></a>T16 · [S2](#s2), [S6](#s6) · not started · Windows and WSL checklist for the user, including the real signing behaviour on Windows (GPG pinentry and agent prompts without a TTY; Q5) (disposable repositories: keyboard and focus, preview, message, author, trailers, reword only, hooks under Windows Git and WSL Git, streamed output, Cancel without orphans, retry, bypass, stale snapshot, held `index.lock`, amend of a published tip) and update [Unverified assumptions](evolgit.md#unverified-assumptions) with what was and was not verified · route: parent + user.
+- <a id="t15"></a>T15 · [S2](#s2), [S6](#s6) · done (Linux; independent verifier, fix c36cd23, native review review-d5e4a7061f2384b7 approved; evidence in [L13](#log)) · Verify on Linux: `cargo test --workspace`, clippy, `pnpm --dir ui test`, typecheck, mock build and axe; an independent verifier is proposed because this slice writes to repositories · route: parent + verifier.
+- <a id="t16"></a>T16 · [S2](#s2), [S6](#s6) · not started (checklist written below: [Windows checklist](#windows-checklist-for-the-user)) · Windows and WSL checklist for the user, including the real signing behaviour on Windows (GPG pinentry and agent prompts without a TTY; Q5) (disposable repositories: keyboard and focus, preview, message, author, trailers, reword only, hooks under Windows Git and WSL Git, streamed output, Cancel without orphans, retry, bypass, stale snapshot, held `index.lock`, amend of a published tip) and update [Unverified assumptions](evolgit.md#unverified-assumptions) with what was and was not verified · route: parent + user.
 
 Dependencies: T1 → T2; T1 + T3 → T4; T3 + T4 + T5 → T6 → T7; T6 → T8 → T9 → T10 → T11; T12 and T13 after T9; T14 after T11; T7 + T14 → T15 → T16.
 
@@ -114,7 +114,7 @@ Linux evidence only; none of this is Windows or WSL proof.
 - L4 — 2026-12-09, progress record (documentation only; Linux evidence, not Windows or WSL proof). T1–T5 done. Commits: 058c4e2 (T3); 26d5363 + 19f9930 (T1/T2); 612ae87 + b23edf5 (T4/T5); 28460c9 + 9fa29d3 and 294e93c (verifier fixes). T6 is in progress (native route IPC, uncommitted). Native reviews: review-249aa743edbd5fc3 (T1/T2) refused the correction for exceeding the 200-line budget; review-25d00d83607724a0 (T4/T5) escalated on two minor regressions, fixed in 9fa29d3. User decisions of 2026-12-09, verbatim: «Commit tal cual + verificador (recomendado)» (T1/T2) and «Verificador independiente (recomendado)» (T4/T5). The independent verifier on 9fa29d3 returned pass with defects, fixed in 294e93c: identity via `git var`; a reword whose post-read fails keeps the outcome with `tree_check_failed`; leading blank lines of the message dropped; a visible lock retry counter (`CommitEvent::WaitingForLock`); `index_changed` reported after Cancel; test hygiene. Result: 522 tests passing and clippy clean. Decisions: new [D16](#d16) (co-authors appended as `Co-authored-by: Name <email>` lines to the stdin message from `CommitPlan::final_message()`, not `--trailer`, because repository trailer configuration silently dropped or rewrote them; found by review-249aa743edbd5fc3 and the verifier; leading blank lines dropped before composing; the S1 quote is unchanged with a note added after it, and the S1/T1 wording points to D16); [D9](#d9) refined (identity via `git var GIT_AUTHOR_IDENT` / `GIT_COMMITTER_IDENT` with `user.useConfigOnly=true`; `identity_unset` only when Git cannot determine it). Known limits and follow-ups: see [Known limits and follow-ups](#known-limits-and-follow-ups). Resume line updated. Nothing staged or committed by this edit.
 - L5 — 2026-12-09, T6 (Linux evidence only). Commits a6ab23c + f9ebbd5 (native review review-d184f36318ee9eab approved). Advisories fixed in b3a5001: at most one terminal event, events after the promise resolves, no orphan snapshots after close, the output cap counts emitted text, identity commands on separate lines. Native review review-2e534ff283bd16c6 required one correction (a caller exception on buffered output could drop the final event), fixed in cb8eaec (events delivered one at a time; a refused or malformed start closes delivery) and approved.
 - L6 — 2026-12-09, T7 (Linux evidence only). a5aad60: agent protocol 3 with `commit_context`, `commit_preview`, `commit` (background job, `commit`/`event` notifications) and `cancel_commit`, nothing else writes; the client routes notifications with no overall commit deadline; the app routes enabled WSL repositories through the agent with the same IPC contract. Native review review-d28bbb478fc73c83 required corrections (event backpressure blocking Cancel; stale token race on overlapping WSL context reads); correction ae3862a fixed backpressure but the validator rejected it (race still reproducible after 4 later reads; regressions on backlog accounting and sequential token invalidation) and the lineage escalated. User decision, verbatim: «Corregir + verificador independiente (recomendado)». 5e14072: the agent is newest-token-only again, the app never replaces a mapping with an older agent token and rereads up to 3 times, the reader decides once which events count, an oversized commit is refused before sending, a reply matching no request ends pending commits. Independent verifier: every finding passes (600 tests, clippy, fmt, 265 UI tests, concurrency tests 60/60 and 40/40 under load, own reproductions with the real agent); new medium D1 (an oversized `commit_preview` killed the WSL session; a running commit landed after the agent was killed) fixed in 0be44c2 (one size check for every request) with L3 (test hook reaped); 601 tests pass. The bundled agent still has to be rebuilt at the tested commit before T16.
-- L7 — User request 2026-12-10, verbatim: «recuerda que todo ha de ser como lo tenemos en el board de gentle-design».
+- L7 — User request 2026-12-09, verbatim: «recuerda que todo ha de ser como lo tenemos en el board de gentle-design».
 - L8 — Board-first (T10, Linux). The app showed two signing states the board lacked (waiting for signing with Cancel; refused signature). Both were added to `01-workbench.html` in 1ad9530 with spec assertions; full design suite 38/38.
 - L9 — T13 (Linux). The board composer did not read the Settings Commits group. User decision, verbatim: «Añadirlos primero al tablero (recomendado)». dd0f65c adds board-local `commitSettings` and "Settings: …" demo events: by default the hook log shows only after a refused commit; Warn off reads "This commit is already on origin/<branch>." with the info icon; sign-off and signing seed a draft when its editor first opens and after each commit. Design suite 38/38. T14 aligned the app's seeding.
 - L10 — UI results (Linux, Chrome headless only; not WebView, Windows or WSL proof): 423 UI tests; composer-check 104/104 reproducing the applicable board-spec assertions; axe 0 violations in 325 runs over five themes; screenshot and computed-style compare of every state in five themes (differences are data text only, plus page-chrome offsets).
@@ -123,3 +123,204 @@ Linux evidence only; none of this is Windows or WSL proof.
   - Board parts outside slice 3: the Commits column has only the Working tree row and the trigger; no palette, tabs or demo events; Settings has only the Git category with the Commits group; the write-guard menu/palette shield is omitted; the Settings sign-off switch id is `#signoff-default`.
   - Deliberate behaviour: Stop and the signed Cancel stop a commit, while plain Cancel/Escape close the editor and the commit continues; Retry also for a locked index; "Stopping the commit…" is announced; the log is labelled "Hook output" or "Details" and refusal explanations stay visible with Show hook output set to Never; the cooldown is keyed by repository id; checkbox targets are their whole row; co-author chips show initials only; Enter in Subject submits; drafts are per repository, in memory only.
 - L12 — Follow-up: the `ui` README does not document the `/demo/commit/*` mock paths.
+- L13 — T15 (Linux evidence only; not Windows or WSL proof; the UI ran only in headless Chrome). Independent verifier, results: `cargo test` 601 passed / 0 failed / 2 ignored (23 commit handler tests on both routes), clippy, fmt, 423 UI tests, typecheck, `build:mock`, axe 325 runs with 0 violations, composer-check 104/104, design specs `commit-composer` and `workbench-external-changes` 2/2, no removed-name hits. 98 own checks against real Git through the agent stdio in disposable repositories: message bytes and non-ASCII; co-authors per [D16](#d16) even with a dropping trailer configuration; amend, reword and reset author; `--no-verify` skips only `pre-commit` and `commit-msg`; sign-off; a failed `-S` never reported as success; allow-empty; streamed hook output with one `outputCapped` for 3 MB; Cancel without orphans (60 cancel/finish races, all consistent with HEAD); stale snapshot refused; `index.lock` never removed or rewritten; identity unset refused; preview argv equals executed argv for 80 option combinations. Q1 (no staging API), Q6 (memory only) and the constant “Commit…” label pass. Verdicts: S1, S3, S5, S7, S8, S9 and S10 pass on Linux; S2 and most of S6 are not verifiable on Linux; S4 is not applicable.
+  - Defect N1 (low): `commit_preview` did not validate the worktree path. Fixed in c36cd23 with the same `resolve_worktree` check as the commit (the preview now runs a read-only `git worktree list`; a missing worktree now answers `worktree_missing` on preview too); 603 tests; native review review-d5e4a7061f2384b7 approved with two advisory test gaps (linked-worktree preview; no-commit guarantee on a successful preview), closed in the follow-up test commit e28f6fd (R3-001 linked-worktree preview; R3-002 no commit on a successful preview).
+  - Notes: N2 the composer trims subject and body as the board does. N3 hook failed, nothing to commit and signing failed have no dedicated error codes: they arrive as failed or cancelled outcomes with Git's output (the [T6](#t6) wording is superseded).
+  - The bundled agent was rebuilt at c36cd23 with the README musl command: sha256 89725e3fc84133e096c746101badfb1f8df7954a33529e63911ff1626a213a1a; `hello` answers `protocolVersion` 3. Windows builds its own ([T16](#t16)).
+
+## Windows checklist (for the user)
+This is [T16](#t16): everything here is for you to run on Windows and WSL; nothing in it is verified yet. Run it in PowerShell. Use only disposable repositories (never sample-repo's real history): one on Windows (`$win`) and one in Debian (`$wslUnc`), plus a bare remote for each. Run each test step on both repositories and report them separately (A = Windows Git, B = WSL Git through the agent). Known on this machine: Git 2.54.0.windows.1, Debian WSL 2 with git 2.47.3. Define the variables and functions of step 5 again in every new PowerShell window. Each step has **Do**, **Expect** and **Report** (what to copy back; the end of the checklist lists the rest).
+
+Where things are in the app: the trigger **Commit…** is at the foot of the Commits column and shows only while the **Working tree** row is selected; the composer is the modal opened by it or by `Ctrl+Enter`; its footer has the closed **Command** disclosure, **Cancel** and the primary button; **Settings** (title-bar button or `Ctrl+,`) has the **Git** category with the **Commits** group (Confirm before skipping hooks, Show hook output, Warn before amending, sign-off, Sign commits) and **SSH & Environments** for the agent. Stop and the signed-commit Cancel stop a commit; plain Cancel or Escape only close the editor and the commit keeps running ([L11](#log)).
+
+1. Prerequisites.
+   ```powershell
+   wsl -l -v
+   git --version
+   wsl -d Debian --exec git --version
+   gpg --version
+   gpg --list-secret-keys --keyid-format long
+   cargo --version
+   ```
+   Expect: Debian is `Running` or `Stopped` with version `2`; both Git versions print; `gpg` prints a version (needed only for step 20; if it is missing, say so and skip step 20). Report: the outputs, and whether a secret key exists.
+2. Get the code under test.
+   ```powershell
+   git fetch origin
+   git switch feat/slice-3-commit-composer
+   git pull
+   git log --oneline -3
+   ```
+   Expect: the top commit is the one the parent names when handing this over (c36cd23 or later; the branch is `feat/slice-3-commit-composer`, pushed by the parent once you approve). Report: the commit you are on.
+3. Rust tests.
+   ```powershell
+   cargo test --workspace
+   ```
+   Expect: the build finishes; report passed / failed / ignored. Unix-only tests are skipped on Windows by design. The Windows cancel path (`taskkill`/job object) was never compiled or run before ([Known limits](#known-limits-and-follow-ups)): a compile error or a failure here is a finding. Report: totals, and the full text of any failure.
+4. Reinstall agent for protocol 3 on WSL, before any WSL step. The bundled agent must be built on Windows from the commit under test (the Linux build of c36cd23 is not what you run). Debian starts stopped so that the old agent is not running:
+   ```powershell
+   wsl --terminate Debian
+   rustup target add x86_64-unknown-linux-musl
+   cargo build -p evolgit-agent --release --target x86_64-unknown-linux-musl
+   New-Item -ItemType Directory -Force src-tauri\resources\agent | Out-Null
+   Copy-Item target\x86_64-unknown-linux-musl\release\evolgit-agent src-tauri\resources\agent\evolgit-agent
+   Get-FileHash -Algorithm SHA256 src-tauri\resources\agent\evolgit-agent
+   $v = (cargo pkgid -p evolgit-agent).Split('#')[-1].Split('@')[-1]
+   $agent = "/home/user/.local/share/evolgit/agent/$v/evolgit-agent"
+   pnpm --dir ui install
+   pnpm --dir ui build
+   cargo run -p evolgit-app
+   ```
+   If the Windows cross-build fails, use plan B of the README (build inside Debian) and say which you used. In the app: **Settings** → **SSH & Environments** → **WSL distributions** → **Rescan** with Debian running (`wsl -d Debian --exec true` first). An agent of protocol 2 reads as `Not installed` or out of date (`protocol_mismatch`) with an **Install agent** or **Reinstall agent** button: press it and **Confirm**. Then:
+   ```powershell
+   '{"jsonrpc":"2.0","id":1,"method":"hello"}' | wsl -d Debian --exec $agent --stdio
+   wsl -d Debian --exec sha256sum $agent
+   ```
+   Expect: the row reads `Installed · $v` with the switch still on (turn it on if it was off); `hello` answers `"protocolVersion":3`; the `sha256sum` equals the `Get-FileHash` above. Report: whether Reinstall agent (or Install agent) was needed, the exact row text before and after, the SHA-256, whether the Windows build or plan B was used, any Defender/SmartScreen message.
+5. Disposable repositories, hooks and helpers. Windows repo, WSL repo and a bare remote each; local identity so no global identity is involved:
+   ```powershell
+   $win = 'C:\Users\user\evolgit-t16-win'
+   $winRemote = 'C:\Users\user\evolgit-t16-win-remote.git'
+   $wslLinux = '/home/user/dev/evolgit-t16-wsl'
+   $wslRemote = '/home/user/dev/evolgit-t16-wsl-remote.git'
+   $wslUnc = '\\wsl.localhost\Debian\home\user\dev\evolgit-t16-wsl'
+   function gw { git -C $win @args }
+   function gl { wsl -d Debian --exec git -C $wslLinux @args }
+   [Console]::OutputEncoding = [Text.Encoding]::UTF8
+   # Stop if anything exists already.
+   if ((Test-Path $win) -or (Test-Path $winRemote) -or (Test-Path $wslUnc)) { throw 'a T16 directory already exists: nothing created' }
+   git init -b main $win; git init --bare -b main $winRemote
+   gw config user.name 'T16 Tester'; gw config user.email 't16@example.invalid'
+   [IO.File]::WriteAllText("$win\a.txt", "one`n"); gw add a.txt; gw commit -m 'initial'
+   gw remote add origin $winRemote; gw push -u origin main
+   wsl -d Debian --exec git init -b main $wslLinux
+   wsl -d Debian --exec git init --bare -b main $wslRemote
+   gl config user.name 'T16 Tester'; gl config user.email 't16@example.invalid'
+   [IO.File]::WriteAllText("$wslUnc\a.txt", "one`n"); gl add a.txt; gl commit -m 'initial'
+   gl remote add origin $wslRemote; gl push -u origin main
+   ```
+   Then one hook script for the four hooks (LF line endings; on WSL the executable bit is set with `chmod`). Its mode comes from `.git/t16-mode` (default `pass`) and every run is appended to `.git/t16-hooks.log`:
+   ```powershell
+   $hook = @'
+   #!/bin/sh
+   name=$(basename "$0")
+   mode=$(cat .git/t16-mode 2>/dev/null || echo pass)
+   echo "$(date +%T) $name mode=$mode" >> .git/t16-hooks.log
+   echo "$name: running ($mode)"
+   if [ "$name" = commit-msg ] && [ "$mode" = msgfail ]; then echo "commit-msg: rejecting on purpose" >&2; exit 1; fi
+   [ "$name" = pre-commit ] || exit 0
+   case "$mode" in
+     fail) echo "pre-commit: failing on purpose" >&2; exit 1 ;;
+     stream) i=1; while [ "$i" -le 20 ]; do echo "pre-commit: line $i"; echo "pre-commit: err $i" >&2; i=$((i+1)); sleep 1; done ;;
+     child) sleep 778 & sleep 779 ;;
+     ask) printf 'Continue? '; read answer; echo "answer=[$answer]" ;;
+   esac
+   exit 0
+   '@
+   function Install-Hooks($dir) { foreach ($n in 'pre-commit','prepare-commit-msg','commit-msg','post-commit') { [IO.File]::WriteAllText("$dir\.git\hooks\$n", ($hook -replace '\r?\n', "`n")) } }
+   function Set-Mode($dir, $m) { [IO.File]::WriteAllText("$dir\.git\t16-mode", $m) }
+   function Show-Log($dir) { Get-Content "$dir\.git\t16-hooks.log" -ErrorAction SilentlyContinue }
+   function Clear-Log($dir) { Remove-Item "$dir\.git\t16-hooks.log" -ErrorAction SilentlyContinue }
+   Install-Hooks $win
+   Install-Hooks $wslUnc
+   wsl -d Debian --exec sh -c "chmod +x $wslLinux/.git/hooks/pre-commit $wslLinux/.git/hooks/prepare-commit-msg $wslLinux/.git/hooks/commit-msg $wslLinux/.git/hooks/post-commit"
+   gw status -sb; gl status -sb
+   ```
+   In the app open `C:\Users\user\evolgit-t16-win` and then `\\wsl.localhost\Debian\home\user\dev\evolgit-t16-wsl` (two tabs or one after the other). Expect: both open; the title bar shows `Windows` and `WSL · Debian`; the Working tree row is selected and clean. Clean up at the end (step 21), never during. Report: any error from the setup commands; the indicator for each repository.
+6. Keyboard and focus. Stage a file (`[IO.File]::WriteAllText("$win\m1.txt","m1`n"); gw add m1.txt`; for B write to `$wslUnc` and use `gl add`), select the Working tree row, and use only the keyboard where possible.
+   - With the composer closed, press `Ctrl+Enter`: the composer opens with focus in **Subject**. Type `focus test`, press Escape: the composer closes, focus returns to the **Commit…** trigger, and the trigger's draft line shows the draft. Open it with the trigger: focus is in **Body** (a draft with a subject).
+   - Press Tab about 40 times, then Shift+Tab about 40 times: focus never leaves the dialog (never reaches the page behind or the title bar).
+   - Clear Subject and press `Ctrl+Enter`: the composer stays open and the footer says what blocks the commit. Type a subject and press `Ctrl+Enter`: it commits.
+   - Open again, type a subject, press **Cancel**: the draft is kept and focus returns to the trigger. The trigger label is always `Commit…`, also with Amend or Skip hooks chosen.
+   - Click each checkbox's label text and the empty part of its row: the box toggles; every control feels at least 24 × 24 px.
+   Expect all of the above on both repositories, with the real WebView's native dialog. Report: anything that differs, which key, which repository; whether Escape and Cancel both return focus to the trigger.
+7. Command preview. Stage a file, open the composer, open the closed **Command** disclosure and toggle each option, copying the text each time: plain; Amend; Amend with reword only; Reset author (amend only); Skip hooks; Sign-off; Sign; Allow empty (only with nothing staged).
+   ```powershell
+   gw rev-parse HEAD; gw status --short; Test-Path "$win\.git\index.lock"
+   gl rev-parse HEAD; gl status --short; Test-Path "$wslUnc\.git\index.lock"
+   ```
+   Run the three commands before opening the preview and again after toggling everything. Expect: the preview starts with `git -c color.ui=false --no-pager -C '<path>' commit -F -` and uses `-F -`, `--amend`, `--amend --only`, `--reset-author`, `--no-verify`, `-s`, `-S`, `--allow-empty` for the matching options; co-authors and the message text are not in it ([D16](#d16), stdin); HEAD, status and the lock check are identical before and after (the preview writes nothing); then commit with one option (for example sign-off) and confirm the commit has what the preview said. Report: the preview text of each option on A and B, and whether HEAD or the staged set changed.
+8. Message and staged set. Stage `m1.txt`, leave `u1.txt` modified-unstaged and `n1.txt` untracked (create them like m1; for `u1.txt` commit it first, then change it). Commit with this subject and body (paste it; keep the empty lines):
+   ```text
+   T16 mensaje: ñandú — 日本語 ✓
+
+   Cuerpo con tildes: áéíóú ñ
+
+   # esta línea empieza con almohadilla
+   Última línea
+   ```
+   ```powershell
+   gw log -1 --format=%B; gw show --stat --format=%h HEAD; gw status --short
+   gl log -1 --format=%B; gl show --stat --format=%h HEAD; gl status --short
+   ```
+   Expect: the message equals what you typed, with one final newline; the non-ASCII characters are intact; the `#` line is kept (a plain `-F -` does not strip it; report if Git removed it); the commit contains only the staged file; `u1.txt` stays modified and `n1.txt` stays untracked; the trigger shows the staged count updating to zero. Report: the printed message with the `#` line status, the stat and status outputs, on A and B.
+9. Author. Commit once, then compare identities:
+   ```powershell
+   gw var GIT_AUTHOR_IDENT; gw log -1 --format='%an <%ae> | %cn <%ce>'
+   gl var GIT_AUTHOR_IDENT; gl log -1 --format='%an <%ae> | %cn <%ce>'
+   gw config user.name 'T16 Other'; gl config user.name 'T16 Other'
+   ```
+   Then amend with the staged `m2.txt` (include) **without** Reset author, and check the log: expect author `T16 Tester`, committer `T16 Other`. Amend once more **with** Reset author checked: expect author `T16 Other`. Optional: `gw config user.useConfigOnly true; gw config user.name ''` (if Git still finds an identity, say so and skip): a commit attempt must be refused with an explicit message about configuring the identity and nothing committed (`gw rev-parse HEAD` unchanged); restore with `gw config user.name 'T16 Other'` and `gw config --unset user.useConfigOnly`. Report: the author and committer lines at each stage, and the text of the refusal if you tried it.
+10. Trailers (co-authors).
+    - In the composer add two co-authors, `Example User <user@example.invalid>` and `Other User <other@example.invalid>`, and also try an invalid one (`not an email`): it must be rejected before any commit. Commit.
+    - Then add a trailer configuration that would drop them if `--trailer` were used, and commit again with one co-author: `gw config trailer.co-authored-by.ifexists doNothing` (and `gl`).
+    ```powershell
+    gw log -1 --format=%B
+    gl log -1 --format=%B
+    gw config --unset trailer.co-authored-by.ifexists; gl config --unset trailer.co-authored-by.ifexists
+    ```
+    Expect: after a blank line, the message ends with `Co-authored-by: Example User <user@example.invalid>` and the same for Other User, in order, and the co-author is still there with the trailer configuration set ([D16](#d16)). Report: the printed messages on A and B, and how the invalid co-author was shown.
+11. Reword only. Stage `m3.txt`. Open the composer, choose **Amend**, then reword only (include nothing), change the subject, commit.
+    ```powershell
+    gw show --stat --format='%h %s' HEAD; gw status --short; gw reflog -3
+    gl show --stat --format='%h %s' HEAD; gl status --short; gl reflog -3
+    ```
+    Expect: the new tip has the new subject and the same files as the old tip (without `m3.txt`); `m3.txt` is still staged (`A  m3.txt`); the reflog shows the amend (the old tip stays recoverable); the preview during this step contained `--amend --only`. Report: the three outputs on A and B.
+12. Hooks under Windows Git and WSL Git. For each repository clear the log and set the mode: `Clear-Log $win; Set-Mode $win pass` (and for B `$wslUnc`). Stage a file and commit.
+    - (a) Pass: `Show-Log $win` lists, in order, `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`, each once; the commit exists; the composer shows the hook output as you chose in Settings.
+    - (b) Waiting for input: `Set-Mode <dir> ask`, stage a file, commit. Expect: it does not hang (the hook has no TTY and no stdin); the output shows `answer=[]` or the hook ends; if it hangs, use **Stop** and report that it hung.
+    - (c) Line endings: write the hook with CRLF (`[IO.File]::WriteAllText("$win\.git\hooks\pre-commit", ($hook -replace '\r?\n', "`r`n"))`, and the same for `$wslUnc`; set the mode back to `pass`). Commit. Report what each Git does (WSL is expected to fail with a bad-interpreter style message shown in the output and no commit; Windows Git may run it). Restore with `Install-Hooks <dir>` (and on WSL the `chmod +x` of step 5).
+    - (d) WSL only, executable bit: `wsl -d Debian --exec chmod -x $wslLinux/.git/hooks/pre-commit`, commit. Expect: Git ignores the hook (a hint may appear in the output), the commit succeeds, and `Show-Log $wslUnc` has no `pre-commit` line for it. Restore with `chmod +x`.
+    Report: for each of (a)–(d) on A and B, the log lines and what the composer showed, word for word where it is an error.
+13. Streamed output. In Settings → Git → Commits set **Show hook output** to the option that always shows it (report the option names). `Set-Mode <dir> stream`, stage a file, commit. Expect: the lines `pre-commit: line N` and `pre-commit: err N` appear in the hook log one per second in order while the hook runs, not all at the end; the primary state reads running with **Stop**; when it ends the commit is created. Report: whether lines appeared live, any gap or reordering, the elapsed time, on A and B.
+14. Cancel without orphans. `Set-Mode <dir> child`, stage a file, commit, and while it runs check the processes:
+    ```powershell
+    # A: also look at Task Manager > Details for git.exe, sh.exe, sleep.exe
+    Get-Process git, sh, sleep -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, StartTime
+    # B:
+    wsl -d Debian --exec ps -ef
+    ```
+    Press **Stop** (not Cancel), wait 5 seconds and check again, plus `gw status --short; gw rev-parse HEAD; Test-Path "$win\.git\index.lock"` (and for B `gl ...`, `$wslUnc`). Expect: before Stop, `sleep` 778 and 779 (A: `sleep.exe` processes) exist; after Stop none of `sleep`, the hook `sh` or the `git commit` of this run remain, the app says the commit was stopped and shows HEAD and the index as they are, HEAD is unchanged, the staged file is still staged, and there is no `index.lock` (a force-killed Git may leave one, [Known limits](#known-limits-and-follow-ups): if it exists, report it and delete it yourself, EvolGit never does). Report: the process lists before and after on A and B, the app's message, the lock result. This is the first real proof of the Windows cancel path.
+15. Retry. `Set-Mode <dir> fail`, stage a file, commit. Expect: the commit fails with `pre-commit: failing on purpose` in the output, the composer stays open with the draft and offers **Retry** and **Commit without hooks…**; HEAD unchanged. Then, without closing the composer, `Set-Mode <dir> pass` and press **Retry**: it commits. Report: the failure text and the result, and whether `Show-Log` has two `pre-commit` lines, on A and B.
+16. Bypass (**Commit without hooks…**). `Clear-Log <dir>; Set-Mode <dir> fail`, stage a file, commit, and when it fails press **Commit without hooks…**; with Confirm before skipping hooks on, a confirmation appears; **Confirm** commits at once. Repeat with `Set-Mode <dir> msgfail`. Expect: the commit is created; `Show-Log` shows the failed first `pre-commit`, then for the bypassed run only `prepare-commit-msg` and `post-commit` (not `pre-commit`, not `commit-msg`); the preview of that run showed `--no-verify`. Report: the log lines of both runs and the confirmation text, on A and B.
+17. Stale snapshot. Stage `s1.txt`, open the composer (keep it open), and in a terminal stage another file: `[IO.File]::WriteAllText("$win\s2.txt","s2`n"); gw add s2.txt` (for B use `$wslUnc` and `gl`). Press Commit. Expect: nothing is committed (`gw rev-parse HEAD` unchanged), the staged summary refreshes to include `s2.txt`, the composer says it changed and asks you to review; the draft is kept; committing again then records both files. Repeat once by committing from a terminal while the composer is open (HEAD moves): same refusal. Report: the exact refusal text and the commit contents on A and B.
+18. Held `index.lock`. Stage a file, open the composer, create the lock and press Commit:
+    ```powershell
+    New-Item "$win\.git\index.lock" -ItemType File
+    # B: New-Item "$wslUnc\.git\index.lock" -ItemType File
+    ```
+    Expect: a visible retry counter (the prototype uses 5 attempts; the backoff is unverified), then the composer offers **Retry** and **Details**; EvolGit never deletes the lock (`Test-Path` stays `True` until you remove it); HEAD unchanged. Remove it yourself (`Remove-Item "$win\.git\index.lock"`) and press **Retry**: it commits. Report: the counter text, how long the retries took, the Details text, on A and B.
+19. Amend of a published tip. Commit and push a file so the tip is on the upstream (`gw push`, `gl push`), then record the remote tip:
+    ```powershell
+    gw push; $before = git -C $winRemote rev-parse main; $before; gw rev-parse HEAD
+    gl push; $beforeL = wsl -d Debian --exec git -C $wslRemote rev-parse main; $beforeL; gl rev-parse HEAD
+    ```
+    Open the composer, choose **Amend**. Expect: a warning that the commit is already on `origin/main` (and that pushing it afterwards needs a force push that EvolGit never does); with **Warn before amending** off in Settings the wording differs (board text “This commit is already on origin/<branch>.”). Amend (reword) and commit, then:
+    ```powershell
+    git -C $winRemote rev-parse main; gw rev-parse HEAD; gw status -sb
+    wsl -d Debian --exec git -C $wslRemote rev-parse main; gl rev-parse HEAD; gl status -sb
+    ```
+    Expect: the remote tip equals `$before` (unchanged), the local HEAD is new, and `status -sb` shows the branch diverged (`ahead 1, behind 1`); no push happened. Report: the warning text, the before/after hashes and the status lines on A and B.
+20. Real signing on Windows (Q5: GPG pinentry and agent prompts without a TTY). Use your own key or a throwaway one (`gpg --quick-generate-key "T16 Test <t16@example.invalid>" ed25519 sign 1d`, which asks for a passphrase). Configure only the disposable repository:
+    ```powershell
+    gw config user.signingkey <KEYID>
+    gw config gpg.program (Get-Command gpg).Source
+    ```
+    - (a) Agent warm (passphrase cached): choose **Sign** in the composer, commit. Expect: `gw log -1 --show-signature` reports a good signature; the preview showed `-S`.
+    - (b) Agent cold: `gpgconf --kill gpg-agent`, stage a file, sign, commit. Expect: a pinentry window (or a prompt) appears; note whether it appears in front of the app, behind it, or not at all, and whether the composer shows the “waiting for signing” state with **Cancel**. Enter the passphrase: the commit is created and signed. Report where the prompt showed and how long you waited.
+    - (c) Refuse: cold again, press Cancel in the pinentry. Expect: the composer reports a failed commit (never success), HEAD unchanged, the draft kept.
+    - (d) Stop while waiting: cold again, leave the pinentry open and press Cancel in the composer. Expect: the commit stops, HEAD unchanged, and afterwards no `gpg.exe`, `pinentry*.exe` or `git.exe` of this run remains (`Get-Process gpg, pinentry*, git -ErrorAction SilentlyContinue`).
+    - (e) Wrong key: `gw config user.signingkey 0000000000000000`, sign, commit. Expect: a failure with Git's message, never success. Restore the key afterwards.
+    - (f) B: in Debian, sign a commit in the WSL repository (`gl config user.signingkey ...` with a key that exists in Debian, or without a key). Expect: either a good signature or a failure reported as failure with HEAD unchanged; note whether any prompt appears at all (the WSL agent has no TTY and no Windows pinentry).
+    Report: for each of (a)–(f) the result, the exact error texts, where and whether the prompt appeared, the process lists of (d), and your gpg and Gpg4win versions.
+21. Clean up, only after reporting, and only these paths: `Remove-Item -Recurse -Force $win, $winRemote` and `wsl -d Debian --exec rm -rf $wslLinux $wslRemote`. Turn off Debian in Settings if you enabled it only for this.
+22. What to report back, by step number. For every step: pass or fail on A and B, plus the texts named in **Report**. Always include: the commit under test and the SHA-256 of your agent (step 4); `hello`'s `protocolVersion` (step 4); for any failure the exact error text, the status or message shown in the composer, the state of `.git/index.lock`, `gw status -sb` / `gl status -sb`, and `gw rev-parse HEAD` / `gl rev-parse HEAD` before and after; the Windows version (`winver`); and which steps you could not run and why. WSL 1, IME and screen reader behaviour, a Windows without WSL and a hook that rewrites files stay unverified by this checklist. The parent records your results in the [Log](#log) and updates [Unverified assumptions](evolgit.md#unverified-assumptions) with what was and was not verified.
