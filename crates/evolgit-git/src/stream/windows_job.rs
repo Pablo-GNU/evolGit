@@ -22,6 +22,18 @@
 //! `index.lock`, as after Cancel; nothing here deletes it). A run that ends
 //! normally calls [`Job::release`] first, so a descendant that legitimately
 //! outlives Git (for example a daemon a hook started) is not killed.
+//!
+//! The job allows breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`, not the silent
+//! kind): a hook launcher that starts a helper with `CREATE_BREAKAWAY_FROM_JOB`
+//! would otherwise be refused by Windows. Children that do not ask for it stay
+//! in the job, which is what keeps MSYS descendants contained.
+//!
+//! What remains: `std` cannot create a process directly inside a job, so
+//! there is a window between `CreateProcess` and [`Job::assign`] in which an
+//! EvolGit killed at that instant leaves Git suspended and outside the job
+//! (it holds no lock and runs nothing; it is a stuck `git.exe`). It cannot be
+//! closed without `unsafe` process creation; the window is kept to the spawn,
+//! one assignment and the resume.
 
 use std::{
     io,
@@ -36,7 +48,8 @@ use windows_sys::Win32::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED},
     },
@@ -72,9 +85,12 @@ impl Job {
 
     fn set_kill_on_close(&self, kill: bool) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        if kill {
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        }
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            | if kill {
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            } else {
+                0
+            };
         // SAFETY: `self.0` is a valid job handle owned by `self`; `limits` is a
         // live JOBOBJECT_EXTENDED_LIMIT_INFORMATION, the structure that
         // JobObjectExtendedLimitInformation names, and the length passed is its size.
@@ -161,4 +177,40 @@ fn check(ok: i32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn limit_flags(job: &Job) -> u32 {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: `job.0` is a valid job handle; `limits` is a live
+        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION of the size passed, the structure
+        // that JobObjectExtendedLimitInformation names; the length pointer may be null.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                ptr::from_mut(&mut limits).cast(),
+                size_of_val(&limits) as u32,
+                ptr::null_mut(),
+            )
+        };
+        check(ok).unwrap();
+        limits.BasicLimitInformation.LimitFlags
+    }
+
+    #[test]
+    fn the_job_allows_breakaway_and_kills_on_close_until_released() {
+        let job = Job::new().unwrap();
+        let breakaway = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        assert_eq!(
+            limit_flags(&job),
+            breakaway | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        );
+        job.release().unwrap();
+        assert_eq!(limit_flags(&job), breakaway);
+    }
 }

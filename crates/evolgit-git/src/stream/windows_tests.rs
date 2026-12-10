@@ -41,6 +41,8 @@ fn is_alive(pid: u32) -> bool {
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .output()
         .unwrap();
+    // A failed query is not "the process is gone".
+    assert!(out.status.success(), "tasklist failed: {:?}", out.status);
     String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
 }
 
@@ -125,6 +127,8 @@ fn cancel_ends_msys_descendants_that_left_the_windows_parent_tree() {
     );
     assert!(matches!(exit, Exit::Cancelled), "Cancel was not complete");
     assert!(!incomplete);
+    // The job ended them: the `taskkill` fallback would have said so.
+    assert!(!seen.contains("taskkill"), "fallback used: {seen:?}");
     for &pid in &cleanup.0 {
         assert!(wait_gone(pid), "process {pid} survived Cancel");
     }

@@ -44,6 +44,13 @@
 //!   a pipe open and writes later is not read: that output is lost and
 //!   `truncated` stays `false` for it, because a silent pipe holder cannot be
 //!   told from one about to write.
+//! - Windows: a hook that assigns its own worker to a Job Object with UI
+//!   limits (`JOB_OBJECT_LIMIT_UILIMIT`...) fails, because Windows does not
+//!   let a process that is already in a job join a job with UI limits, and
+//!   every process Git starts is in EvolGit's job. Workaround for the hook
+//!   author: start the worker with `CREATE_BREAKAWAY_FROM_JOB` (allowed in the
+//!   job), then assign it. Such a worker is then outside the job and Cancel
+//!   does not stop it.
 //! - Cancel reports only what happened to the process tree. What HEAD and the
 //!   index hold afterwards is read and reported by the core layer.
 
