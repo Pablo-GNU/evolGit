@@ -56,7 +56,8 @@ impl RecentStore {
     /// path, and keeps at most ten. The file is replaced atomically: a temporary
     /// file in the same directory, then a rename. `Err` leaves the file as it was.
     /// Reading, changing and writing the list is one step across the process: the
-    /// app is the only writer, and two Opens at once must not drop one entry (`D4`).
+    /// app is the only writer, and two Opens at once must not drop one entry
+    /// (`D6`, `D13`).
     pub fn record(&self, entry: RecentRepositoryDto) -> io::Result<()> {
         let Some(file) = self.file.as_deref() else {
             return Ok(());

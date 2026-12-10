@@ -305,8 +305,8 @@ fn opens_recorded_at_the_same_time_all_reach_the_file() {
     let temp = TempDir::new();
     let store = RecentStore::in_directory(temp.path());
     // Every thread records one repository, all at once: the read and the write are one
-    // step, so no open's entry replaces another's (D4). A lost entry is a lost repository
-    // in the list.
+    // step, so no open's entry replaces another's (D6, D13). A lost entry is a lost
+    // repository in the list.
     let barrier = std::sync::Barrier::new(8);
     std::thread::scope(|scope| {
         for number in 0..8 {

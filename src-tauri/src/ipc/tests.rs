@@ -421,6 +421,21 @@ fn opening_a_repository_records_it_in_the_recent_list() {
     );
     close_repository(&state, closed.id).unwrap();
     assert_eq!(recent_repositories(&state).len(), 2);
+
+    // Opening an already open repository counts as opening it: it moves to the top
+    // of the list too, because the list is when the repositories were last opened
+    // (D13). It stays one tab, and no second handle is registered for it.
+    let via_tab = open_repository(&state, path_string(&main)).unwrap();
+    assert_eq!(via_tab.outcome, OpenOutcomeDto::AlreadyOpen);
+    assert_eq!(via_tab.repository.id, opened.id);
+    assert_eq!(
+        recent_repositories(&state)
+            .iter()
+            .map(|entry| &entry.path.display)
+            .collect::<Vec<_>>(),
+        [&opened.root.display, &closed.root.display]
+    );
+    assert_eq!(list_worktrees(&state, opened.id.clone()).unwrap().len(), 1);
 }
 
 #[test]

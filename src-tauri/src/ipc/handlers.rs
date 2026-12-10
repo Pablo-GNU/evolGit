@@ -430,6 +430,10 @@ pub fn open_repository(state: &AppState, path: String) -> Result<OpenRepositoryD
         let tab = tab.dto.clone();
         drop(repos);
         release_unused(&handle)?;
+        // An open that answered a tab still counts as opening that repository: the
+        // Recent list says when each repository was last opened, so this Open moves
+        // its entry to the top too, as every Open did before duplicates were detected.
+        state.remember_recent(&tab);
         return Ok(OpenRepositoryDto {
             outcome: OpenOutcomeDto::AlreadyOpen,
             repository: tab,
