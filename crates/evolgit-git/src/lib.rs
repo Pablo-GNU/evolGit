@@ -1,5 +1,6 @@
 //! Git CLI integration for EvolGit.
 
+pub mod clone;
 pub mod commit;
 pub mod path;
 pub mod runner;
@@ -8,6 +9,10 @@ pub mod status;
 pub mod stream;
 pub mod worktree;
 
+pub use clone::{
+    CloneError, CloneEvent, CloneFailure, CloneOutcome, ClonePhase, ClonePlan, ClonePlanError,
+    CloneRunner, CloneSource, CloneStatus, DestinationAfter, PhaseUpdate, Transport,
+};
 pub use commit::{
     CoAuthor, CommitError, CommitMode, CommitOutcome, CommitPlan, CommitRunner, CommitStatus,
     PlanError, Signing,

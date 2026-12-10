@@ -1,0 +1,842 @@
+//! Write path: `git clone`, separate from the read-only [`crate::GitRunner`] (D5).
+//!
+//! A clone is the first operation that creates files, so the destination is
+//! decided and checked before Git runs, and what is left on disk afterwards is
+//! described from the filesystem, never from Git's word. The whole invocation
+//! is one argument array ([`CloneRunner::argv`]):
+//!
+//! `git -c color.ui=false --no-pager -C <parent> clone --progress -- <url> <folder>`
+//!
+//! Nothing is ever passed through a shell, and `--` ends the options so neither
+//! the URL nor the folder name can be read as an option.
+//!
+//! ## The destination
+//!
+//! - The plan names a parent folder and one folder name inside it
+//!   ([`ClonePlan`]); no other destination shape exists.
+//! - The destination must be absent or an empty directory. Anything else is
+//!   refused before anything runs ([`ClonePlanError::DestinationExists`]), so a
+//!   clone never overwrites and never merges into an existing folder.
+//! - A missing parent is created (`git -C` needs it), as the Clone dialog
+//!   announces ("Parent folder is missing · It will be created."). A parent
+//!   folder created here is left in place, even when the clone is stopped: it
+//!   belongs to the path the user chose.
+//! - Only Git creates the destination folder itself, so afterwards the outcome
+//!   says what is on disk ([`DestinationAfter`]): the clone, nothing, a folder
+//!   that was there before and stays empty, or the partial folder that could not
+//!   be removed. Cleanup removes exactly one thing — the destination folder this
+//!   clone created, or the entries inside a destination that existed empty
+//!   before — and never touches anything that was there before.
+//! - Cleanup runs after every outcome that is not a completed clone, so a failed
+//!   or stopped clone leaves the destination as it was and "Try again" is
+//!   possible instead of facing a non-empty folder.
+//!
+//! ## The child's environment
+//!
+//! - `GIT_TERMINAL_PROMPT=0`: a missing credential fails at once instead of
+//!   waiting for a terminal nobody can answer ([`CloneFailure::Authentication`]).
+//! - `LC_ALL=C`, `LANG=C`: the progress lines and the failure texts are parsed,
+//!   so Git must print the English text. This is the one place where the crate
+//!   overrides the caller's locale (the commit path keeps it, because nothing
+//!   there reads Git's text).
+//! - The variables that would point Git at another repository, index or pager
+//!   are removed ([`crate::runner`]).
+//! - SSH: `ssh` asks for a passphrase or a password on the terminal it inherits,
+//!   and a desktop app that was started from a terminal has one, so an ssh
+//!   clone would hang. `GIT_SSH_COMMAND=ssh -o BatchMode=yes` stops that; it is
+//!   set only when the environment does not set `GIT_SSH_COMMAND` or `GIT_SSH`
+//!   itself, because the user's own ssh command is never replaced. The trade-off
+//!   is written down here: Git runs that string through a shell, so the string is
+//!   a constant of ours with no user text in it; the user's `ssh_config` (host
+//!   blocks, `IdentityFile`, `ProxyCommand`, ports) still applies because the
+//!   program is the environment's own `ssh`; and Git's precedence means a
+//!   `core.sshCommand` from configuration is superseded by it. Validating the
+//!   host key before the clone starts ([`CloneStatus::HostKeyRequired`]) is what
+//!   keeps that from weakening trust.
+//!
+//! ## Host keys
+//!
+//! An SSH source is checked with the [`crate::ssh`] module before Git is
+//! started: an unknown host key ([`CloneStatus::HostKeyRequired`]) or one that
+//! changed ([`CloneStatus::HostKeyChanged`]) ends the operation with the report
+//! the screen needs, and `git clone` never runs. A known key proceeds. A
+//! failure to inspect is [`CloneError::Ssh`]: it is reported, never ignored,
+//! because a clone that cannot be checked must not silently proceed.
+//!
+//! ## Progress and Stop
+//!
+//! Progress comes from Git itself (`--progress`, because stderr is not a TTY)
+//! and is delivered as it arrives ([`CloneEvent`]): the raw output, capped like
+//! the commit path ([`RetainedOutput`]), and the phases of [`ClonePhase`]. The
+//! final outcome keeps the latest update per phase, so that log is bounded by
+//! the five phase names, and the pending line buffer is bounded too
+//! (`progress::MAX_PENDING`).
+//!
+//! Stop uses the crate's streaming runner ([`crate::stream`]): the child is in
+//! its own process group on Unix and in a Job Object on Windows, and Cancel ends
+//! the whole tree. What Cancel left behind is then removed and reported as above.
+//!
+//! ## What a result means
+//!
+//! [`CloneStatus::Cloned`] means Git exited zero: the destination holds the clone
+//! it wrote. Nothing here calls that directory a repository; the app opens it
+//! first (D5). Every other status means no clone: a partial directory is never
+//! reported as one, and the failure kind says what Git refused or could not
+//! reach.
+
+mod progress;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    runner::{remove_repository_environment, GitError},
+    ssh::{HostKeyReport, HostKeyState, SshError, SshHostKeys, SshRemote},
+    stream::{self, CancelToken, Exit, OutputChunk, OutputStream, RetainedOutput},
+};
+use std::{
+    ffi::OsString,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// How a clone source is reached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Transport {
+    Https,
+    /// Plain `http`: unencrypted; the Clone dialog warns about it.
+    Http,
+    Git,
+    Ssh,
+    /// A `file://` URL.
+    File,
+    /// A local path.
+    Path,
+}
+
+/// The source of a clone: the URL Git receives and what it means.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CloneSource {
+    /// The URL as typed, trimmed of surrounding blanks: this exact text is the
+    /// argument Git gets.
+    pub url: String,
+    pub transport: Transport,
+    /// Set only for [`Transport::Ssh`], where a host key has to be checked.
+    pub ssh: Option<SshRemote>,
+}
+
+impl CloneSource {
+    /// Parses a source URL. The SSH forms are the ones [`SshRemote`] accepts
+    /// (scp-like and `ssh://host:port`), so a clone and its host-key check
+    /// cannot disagree about host or port.
+    pub fn parse(url: &str) -> Result<Self, ClonePlanError> {
+        let text = url.trim();
+        if text.is_empty() {
+            return Err(ClonePlanError::EmptySource);
+        }
+        if text.chars().any(char::is_control) {
+            return Err(ClonePlanError::InvalidSource {
+                url: text.into(),
+                reason: "it contains a control character".into(),
+            });
+        }
+        let ssh = match SshRemote::parse(text) {
+            Ok(ssh) => ssh,
+            Err(SshError::NotApplicable { .. }) => return local_source(text),
+            Err(SshError::InvalidUrl { reason, .. }) => {
+                return Err(ClonePlanError::InvalidSource {
+                    url: text.into(),
+                    reason,
+                })
+            }
+            Err(error) => {
+                return Err(ClonePlanError::InvalidSource {
+                    url: text.into(),
+                    reason: error.to_string(),
+                })
+            }
+        };
+        Ok(Self {
+            url: text.into(),
+            transport: Transport::Ssh,
+            ssh: Some(ssh),
+        })
+    }
+}
+
+/// The non-SSH forms: a URL with a scheme this crate knows, or a local path.
+fn local_source(text: &str) -> Result<CloneSource, ClonePlanError> {
+    let transport = match scheme(text) {
+        None => Transport::Path,
+        Some(scheme) => match scheme.to_ascii_lowercase().as_str() {
+            "https" => Transport::Https,
+            "http" => Transport::Http,
+            "git" => Transport::Git,
+            "file" => Transport::File,
+            other => {
+                return Err(ClonePlanError::UnsupportedScheme {
+                    url: text.into(),
+                    scheme: other.into(),
+                })
+            }
+        },
+    };
+    Ok(CloneSource {
+        url: text.into(),
+        transport,
+        ssh: None,
+    })
+}
+
+/// The scheme of a URL, without `://`. A single letter is a Windows drive
+/// letter (`C://repo`), not a scheme.
+fn scheme(text: &str) -> Option<&str> {
+    let (scheme, _) = text.split_once("://")?;
+    (scheme.len() > 1).then_some(scheme)
+}
+
+/// A clone to run: where it reads from and exactly where it writes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClonePlan {
+    pub source: CloneSource,
+    /// The folder the clone is created in; it is created when missing.
+    pub parent: PathBuf,
+    /// The name of the one folder Git creates; a single path component.
+    pub folder: String,
+}
+
+impl ClonePlan {
+    /// Builds a plan, refusing a source or folder name that cannot be used.
+    /// The destination itself is checked when the clone runs
+    /// ([`CloneRunner::clone`]), because it is filesystem state.
+    pub fn new(
+        source: impl AsRef<str>,
+        parent: impl Into<PathBuf>,
+        folder: impl Into<String>,
+    ) -> Result<Self, ClonePlanError> {
+        let plan = Self {
+            source: CloneSource::parse(source.as_ref())?,
+            parent: parent.into(),
+            folder: folder.into(),
+        };
+        if plan.parent.as_os_str().is_empty() {
+            return Err(ClonePlanError::EmptyParent);
+        }
+        validate_folder(&plan.folder)?;
+        Ok(plan)
+    }
+
+    /// `parent/folder`: the path Git writes into and the outcome reports.
+    pub fn destination(&self) -> PathBuf {
+        self.parent.join(&self.folder)
+    }
+}
+
+/// Names Windows reserves for devices, at any extension.
+#[cfg(windows)]
+const RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// A folder name is one plain name: never a path, never a device name on
+/// Windows. The Windows rules are applied by the Windows build only, because a
+/// destination inside a distribution on another filesystem is reached through
+/// that environment (T8) and its rules differ.
+fn validate_folder(folder: &str) -> Result<(), ClonePlanError> {
+    let invalid = |reason: &'static str| {
+        Err(ClonePlanError::InvalidFolder {
+            folder: folder.to_owned(),
+            reason,
+        })
+    };
+    if folder.is_empty() {
+        return invalid("it is empty");
+    }
+    if folder == "." || folder == ".." {
+        return invalid("it is a relative path, not a name");
+    }
+    if folder.contains(['/', '\\']) {
+        return invalid("it contains a path separator");
+    }
+    if folder.chars().any(char::is_control) {
+        return invalid("it contains a control character");
+    }
+    #[cfg(windows)]
+    {
+        if folder.ends_with(['.', ' ']) {
+            return invalid("it ends with a dot or a space");
+        }
+        if folder.contains(['<', '>', ':', '"', '|', '?', '*']) {
+            return invalid("it contains a character Windows does not allow in a name");
+        }
+        let reserved = folder
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if RESERVED_NAMES.contains(&reserved.as_str()) {
+            return invalid("it is a name Windows reserves for a device");
+        }
+    }
+    Ok(())
+}
+
+/// Why a clone cannot be planned or must not be attempted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ClonePlanError {
+    /// The source URL is empty.
+    EmptySource,
+    /// The source URL cannot be used, for the stated reason.
+    InvalidSource { url: String, reason: String },
+    /// The URL's scheme is not one a clone supports.
+    UnsupportedScheme { url: String, scheme: String },
+    /// The folder is not one plain name.
+    InvalidFolder {
+        folder: String,
+        reason: &'static str,
+    },
+    /// The parent folder path is empty.
+    EmptyParent,
+    /// Something is at the destination and it is not an empty directory.
+    /// Nothing was run and nothing was overwritten.
+    DestinationExists { path: PathBuf },
+}
+
+impl fmt::Display for ClonePlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptySource => f.write_str("The source URL is empty"),
+            Self::InvalidSource { url, reason } => {
+                write!(f, "Cannot clone from {url:?}: {reason}")
+            }
+            Self::UnsupportedScheme { url, scheme } => {
+                write!(f, "{url:?} uses {scheme}, which a clone does not support")
+            }
+            Self::InvalidFolder { folder, reason } => {
+                write!(f, "{folder:?} is not a usable folder name: {reason}")
+            }
+            Self::EmptyParent => f.write_str("The destination parent folder is empty"),
+            Self::DestinationExists { path } => write!(
+                f,
+                "{} already exists and is not an empty directory",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ClonePlanError {}
+
+/// The phases the Clone dialog shows, in the order Git runs them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClonePhase {
+    Counting,
+    Compressing,
+    Receiving,
+    ResolvingDeltas,
+    UpdatingFiles,
+}
+
+/// One progress update of one phase.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhaseUpdate {
+    pub phase: ClonePhase,
+    /// The percentage Git printed, 0 to 100.
+    pub percent: u8,
+    /// The `done` and `total` counts Git printed in parentheses, when it did.
+    pub items: Option<(u64, u64)>,
+}
+
+/// Something that happened during the clone, delivered while Git runs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CloneEvent {
+    /// Child output, in arrival order per stream.
+    Output(OutputChunk),
+    /// A progress phase advanced.
+    Phase(PhaseUpdate),
+}
+
+/// Why Git did not finish a clone, from what it printed. Every kind is stable
+/// for the IPC layer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CloneFailure {
+    /// A credential is missing or refused, or could not be asked for.
+    Authentication,
+    /// The remote could not be reached.
+    Network,
+    /// The remote has no such repository.
+    NotFound,
+    /// Git refused: the destination exists and is not empty (a race with the
+    /// check that ran before the clone).
+    DestinationExists,
+    /// The host key is unknown or differs, as Git sees it.
+    HostKey,
+    /// Git failed for another reason; its output is in the outcome.
+    Other,
+}
+
+impl CloneFailure {
+    /// The stable name of this failure, for the IPC layer.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Authentication => "authentication",
+            Self::Network => "network",
+            Self::NotFound => "not_found",
+            Self::DestinationExists => "destination_exists",
+            Self::HostKey => "host_key",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// How the clone ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CloneStatus {
+    /// Git exited zero: the destination holds the clone it wrote. Nothing here
+    /// calls that a repository before the app opens it.
+    Cloned,
+    /// Git ran and refused or failed; the destination was left as it was.
+    Failed {
+        failure: CloneFailure,
+        code: Option<i32>,
+    },
+    /// Stop ended the process tree; the destination was left as it was.
+    Cancelled,
+    /// Stop left part of Git's process tree alive. The destination was still
+    /// returned to how it was, but the surviving processes may still write.
+    CancelIncomplete,
+    /// Nothing ran: the destination environment does not know the host key of
+    /// the SSH source. The report carries what a confirmation screen shows.
+    HostKeyRequired { report: HostKeyReport },
+    /// Nothing ran: the environment knows a different key for that host. It is
+    /// never accepted from here.
+    HostKeyChanged { report: HostKeyReport },
+}
+
+/// What is at the destination once the clone ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DestinationAfter {
+    /// Nothing is there: it was absent and is removed, or was never created.
+    Nothing,
+    /// An empty directory is there: the destination existed empty before and was
+    /// kept, emptied of the partial clone.
+    EmptyDirectory,
+    /// Removing what the clone created failed. The folder is left at the
+    /// destination either way (`entries` is how many top-level entries remain
+    /// inside it, so it can be 0 when only the folder itself could not be
+    /// removed) and `cleanup_error` says why.
+    Partial {
+        entries: usize,
+        cleanup_error: String,
+    },
+    /// Git finished: the destination holds the clone it wrote.
+    Cloned,
+}
+
+/// The result of one clone, with the inputs it ran with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CloneOutcome {
+    /// The plan as it was run: a failure never loses the URL or the destination.
+    pub plan: ClonePlan,
+    pub status: CloneStatus,
+    /// `plan.destination()`, kept separately because it is the path the outcome
+    /// and any leftover message name.
+    pub destination: PathBuf,
+    /// What is on disk at the destination now.
+    pub disk: DestinationAfter,
+    /// The latest update of each phase, in the order the phases first appeared.
+    /// Bounded by the number of phase names.
+    pub phases: Vec<PhaseUpdate>,
+    /// The tail of Git's output, capped.
+    pub output: RetainedOutput,
+    /// Stop was requested but part of Git's process tree is still alive.
+    pub cancel_incomplete: bool,
+}
+
+/// A clone that could not be attempted or started. A clone that ran and failed
+/// is a [`CloneOutcome`] with [`CloneStatus::Failed`]: its output and inputs
+/// matter, so it is not an error.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CloneError {
+    /// The plan cannot be executed. Nothing ran and nothing was written.
+    Plan(ClonePlanError),
+    /// The destination could not be read or its parent could not be created.
+    /// Nothing was cloned.
+    Destination {
+        path: PathBuf,
+        kind: io::ErrorKind,
+        message: String,
+    },
+    /// The host key could not be inspected, so the clone did not start.
+    Ssh(SshError),
+    /// Git could not be started or its output could not be read.
+    Git(GitError),
+}
+
+impl fmt::Display for CloneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Plan(error) => error.fmt(f),
+            Self::Destination {
+                path,
+                kind,
+                message,
+            } => write!(
+                f,
+                "Cannot use the destination {} ({kind:?}): {message}",
+                path.display()
+            ),
+            Self::Ssh(error) => error.fmt(f),
+            Self::Git(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CloneError {}
+
+/// The destination as it was before Git ran.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Before {
+    /// Nothing was there: Git creates the folder, and cleanup removes it.
+    Absent,
+    /// An empty directory was there: Git fills it, and cleanup keeps it.
+    Empty,
+}
+
+/// `GIT_SSH_COMMAND` value that stops ssh from prompting. A constant: Git runs
+/// it through a shell, so no user text may ever be part of it.
+const SSH_BATCH_MODE: &str = "ssh -o BatchMode=yes";
+
+/// Runs `git clone` for a [`ClonePlan`].
+#[derive(Clone, Debug)]
+pub struct CloneRunner {
+    program: PathBuf,
+    retained_limit: usize,
+    kill_program: PathBuf,
+    host_keys: SshHostKeys,
+}
+
+impl Default for CloneRunner {
+    fn default() -> Self {
+        Self {
+            program: PathBuf::from("git"),
+            retained_limit: 256 * 1024,
+            kill_program: Path::new(if Path::new("/bin/kill").exists() {
+                "/bin/kill"
+            } else {
+                "kill"
+            })
+            .into(),
+            host_keys: SshHostKeys::new(),
+        }
+    }
+}
+
+impl CloneRunner {
+    /// Uses Git from PATH, the environment's OpenSSH tools and keeps the last
+    /// 256 KiB of each output stream.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Overrides the trusted Git executable for embedding or testing. Not exposed through IPC.
+    pub fn with_program(mut self, program: PathBuf) -> Self {
+        self.program = program;
+        self
+    }
+
+    /// Sets how many bytes of each output stream the outcome retains.
+    pub fn with_retained_limit(mut self, limit: usize) -> Self {
+        self.retained_limit = limit;
+        self
+    }
+
+    /// Overrides the host-key inspector, for embedding or testing. Not exposed
+    /// through IPC.
+    pub fn with_host_keys(mut self, host_keys: SshHostKeys) -> Self {
+        self.host_keys = host_keys;
+        self
+    }
+
+    /// The full argument array, without the program.
+    pub fn argv(&self, plan: &ClonePlan) -> Vec<OsString> {
+        let mut argv: Vec<OsString> = ["-c", "color.ui=false", "--no-pager", "-C"]
+            .map(OsString::from)
+            .into();
+        argv.push(plan.parent.clone().into());
+        argv.extend(["clone", "--progress", "--"].map(OsString::from));
+        argv.push(plan.source.url.clone().into());
+        argv.push(plan.folder.clone().into());
+        argv
+    }
+
+    /// The child to run: the argv, the locale its own text is parsed in, no
+    /// credential prompts, and no inherited repository variables. The child has
+    /// no TTY: stdin is a pipe that is closed at once.
+    fn command(&self, plan: &ClonePlan) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(self.argv(plan))
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        if plan.source.transport == Transport::Ssh && ssh_prompting_is_allowed() {
+            command.env("GIT_SSH_COMMAND", SSH_BATCH_MODE);
+        }
+        remove_repository_environment(&mut command);
+        command
+    }
+
+    /// Runs the clone, delivering output and phases to `on_event` as they
+    /// arrive. `cancel` stops the whole process tree (see [`CloneStatus`]).
+    /// There is no time limit.
+    pub fn clone(
+        &self,
+        plan: &ClonePlan,
+        cancel: &CancelToken,
+        mut on_event: impl FnMut(CloneEvent),
+    ) -> Result<CloneOutcome, CloneError> {
+        let (destination, before) = self.destination_before(plan)?;
+        // The host key comes first: nothing is created on disk for a host this
+        // environment has never trusted.
+        if let Some(remote) = &plan.source.ssh {
+            let report = self.host_keys.inspect(remote).map_err(CloneError::Ssh)?;
+            let status = match report.state {
+                HostKeyState::Known => None,
+                HostKeyState::Unknown => Some(CloneStatus::HostKeyRequired { report }),
+                HostKeyState::Changed => Some(CloneStatus::HostKeyChanged { report }),
+            };
+            if let Some(status) = status {
+                return Ok(CloneOutcome {
+                    plan: plan.clone(),
+                    status,
+                    destination,
+                    disk: match before {
+                        Before::Absent => DestinationAfter::Nothing,
+                        Before::Empty => DestinationAfter::EmptyDirectory,
+                    },
+                    phases: Vec::new(),
+                    output: RetainedOutput::default(),
+                    cancel_incomplete: false,
+                });
+            }
+        }
+        fs::create_dir_all(&plan.parent).map_err(|error| CloneError::Destination {
+            path: plan.parent.clone(),
+            kind: error.kind(),
+            message: error.to_string(),
+        })?;
+
+        let mut parser = progress::Parser::new();
+        let mut log = PhaseLog::default();
+        let (exit, output, cancel_incomplete) = stream::run(
+            self.command(plan),
+            Vec::new(),
+            cancel,
+            self.retained_limit,
+            &self.kill_program,
+            &mut |chunk: OutputChunk| {
+                if chunk.stream == OutputStream::Stderr {
+                    for update in parser.feed(&chunk.bytes) {
+                        log.record(update);
+                        on_event(CloneEvent::Phase(update));
+                    }
+                }
+                on_event(CloneEvent::Output(chunk));
+            },
+        )
+        .map_err(CloneError::Git)?;
+        if let Some(update) = parser.finish() {
+            log.record(update);
+            on_event(CloneEvent::Phase(update));
+        }
+
+        let status = match exit {
+            Exit::Cancelled => CloneStatus::Cancelled,
+            Exit::CancelIncomplete => CloneStatus::CancelIncomplete,
+            Exit::Exited(status) if status.success() => CloneStatus::Cloned,
+            Exit::Exited(status) => CloneStatus::Failed {
+                failure: classify(&output.stderr),
+                code: status.code(),
+            },
+        };
+        // Only a finished clone keeps what is on disk; anything else is returned
+        // to how it was, so a retry does not meet a non-empty folder.
+        let disk = match status {
+            CloneStatus::Cloned => DestinationAfter::Cloned,
+            _ => settle(&destination, before),
+        };
+        Ok(CloneOutcome {
+            plan: plan.clone(),
+            status,
+            destination,
+            disk,
+            phases: log.0,
+            output,
+            cancel_incomplete,
+        })
+    }
+
+    /// The destination and how it was, refusing anything that is not an empty
+    /// directory. A symlink is not followed: it is something that existed before.
+    fn destination_before(&self, plan: &ClonePlan) -> Result<(PathBuf, Before), CloneError> {
+        let destination = plan.destination();
+        let failed = |error: io::Error| CloneError::Destination {
+            path: destination.clone(),
+            kind: error.kind(),
+            message: error.to_string(),
+        };
+        let metadata = match fs::symlink_metadata(&destination) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((destination, Before::Absent))
+            }
+            Err(error) => return Err(failed(error)),
+            Ok(metadata) => metadata,
+        };
+        if metadata.is_dir() {
+            let mut entries = fs::read_dir(&destination).map_err(failed)?;
+            match entries.next() {
+                None => return Ok((destination, Before::Empty)),
+                Some(Err(error)) => return Err(failed(error)),
+                Some(Ok(_)) => {}
+            }
+        }
+        Err(CloneError::Plan(ClonePlanError::DestinationExists {
+            path: destination,
+        }))
+    }
+}
+
+/// The latest update per phase, in the order the phases first appeared.
+#[derive(Default)]
+struct PhaseLog(Vec<PhaseUpdate>);
+
+impl PhaseLog {
+    fn record(&mut self, update: PhaseUpdate) {
+        match self.0.iter_mut().find(|seen| seen.phase == update.phase) {
+            Some(seen) => *seen = update,
+            None => self.0.push(update),
+        }
+    }
+}
+
+/// Returns the destination to how it was before Git ran and reports what is on
+/// disk now. Only what this clone created is removed:
+///
+/// - a destination that did not exist is removed with everything in it;
+/// - a destination that existed empty keeps the folder and loses only the
+///   entries the clone put inside, so the folder the user chose survives.
+///
+/// A failed removal is reported, never retried and never widened: the leftover
+/// path is the destination itself. Removing a folder is not atomic — on Linux
+/// `remove_dir_all` empties the folder first and then fails on the folder's own
+/// entry when the parent cannot be written, so a reported leftover can be an
+/// empty folder (observed in `a_cleanup_that_cannot_remove_what_git_left_...`).
+fn settle(destination: &Path, before: Before) -> DestinationAfter {
+    match before {
+        Before::Absent => match fs::remove_dir_all(destination) {
+            Ok(()) => DestinationAfter::Nothing,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => DestinationAfter::Nothing,
+            Err(error) => partial(destination, &error),
+        },
+        Before::Empty => match remove_contents(destination) {
+            Ok(()) if fs::symlink_metadata(destination).is_err() => DestinationAfter::Nothing,
+            Ok(()) => DestinationAfter::EmptyDirectory,
+            Err(error) => partial(destination, &error),
+        },
+    }
+}
+
+fn partial(destination: &Path, error: &io::Error) -> DestinationAfter {
+    DestinationAfter::Partial {
+        entries: count_entries(destination),
+        cleanup_error: error.to_string(),
+    }
+}
+
+/// Removes what is inside a directory, keeping the directory. Symbolic links are
+/// removed as links, never followed.
+fn remove_contents(directory: &Path) -> io::Result<()> {
+    match fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                let path = entry.path();
+                // `DirEntry::file_type` does not follow a symbolic link.
+                if entry.file_type()?.is_dir() {
+                    fs::remove_dir_all(&path)?;
+                } else {
+                    fs::remove_file(&path)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn count_entries(directory: &Path) -> usize {
+    fs::read_dir(directory).map_or(0, |entries| entries.flatten().count())
+}
+
+/// The typed kind of a failure from the text Git printed. The child runs with
+/// `LC_ALL=C`, so this reads English; the first matching rule wins, and the
+/// patterns are the messages Git and the transports print.
+fn classify(stderr: &[u8]) -> CloneFailure {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    let names_repository = text.contains("repository");
+    if has(&[
+        "host key verification failed",
+        "remote host identification has changed",
+        "no matching host key type",
+    ]) {
+        CloneFailure::HostKey
+    } else if has(&["already exists and is not an empty directory"]) {
+        CloneFailure::DestinationExists
+    } else if has(&[
+        "authentication failed",
+        "terminal prompts disabled",
+        "could not read username",
+        "could not read password",
+        "permission denied (publickey",
+        "no supported authentication methods",
+        "invalid username or password",
+        "returned error: 401",
+        "returned error: 403",
+    ]) {
+        CloneFailure::Authentication
+    } else if has(&[
+        "repository not found",
+        "does not appear to be a git repository",
+    ]) || (names_repository && has(&["does not exist", "not found"]))
+    {
+        CloneFailure::NotFound
+    } else if has(&[
+        "could not resolve host",
+        "connection refused",
+        "connection timed out",
+        "connection reset",
+        "network is unreachable",
+        "no route to host",
+        "operation timed out",
+        "failed to connect",
+        "unable to access",
+    ]) {
+        CloneFailure::Network
+    } else {
+        CloneFailure::Other
+    }
+}
+
+/// Whether this environment leaves ssh free to prompt: it does when neither
+/// `GIT_SSH_COMMAND` nor `GIT_SSH` is set, because then the user's own command
+/// would be replaced by ours.
+fn ssh_prompting_is_allowed() -> bool {
+    std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none()
+}

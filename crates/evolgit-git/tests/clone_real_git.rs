@@ -1,0 +1,311 @@
+//! The clone write path against real Git in disposable directories (T6).
+//!
+//! The sources are disposable repositories cloned through a local path and a
+//! `file://` URL; the `file://` transport is the one that prints the pack
+//! protocol's progress, because a plain local path clone hardlinks and prints
+//! nothing. No test here reaches the network.
+// Test helpers sit outside `#[test]` functions, where clippy.toml does not apply.
+#![allow(clippy::unwrap_used)]
+
+use evolgit_git::{
+    CancelToken, CloneError, CloneEvent, CloneOutcome, ClonePhase, ClonePlan, ClonePlanError,
+    CloneRunner, CloneStatus, DestinationAfter,
+};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs};
+
+/// Points every Git these tests run at an empty user and system configuration,
+/// so the machine running the tests decides nothing.
+fn isolate_git_config() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (name, _) in env::vars_os() {
+            if name
+                .to_ascii_uppercase()
+                .as_encoded_bytes()
+                .starts_with(b"GIT_")
+            {
+                env::remove_var(name);
+            }
+        }
+        let no_home = env::temp_dir().join("evolgit-clone-tests-no-home");
+        env::set_var("HOME", &no_home);
+        env::set_var("USERPROFILE", &no_home);
+        env::set_var("XDG_CONFIG_HOME", no_home.join("xdg"));
+        env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        env::set_var(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    });
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        isolate_git_config();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = env::temp_dir().join(format!(
+            "evolgit-clone-{}-{nonce}-{sequence}",
+            process::id()
+        ));
+        fs::create_dir(&path).unwrap_or_else(|error| panic!("create {path:?}: {error}"));
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            assert!(std::thread::panicking(), "temporary clone cleanup: {error}");
+        }
+    }
+}
+
+fn git_output(cwd: &Path, args: &[&str]) -> process::Output {
+    let mut command = Command::new("git");
+    for (name, _) in env::vars_os() {
+        if name
+            .to_ascii_uppercase()
+            .as_encoded_bytes()
+            .starts_with(b"GIT_")
+        {
+            command.env_remove(name);
+        }
+    }
+    command
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .output()
+        .unwrap_or_else(|error| panic!("run git {args:?}: {error}"))
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let output = git_output(cwd, args);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git_text(cwd: &Path, args: &[&str]) -> String {
+    let output = git_output(cwd, args);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap_or_else(|error| panic!("git {args:?} printed non-UTF-8: {error}"))
+        .trim_end()
+        .to_owned()
+}
+
+/// A repository with two commits and a delta, so a `file://` clone reports
+/// every phase Git prints.
+fn source_repo(root: &Path) -> PathBuf {
+    git(root, &["init", "--template=", "-b", "main", "source"]);
+    let repo = root.join("source");
+    for (key, value) in [
+        ("user.name", "Example User"),
+        ("user.email", "user@example.invalid"),
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    for number in 1..=20 {
+        fs::write(
+            repo.join(format!("f{number}.txt")),
+            format!("line {number}\n"),
+        )
+        .unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+    fs::write(repo.join("f1.txt"), "changed\n").unwrap();
+    git(&repo, &["commit", "-am", "second"]);
+    repo
+}
+
+fn plan_for(source: &Path, parent: &Path, folder: &str) -> ClonePlan {
+    ClonePlan::new(source.to_str().unwrap(), parent, folder)
+        .unwrap_or_else(|error| panic!("plan for {}: {error}", source.display()))
+}
+
+fn run(plan: &ClonePlan) -> CloneOutcome {
+    CloneRunner::new()
+        .clone(plan, &CancelToken::new(), |_| {})
+        .unwrap_or_else(|error| panic!("clone {plan:?}: {error}"))
+}
+
+#[test]
+fn clones_a_local_path_into_a_folder_it_creates() {
+    let temp = TempDir::new();
+    let source = source_repo(&temp.0);
+    // Two levels of parent do not exist yet.
+    let parent = temp.0.join("dest").join("nested");
+    let plan = plan_for(&source, &parent, "clone");
+
+    let outcome = run(&plan);
+
+    assert_eq!(outcome.status, CloneStatus::Cloned);
+    assert_eq!(outcome.disk, DestinationAfter::Cloned);
+    assert_eq!(outcome.destination, parent.join("clone"));
+    assert_eq!(outcome.plan, plan);
+    assert!(!outcome.cancel_incomplete);
+    let clone = parent.join("clone");
+    assert!(
+        clone.join(".git").is_dir(),
+        "no clone at {}",
+        clone.display()
+    );
+    assert_eq!(
+        git_text(&clone, &["rev-parse", "HEAD"]),
+        git_text(&source, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(git_text(&clone, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(clone.join("f20.txt")).unwrap(),
+        "line 20\n"
+    );
+}
+
+#[test]
+fn reports_the_progress_phases_of_a_file_url_clone() {
+    let temp = TempDir::new();
+    let source = source_repo(&temp.0);
+    let url = format!(
+        "file://{}",
+        source
+            .to_str()
+            .unwrap_or_else(|| panic!("non-UTF-8 temp path {}", source.display()))
+    );
+    let plan = ClonePlan::new(&url, &temp.0, "clone").unwrap();
+    let mut events = Vec::new();
+
+    let outcome = CloneRunner::new()
+        .clone(&plan, &CancelToken::new(), |event| events.push(event))
+        .unwrap();
+
+    assert_eq!(outcome.status, CloneStatus::Cloned);
+    let phases: Vec<ClonePhase> = outcome.phases.iter().map(|update| update.phase).collect();
+    assert!(phases.contains(&ClonePhase::Counting), "{phases:?}");
+    assert!(phases.contains(&ClonePhase::Compressing), "{phases:?}");
+    assert!(phases.contains(&ClonePhase::Receiving), "{phases:?}");
+    assert!(phases.contains(&ClonePhase::ResolvingDeltas), "{phases:?}");
+    // The log keeps the latest update per phase, so it stays bounded.
+    for (at, update) in outcome.phases.iter().enumerate() {
+        assert!(
+            !outcome.phases[..at]
+                .iter()
+                .any(|seen| seen.phase == update.phase),
+            "{:?} is logged twice",
+            update.phase
+        );
+    }
+    let receiving = outcome
+        .phases
+        .iter()
+        .find(|update| update.phase == ClonePhase::Receiving)
+        .unwrap();
+    assert_eq!(receiving.percent, 100);
+    assert!(matches!(receiving.items, Some((done, total)) if done == total && done > 0));
+    // Phases arrived while Git ran, not only in the final log.
+    assert!(events.iter().any(
+        |event| matches!(event, CloneEvent::Phase(update) if update.phase == ClonePhase::Receiving)
+    ));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, CloneEvent::Output(_))));
+    assert!(!outcome.output.truncated);
+    let stderr = String::from_utf8_lossy(&outcome.output.stderr);
+    assert!(stderr.contains("Cloning into"), "{stderr}");
+}
+
+#[test]
+fn clones_into_a_pre_existing_empty_folder() {
+    let temp = TempDir::new();
+    let source = source_repo(&temp.0);
+    let destination = temp.0.join("dest");
+    fs::create_dir(&destination).unwrap();
+    let plan = plan_for(&source, &temp.0, "dest");
+
+    let outcome = run(&plan);
+
+    assert_eq!(outcome.status, CloneStatus::Cloned);
+    assert_eq!(outcome.destination, destination);
+    assert!(destination.join(".git").is_dir());
+}
+
+#[test]
+fn refuses_a_destination_that_is_not_an_empty_directory() {
+    let temp = TempDir::new();
+    let source = source_repo(&temp.0);
+    let destination = temp.0.join("dest");
+    fs::create_dir(&destination).unwrap();
+    fs::write(destination.join("mine.txt"), "keep\n").unwrap();
+    let plan = plan_for(&source, &temp.0, "dest");
+
+    match CloneRunner::new().clone(&plan, &CancelToken::new(), |_| {}) {
+        Err(CloneError::Plan(ClonePlanError::DestinationExists { path })) => {
+            assert_eq!(path, destination);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // Nothing was overwritten and nothing was added.
+    assert_eq!(
+        fs::read_to_string(destination.join("mine.txt")).unwrap(),
+        "keep\n"
+    );
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+
+    // A file where the folder would go is refused the same way.
+    fs::write(temp.0.join("file"), "not a folder\n").unwrap();
+    let at_a_file = plan_for(&source, &temp.0, "file");
+    assert!(matches!(
+        CloneRunner::new().clone(&at_a_file, &CancelToken::new(), |_| {}),
+        Err(CloneError::Plan(ClonePlanError::DestinationExists { .. }))
+    ));
+    assert_eq!(
+        fs::read_to_string(temp.0.join("file")).unwrap(),
+        "not a folder\n"
+    );
+}
+
+#[test]
+fn refuses_a_parent_that_cannot_be_created() {
+    let temp = TempDir::new();
+    let source = source_repo(&temp.0);
+    // A file where the parent folder would have to be.
+    fs::write(temp.0.join("file"), "not a folder\n").unwrap();
+    let plan = plan_for(&source, &temp.0.join("file").join("nested"), "repo");
+
+    assert!(
+        matches!(
+            CloneRunner::new().clone(&plan, &CancelToken::new(), |_| {}),
+            Err(CloneError::Destination { .. })
+        ),
+        "a parent that cannot be created must be a typed destination error"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.0.join("file")).unwrap(),
+        "not a folder\n"
+    );
+}
