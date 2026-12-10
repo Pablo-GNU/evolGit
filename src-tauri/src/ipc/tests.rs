@@ -868,19 +868,66 @@ pub(super) mod wsl {
         );
     }
 
+    /// A repository on a WSL distribution that is not enabled has no agent, and no
+    /// host Git reads it instead: Open refuses it on both hosts, and the refusal
+    /// comes before any native read (`S2`, slice 2 `D8`, `O3`).
     #[test]
-    fn a_distribution_that_is_not_enabled_keeps_the_native_behaviour() {
+    fn an_open_of_a_distribution_that_is_not_enabled_is_refused_before_any_read() {
         let temp = TempDir::new();
         let main = temp.committed_repo();
         let launched = temp.0.join("launched");
-        let marker = format!("touch '{}'\n", launched.display());
-        let state = debian(script(&temp, &marker));
-        let path = unc("wsl.localhost", "Ubuntu", &main);
-        let expected = open_repository(&AppState::default(), path.clone()).unwrap_err();
-        assert_eq!(open_repository(&state, path).unwrap_err(), expected);
-        // Native paths do not touch the agent either.
-        let _ = open_repository(&state, path_string(&main)).unwrap();
+        let git_ran = temp.0.join("git-ran");
+        let git_program = temp.0.join("git-marker");
+        scripts::write_executable(&git_program, &format!("touch '{}'", git_ran.display()));
+        let state = |host: Host| {
+            let agents = WslAgents::default();
+            agents.enable(
+                "Debian",
+                script(&temp, &format!("touch '{}'\n", launched.display())),
+            );
+            AppState::with_service(RepositoryService::with_runner(
+                GitRunner::new().with_program(git_program.clone()),
+            ))
+            .with_wsl_agents(agents)
+            .with_host(host)
+        };
+        let linux_path = path_string(&main);
+        for (host, paths) in [
+            (
+                Host::Linux,
+                vec![
+                    unc("wsl.localhost", "Ubuntu", &main),
+                    unc("wsl$", "Ubuntu", &main),
+                ],
+            ),
+            (
+                Host::Windows,
+                vec![
+                    unc("wsl.localhost", "Ubuntu", &main),
+                    unc("wsl$", "Ubuntu", &main),
+                    format!(r"\\wsl.localhost\\Ubuntu{linux_path}"),
+                    format!("//wsl.localhost//Ubuntu{linux_path}"),
+                ],
+            ),
+        ] {
+            let state = state(host);
+            for path in paths {
+                // An existing repository behind that path does not matter: the
+                // distribution decides, and nothing reads the path to find out.
+                assert_code(
+                    open_repository(&state, path.clone()),
+                    "wsl_commit_unavailable",
+                );
+                // A check of the same path answers its own state and reads nothing either.
+                assert_eq!(
+                    check_location(&state, path.clone()).unwrap().state,
+                    LocationCheckStateDto::DistributionNotEnabled,
+                    "{path}"
+                );
+            }
+        }
         assert!(!launched.exists(), "the agent was launched");
+        assert!(!git_ran.exists(), "the host's Git ran");
     }
 
     #[test]
@@ -1198,38 +1245,51 @@ done
     /// A distribution path with a doubled separator after the host is the same
     /// location: Open and the location check both reach that distribution's agent,
     /// and a clone's destination is its parent, so the routes agree (`T7`, `T8`).
+    /// The `//wsl.localhost//Debian/…` spelling reaches a distribution only on a
+    /// Windows host, so the host is injected for it (`O4`).
     #[test]
     fn a_doubled_separator_after_the_host_reaches_the_same_distribution() {
         let temp = TempDir::new();
         let main = temp.committed_repo();
-        let state = debian(real_agent());
         let canonical = unc("wsl.localhost", "Debian", &main);
         let doubled = canonical.replacen(r"\\wsl.localhost\", r"\\wsl.localhost\\", 1);
         let mixed = format!(r"\\wsl.localhost\/Debian{}", path_string(&main));
+        let slashes = format!("//wsl.localhost//Debian{}", path_string(&main));
 
-        let opened = open_repository(&state, canonical).unwrap().repository;
-        for spelling in [doubled, mixed] {
-            let checked = check_location(&state, spelling.clone()).unwrap();
-            assert_eq!(
-                checked.state,
-                LocationCheckStateDto::AlreadyOpen,
-                "{spelling}"
-            );
-            assert_eq!(
-                checked.environment,
-                EnvironmentDto::Wsl {
-                    distro: "Debian".into()
-                },
-                "{spelling}"
-            );
-            assert_eq!(
-                checked.repository_id.as_deref(),
-                Some(&*opened.id),
-                "{spelling}"
-            );
-            let again = open_repository(&state, spelling).unwrap();
-            assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
-            assert_eq!(again.repository.id, opened.id);
+        for (host, spellings) in [
+            (Host::Linux, vec![doubled.clone(), mixed.clone()]),
+            (
+                Host::Windows,
+                vec![doubled.clone(), mixed.clone(), slashes.clone()],
+            ),
+        ] {
+            let state = debian(real_agent()).with_host(host);
+            let opened = open_repository(&state, canonical.clone())
+                .unwrap()
+                .repository;
+            for spelling in spellings {
+                let checked = check_location(&state, spelling.clone()).unwrap();
+                assert_eq!(
+                    checked.state,
+                    LocationCheckStateDto::AlreadyOpen,
+                    "{host:?} {spelling}"
+                );
+                assert_eq!(
+                    checked.environment,
+                    EnvironmentDto::Wsl {
+                        distro: "Debian".into()
+                    },
+                    "{spelling}"
+                );
+                assert_eq!(
+                    checked.repository_id.as_deref(),
+                    Some(&*opened.id),
+                    "{spelling}"
+                );
+                let again = open_repository(&state, spelling).unwrap();
+                assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
+                assert_eq!(again.repository.id, opened.id);
+            }
         }
     }
 

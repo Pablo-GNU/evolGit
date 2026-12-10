@@ -377,7 +377,16 @@ pub fn open_repository(state: &AppState, path: String) -> Result<OpenRepositoryD
         Err(_) => Route::Native { path: path.clone() },
     };
     let (handle, mut dto) = match route {
-        Route::Native { .. } => {
+        Route::Native { path } => {
+            // A path of a WSL distribution that is not enabled has no agent, and no host
+            // Git reads the distribution's files over its UNC path instead: the refusal
+            // comes before any native read, on both hosts (S2, slice 2 D8).
+            if matches!(
+                classify_location_on(state.host, &path),
+                LocationKind::WslUnc { .. }
+            ) {
+                return Err(IpcError::wsl_commit_unavailable());
+            }
             let repository = state.service.open_repository(&path)?;
             let dto = RepositoryDto::from_repository(String::new(), repository.clone());
             (Handle::Native(repository), dto)
