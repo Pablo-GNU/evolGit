@@ -1,8 +1,10 @@
-import { folderIcon, h, settingsIcon, terminalIcon } from "../dom";
+import { downloadIcon, folderIcon, h, settingsIcon, terminalIcon } from "../dom";
 
 export interface HeaderHandlers {
   // The board's #open-repository: it opens the Open dialog, which owns the path from slice 4 on (D1).
   onOpen: (from: HTMLElement) => void;
+  // The board's #clone-repository: it opens the Clone dialog (Ctrl+Shift+O).
+  onClone: (from: HTMLElement) => void;
   onRefresh: () => void;
   onSettings: () => void;
 }
@@ -18,6 +20,13 @@ export function createHeader(handlers: HeaderHandlers) {
       if (event.currentTarget instanceof HTMLElement) handlers.onOpen(event.currentTarget);
     },
   }, folderIcon(), h("span", { class: "global-label" }, "Open"));
+  const clone = h("button", {
+    type: "button", id: "clone-repository", class: "control", "aria-label": "Clone repository", "aria-haspopup": "dialog",
+    "aria-controls": "clone-repository-dialog", "aria-keyshortcuts": "Control+Shift+O", title: "Clone repository (Ctrl+Shift+O)",
+    onclick: (event: Event) => {
+      if (event.currentTarget instanceof HTMLElement) handlers.onClone(event.currentTarget);
+    },
+  }, downloadIcon(), h("span", { class: "global-label" }, "Clone"));
   // The board's title-bar Settings control (#settings-link): it opens the Settings overlay, also with Ctrl+,.
   const settings = h("button", {
     type: "button", id: "settings-link", class: "control", "aria-haspopup": "dialog", "aria-controls": "settings",
@@ -27,6 +36,7 @@ export function createHeader(handlers: HeaderHandlers) {
     h("div", { class: "identity" }, h("h1", { class: "brand" }, "EvolGit"), repoName, environment),
     h("div", { class: "global-actions" },
       open,
+      clone,
       h("button", { type: "button", class: "control outline", onclick: handlers.onRefresh }, "Refresh ", h("kbd", {}, "F5")),
       settings));
   return {
@@ -39,6 +49,7 @@ export function createHeader(handlers: HeaderHandlers) {
       if (text) text.textContent = label ?? "";
     },
     openButton: open,
+    cloneButton: clone,
     settingsButton: settings,
   };
 }

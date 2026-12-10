@@ -63,6 +63,26 @@ const openRecent = async (ev, name) => {
     .find((button) => button.querySelector("strong").textContent === n).click(), name);
   await until(ev, () => document.querySelector(".banner.error"));
 };
+// Clone is its own dialog (slice 4 T10): its URL and its destination are checked while they are typed.
+const cloneDialog = async (ev) => {
+  await click(ev, "#clone-repository");
+  await until(ev, () => document.querySelector("#clone-repository-dialog")?.open);
+};
+const cloneField = async (ev, selector, text) => {
+  await ev((s, t) => {
+    const field = document.querySelector(s);
+    field.value = t;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }, selector, text);
+  await until(ev, () => document.querySelector("#clone-validation").textContent.trim() !== "");
+};
+// A source and a destination the dialog accepts, ready to clone.
+const cloneReady = async (ev, source, destination) => {
+  await cloneDialog(ev);
+  await cloneField(ev, "#clone-url", source);
+  await cloneField(ev, "#clone-path", destination);
+  await until(ev, () => !document.querySelector("#clone-submit").disabled);
+};
 // Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
 const environments = async (ev) => {
   await click(ev, "#settings-link");
@@ -147,8 +167,54 @@ const scenarios = [
   ["Open dialog, not a Git repository", "", async (ev) => { await openState(ev, "/demo/errors/agent_failed"); }],
   ["Open dialog, a folder that is not there", "", async (ev) => { await openState(ev, "/demo/missing"); }],
   ["Open dialog, the slow Windows mount note", "", async (ev) => { await openState(ev, "/mnt/c/Users/user/evolgit"); }],
-  ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {
-    await environments(ev); await click(ev, "#wsl-show-tool");
+  // Every state of the Clone dialog, as the board draws them (slice 4 T10).
+  ["Clone dialog, nothing entered", "", async (ev) => { await cloneDialog(ev); }],
+  ["Clone dialog, a source URL and a destination it can use", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/ok/sample.git", "C:\\dev\\clone-target");
+  }],
+  ["Clone dialog, an unencrypted HTTP source", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "http://git.example.test/ok/sample.git");
+    await cloneField(ev, "#clone-path", "C:\\dev\\clone-target");
+  }],
+  ["Clone dialog, a source URL it cannot read", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "not a repository URL");
+  }],
+  ["Clone dialog, a destination that already has a repository", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "https://git.example.test/ok/sample.git");
+    await cloneField(ev, "#clone-path", "C:\\demo\\main");
+  }],
+  ["Clone dialog, a destination in a distribution that is not enabled", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "https://git.example.test/ok/sample.git");
+    await cloneField(ev, "#clone-path", "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\sample");
+  }],
+  ["Clone dialog, cloning with Stop", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/slow/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => !document.querySelector("#clone-stop").hidden && document.querySelector("#clone-milestone").textContent !== "");
+  }],
+  ["Clone dialog, a failed clone with Try again", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/notfound/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-submit").textContent === "Try again"
+      && document.querySelector("#clone-result").textContent.trim() !== "");
+  }],
+  ["Clone dialog, a stopped clone", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/slow/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => !document.querySelector("#clone-stop").hidden);
+    await click(ev, "#clone-stop");
+    await until(ev, () => document.querySelector("#clone-result").textContent.trim() !== "" && document.querySelector("#clone-stop").hidden);
+  }],
+  ["Clone dialog, a host key the environment does not know", "", async (ev) => {
+    await cloneReady(ev, "git@git.example.test:hostkey/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-result").textContent.includes("host key"));
+  }],
+  ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {    await environments(ev); await click(ev, "#wsl-show-tool");
     await rowHas(ev, "docker-desktop", "Managed by Docker Desktop");
   }],
   ["rescanning", "", async (ev) => {

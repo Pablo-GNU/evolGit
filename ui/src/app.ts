@@ -6,13 +6,14 @@ import { createCommitSettingsGroup } from "./components/commit-settings";
 import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
 import { createMainPanel } from "./components/main-panel";
+import { createCloneDialog } from "./components/clone-dialog";
 import { createOpenDialog } from "./components/open-dialog";
 import { createSidebar } from "./components/sidebar";
 import { renderError, renderLocationBanners } from "./components/banners";
 import { h } from "./dom";
 import { createWriteGuard, installInputGate, type WriteGuard } from "./guard";
 import { ipc } from "./ipc";
-import type { CommitContextDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
+import type { CommitContextDto, IpcError, PathDto, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
 import { environmentLabel } from "./view/environments";
 import { changeSummary } from "./view/status";
 import { commitContextErrorBanner, commitsModel, isCommitShortcut } from "./view/commits";
@@ -34,6 +35,7 @@ export function startApp(root: HTMLElement) {
 
   const header = createHeader({
     onOpen: (from) => void openDialog.open(from),
+    onClone: (from) => void cloneDialog.open(from),
     onRefresh: () => void refresh(),
     onSettings: () => settings.toggle(header.settingsButton),
   });
@@ -93,10 +95,22 @@ export function startApp(root: HTMLElement) {
     onOpen: (path) => void open(path),
     onEnableSettings: (from) => settings.open(from, true),
   });
+  // Clone is its own dialog with its own control and shortcut (D1): it checks the destination without writing
+  // anything, streams the clone's progress and keeps every input when the clone fails or is stopped.
+  const cloneDialog = createCloneDialog({
+    api: ipc,
+    cooldown: guard.cooldown,
+    onCloned: (clone, destination) => void cloned(clone, destination),
+    // T11 fills this: the host-key confirmation shows the report and, only after an explicit acceptance, writes that
+    // one key in the destination environment and retries the clone. Nothing is trusted from here (D11).
+    onHostKey: () => {},
+    onSettings: (from) => settings.open(from, true),
+  });
   const workspace = h("div", { class: "workspace" }, sidebar.element, commits.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(
-    header.element, locations, errors, workspace, live, settings.element, openDialog.element, dialog.element, composer.element);
+    header.element, locations, errors, workspace, live, settings.element, openDialog.element, cloneDialog.element,
+    dialog.element, composer.element);
 
   const announce = (text: string) => { live.textContent = text; };
   const renderNotes = () => {
@@ -125,7 +139,7 @@ export function startApp(root: HTMLElement) {
       : undefined);
   };
 
-  async function loadStatus(prefix: string) {
+  async function loadStatus(prefix: string, said?: string) {
     const current = repository;
     const key = selected;
     shownStatus = shownContext = undefined;
@@ -142,13 +156,13 @@ export function startApp(root: HTMLElement) {
     if (!result.ok) {
       showError(result.error, current.root.display);
       panel.render({ kind: "message", title: "Changes unavailable", detail: titleOf(key) });
-      announce(prefix.trim());
+      announce(said ?? prefix.trim());
       return;
     }
     panel.render({ kind: "status", status: result.value });
     shownStatus = result.value;
     renderCommits();
-    announce(`${prefix}Showing ${titleOf(key)}: ${changeSummary(result.value)}`);
+    announce(said ?? `${prefix}Showing ${titleOf(key)}: ${changeSummary(result.value)}`);
     const context = await ipc.commitContext(current.id, key);
     if (epoch !== statusEpoch || current !== repository || key !== selected) return;
     if (!context.ok) {
@@ -158,6 +172,35 @@ export function startApp(root: HTMLElement) {
     }
     shownContext = context.value;
     renderCommits();
+  }
+
+  // The header, the notes and the worktrees of the repository the app shows now. Open and Clone both end here: the
+  // backend registers the repository (D2) and this puts it on screen. False when the worktrees could not be read.
+  async function showRepository(epoch: number): Promise<boolean> {
+    const shown = repository;
+    if (!shown) return false;
+    header.setRepository(directoryName(shown.root.display));
+    header.setEnvironment(environmentLabel(shown.environment, shown.root.display));
+    renderNotes();
+    worktrees = [];
+    selected = undefined;
+    shownStatus = shownContext = undefined;
+    renderCommits();
+    panel.render({ kind: "message", title: "Reading worktrees…" });
+    renderSidebar();
+    const listed = await ipc.listWorktrees(shown.id);
+    if (epoch !== listEpoch) return false;
+    opening = false;
+    if (!listed.ok) {
+      showError(listed.error, shown.root.display);
+      renderSidebar();
+      panel.render({ kind: "message", title: "Worktrees unavailable" });
+      return false;
+    }
+    worktrees = listed.value;
+    selected = initialSelection(worktrees);
+    renderSidebar();
+    return true;
   }
 
   async function open(typed: string) {
@@ -184,28 +227,23 @@ export function startApp(root: HTMLElement) {
     const previous = repository;
     repository = opened.value;
     if (previous && previous.id !== repository.id) void ipc.closeRepository(previous.id);
-    header.setRepository(directoryName(repository.root.display));
-    header.setEnvironment(environmentLabel(repository.environment, repository.root.display));
-    renderNotes();
-    worktrees = [];
-    selected = undefined;
-    shownStatus = shownContext = undefined;
-    renderCommits();
-    const listed = await ipc.listWorktrees(repository.id);
-    if (epoch !== listEpoch) return;
-    opening = false;
-    if (!listed.ok) {
-      showError(listed.error, path);
-      renderSidebar();
-      panel.render({ kind: "message", title: "Worktrees unavailable" });
-      return;
-    }
-    worktrees = listed.value;
-    selected = initialSelection(worktrees);
-    renderSidebar();
     // An Open of a repository the app already has registers nothing (D2): the board calls that "Switched to".
     const verb = opened.value.outcome === "alreadyOpen" ? "Switched to" : "Opened";
-    await loadStatus(`${verb} ${directoryName(repository.root.display)}. `);
+    if (await showRepository(epoch)) await loadStatus(`${verb} ${directoryName(repository.root.display)}. `);
+  }
+
+  // A clone the backend finished: the repository it wrote is registered already (D2), so the app shows it and says
+  // where it went, as the board's #feedback does. Closing the previous one is the single-tab behaviour T12 replaces.
+  async function cloned(clone: RepositoryDto, destination: PathDto) {
+    const epoch = ++listEpoch;
+    statusEpoch++;
+    dismissError();
+    opening = true;
+    const previous = repository;
+    repository = clone;
+    if (previous && previous.id !== clone.id) void ipc.closeRepository(previous.id);
+    if (!(await showRepository(epoch))) return;
+    await loadStatus("", `Cloned ${directoryName(clone.root.display)} to ${destination.display}`);
   }
 
   async function refresh() {
@@ -236,8 +274,8 @@ export function startApp(root: HTMLElement) {
   document.addEventListener("keydown", (event) => {
     // The composer is modal: the app's shortcuts stay inert behind it, and Ctrl+Enter is the composer's own.
     if (composer.isOpen) return;
-    // So is Open: the board keeps every repository shortcut inert while a dialog acquires a repository.
-    if (openDialog.isOpen) return;
+    // So are the acquisition dialogs: the board keeps every repository shortcut inert while one asks for a repository.
+    if (openDialog.isOpen || cloneDialog.isOpen) return;
     if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.key === ",") {
       // Ctrl+, opens and closes Settings, as on the board.
       event.preventDefault();
@@ -251,9 +289,12 @@ export function startApp(root: HTMLElement) {
       event.preventDefault();
       void refresh();
     } else if (event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.key.toLowerCase() === "o") {
-      // Ctrl+O opens the Open dialog (D1); it was the folder picker before slice 4.
+      // Ctrl+Shift+O clones and Ctrl+O opens (D1): Open ran the folder picker before slice 4.
       event.preventDefault();
-      if (!event.repeat) void openDialog.open(header.openButton);
+      if (!event.repeat) {
+        if (event.shiftKey) void cloneDialog.open(header.cloneButton);
+        else void openDialog.open(header.openButton);
+      }
     } else if (event.key === "Escape" && errors.firstChild && !document.querySelector("dialog[open]")) {
       event.preventDefault();
       dismissError();
