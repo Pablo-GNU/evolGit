@@ -6,5 +6,15 @@ license.workspace = true
 publish.workspace = true
 authors.workspace = true
 
+# Only for the Job Object that stops Git's whole process tree on Windows
+# (src/stream/windows_job.rs, the one file allowed to use `unsafe`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [lints]
 workspace = true

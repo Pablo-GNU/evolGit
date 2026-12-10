@@ -6,9 +6,26 @@
 //! stop with SIGTERM (Git removes its own `index.lock` on SIGTERM; SIGKILL
 //! would leave it behind), and killed after [`TERMINATE_GRACE`], and the group
 //! is then swept with SIGKILL so hook children cannot survive. Signals go
-//! through `kill(1)` because the workspace forbids `unsafe` and adds no
-//! dependencies. On Windows the tree is stopped with `taskkill /T /F`, which is
-//! forceful at once; that path is unverified.
+//! through `kill(1)` so this file needs no `unsafe`.
+//!
+//! On Windows Git runs inside a Job Object (`windows_job.rs`, the only file in
+//! the workspace allowed to use `unsafe`). Git is started suspended, assigned
+//! to the job and then resumed, so no descendant can exist outside it, and
+//! job membership does not depend on parent links, which MSYS/Cygwin
+//! processes (Git for Windows' `sh` and what a hook starts) do not keep: a
+//! `taskkill /T` on Git's PID left them running. Cancel calls
+//! `TerminateJobObject`, forceful at once like `taskkill /F`, so Git may leave
+//! `index.lock` (reported by the core layer, never deleted), and then counts
+//! the processes still in the job. A run that ends normally clears
+//! `KILL_ON_JOB_CLOSE` before the handle closes, so a descendant that
+//! legitimately outlives Git is not killed; if the app dies mid-commit the OS
+//! closes the handle and the commit's whole process tree dies with it. If the
+//! job cannot be created or Git cannot be assigned to it (for example a
+//! surrounding job that does not allow nesting), the run falls back to
+//! `taskkill /T /F` on Git's PID, and a Cancel that used it adds a line saying
+//! so to the stderr stream. None of the Windows paths is verified here: they
+//! compile for `x86_64-pc-windows-gnu` and are verified by the Windows
+//! checklist, not on Linux.
 //!
 //! Known limits, by design:
 //! - The child has no stdin terminal (stdin is the message pipe), but it keeps
@@ -20,7 +37,8 @@
 //! - A hook worker that called `setsid` is found only through its parent
 //!   links while the parent is alive when Cancel starts; one whose parent has
 //!   already exited is outside Git's group and tree and is not stopped (it is
-//!   reported only if it is still in the group or tree).
+//!   reported only if it is still in the group or tree). On Windows a job
+//!   catches such a worker; only the `taskkill` fallback misses it.
 //! - After Git exits, output is drained until no chunk arrives for
 //!   [`DRAIN_GAP`] (or [`DRAIN_TOTAL`] passes). A background child that keeps
 //!   a pipe open and writes later is not read: that output is lost and
@@ -28,6 +46,11 @@
 //!   told from one about to write.
 //! - Cancel reports only what happened to the process tree. What HEAD and the
 //!   index hold afterwards is read and reported by the core layer.
+
+#[cfg(windows)]
+mod windows_job;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 use crate::runner::GitError;
 use std::{
@@ -140,18 +163,19 @@ pub(crate) fn run(
         // Its own process group, so Cancel can signal Git and every hook child.
         command.process_group(0);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW prevents a console flash in the desktop app. Unverified on Windows.
-        command.creation_flags(0x0800_0000);
-    }
+    let mut containment = Containment::prepare(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| spawn_error(error, Path::new(command.get_program())))?;
+    if let Err(error) = containment.attach(&child) {
+        // Still suspended on Windows: it must not be left behind.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.into());
+    }
     let (sender, receiver) = mpsc::sync_channel(QUEUE);
     if let Err(error) = start_io(&mut child, input, sender) {
-        stop_tree(&mut child, kill);
+        stop_tree(&mut child, kill, &containment);
         return Err(error.into());
     }
 
@@ -162,7 +186,7 @@ pub(crate) fn run(
     };
     loop {
         if cancel.is_cancelled() {
-            return Ok(cancelled(&mut child, kill, &receiver, sink));
+            return Ok(cancelled(&mut child, kill, &containment, &receiver, sink));
         }
         match receiver.recv_timeout(POLL) {
             Ok(chunk) => sink.deliver(chunk),
@@ -178,14 +202,19 @@ pub(crate) fn run(
                 let mut survivors = None;
                 drain(&receiver, &mut sink, || {
                     if survivors.is_none() && cancel.is_cancelled() {
-                        survivors = Some(!stop_tree(&mut child, kill).1);
+                        survivors = Some(!stop_tree(&mut child, kill, &containment).1);
                     }
                 });
+                match survivors {
+                    Some(_) => containment.report_fallback(&mut sink),
+                    // Nothing asked to stop what is left: it may stay.
+                    None => containment.release(),
+                }
                 let survivors = survivors.unwrap_or(false);
                 return Ok((Exit::Exited(status), sink.retained, survivors));
             }
             Err(error) => {
-                stop_tree(&mut child, kill);
+                stop_tree(&mut child, kill, &containment);
                 return Err(error.into());
             }
         }
@@ -274,16 +303,18 @@ fn drain(receiver: &Receiver<OutputChunk>, sink: &mut Sink<'_>, mut each_turn: i
 fn cancelled(
     child: &mut Child,
     kill: &Path,
+    containment: &Containment,
     receiver: &Receiver<OutputChunk>,
     mut sink: Sink<'_>,
 ) -> (Exit, RetainedOutput, bool) {
-    let (status, complete) = stop_tree(child, kill);
+    let (status, complete) = stop_tree(child, kill, containment);
     let exit = match status {
         Some(status) if status.success() => Exit::Exited(status),
         _ if complete => Exit::Cancelled,
         _ => Exit::CancelIncomplete,
     };
     drain(receiver, &mut sink, || {});
+    containment.report_fallback(&mut sink);
     (exit, sink.retained, !complete)
 }
 
@@ -291,19 +322,24 @@ fn cancelled(
 /// status and whether nothing of the tree is left alive. The tree is Git's
 /// process group plus the descendants found before the first signal (a hook
 /// worker may have left the group with `setsid`).
-fn stop_tree(child: &mut Child, kill: &Path) -> (Option<ExitStatus>, bool) {
+fn stop_tree(
+    child: &mut Child,
+    kill: &Path,
+    containment: &Containment,
+) -> (Option<ExitStatus>, bool) {
     let running = matches!(child.try_wait(), Ok(None));
     let mut tree = live_tree(child.id(), &[]);
     // Where `/proc` does not exist (Windows) the tree is empty and survivors
-    // cannot be seen, so a `taskkill` that failed on a running Git counts.
-    let refused = !signal_tree(child, kill, &tree, false) && cfg!(windows) && running;
+    // cannot be seen without a job, so a `taskkill` that failed on a running
+    // Git counts.
+    let refused = !signal_tree(child, kill, &tree, false, containment) && cfg!(windows) && running;
     let deadline = Instant::now() + TERMINATE_GRACE;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Err(_) => break None,
             Ok(None) if Instant::now() >= deadline => {
-                signal_tree(child, kill, &tree, true);
+                signal_tree(child, kill, &tree, true, containment);
                 let _ = child.kill();
                 break child.wait().ok();
             }
@@ -312,16 +348,28 @@ fn stop_tree(child: &mut Child, kill: &Path) -> (Option<ExitStatus>, bool) {
     };
     // Git may be gone while hook children are not: sweep the tree.
     tree = live_tree(child.id(), &tree);
-    signal_tree(child, kill, &tree, true);
-    let mut left = live_tree(child.id(), &tree);
+    signal_tree(child, kill, &tree, true, containment);
+    let mut left = survivors(child, &tree, containment);
     for _ in 0..100 {
-        if left.is_empty() {
+        if !left {
             break;
         }
         thread::sleep(POLL);
-        left = live_tree(child.id(), &tree);
+        left = survivors(child, &tree, containment);
     }
-    (status, left.is_empty() && !refused)
+    (status, !left && !refused)
+}
+
+/// Whether part of the tree is still alive: the job's active processes on
+/// Windows when there is one (a job that cannot be queried counts as alive),
+/// otherwise `/proc`.
+fn survivors(child: &Child, tree: &[u32], containment: &Containment) -> bool {
+    #[cfg(windows)]
+    if let Some(job) = &containment.job {
+        return job.active_processes().map_or(true, |active| active > 0);
+    }
+    let _ = containment;
+    !live_tree(child.id(), tree).is_empty()
 }
 
 /// Live processes that are `root`, in its group, among `known`, or descend
@@ -362,7 +410,13 @@ fn live_tree(root: u32, known: &[u32]) -> Vec<u32> {
 /// On Unix that is not required: some targets may be gone already, and the
 /// caller checks what is left alive instead.
 #[cfg(unix)]
-fn signal_tree(child: &Child, kill: &Path, tree: &[u32], force: bool) -> bool {
+fn signal_tree(
+    child: &Child,
+    kill: &Path,
+    tree: &[u32],
+    force: bool,
+    _containment: &Containment,
+) -> bool {
     let signal = if force { "KILL" } else { "TERM" };
     Command::new(kill)
         .args(["-s", signal, "--"])
@@ -375,16 +429,115 @@ fn signal_tree(child: &Child, kill: &Path, tree: &[u32], force: bool) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Ends the job (forceful, whatever `force` says), or Git's tree with
+/// `taskkill` when there is no job.
 #[cfg(windows)]
-fn signal_tree(child: &Child, _kill: &Path, _tree: &[u32], _force: bool) -> bool {
+fn signal_tree(
+    child: &Child,
+    _kill: &Path,
+    _tree: &[u32],
+    _force: bool,
+    containment: &Containment,
+) -> bool {
     use std::os::windows::process::CommandExt;
+    if let Some(job) = &containment.job {
+        return job.terminate().is_ok();
+    }
     Command::new("taskkill")
         .args(["/T", "/F", "/PID"])
         .arg(child.id().to_string())
-        .creation_flags(0x0800_0000)
+        .creation_flags(windows_job::NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// What Cancel needs besides the process group. On Unix nothing: the group
+/// is the container. On Windows the job holding Git's tree, or the reason
+/// there is none (the `taskkill` fallback).
+#[derive(Default)]
+struct Containment {
+    #[cfg(windows)]
+    job: Option<windows_job::Job>,
+    /// Why Git is not in a job; reported if Cancel then relies on `taskkill`.
+    #[cfg(windows)]
+    fallback: Option<String>,
+}
+
+#[cfg(windows)]
+impl Containment {
+    /// Before the spawn: creates the job and sets the creation flags (the
+    /// suspended start only when there is a job to attach to).
+    fn prepare(command: &mut Command) -> Self {
+        use std::os::windows::process::CommandExt;
+        match windows_job::Job::new() {
+            Ok(job) => {
+                command.creation_flags(windows_job::CREATION_FLAGS);
+                Self {
+                    job: Some(job),
+                    fallback: None,
+                }
+            }
+            Err(error) => {
+                command.creation_flags(windows_job::NO_WINDOW);
+                Self::without_job("create", &error)
+            }
+        }
+    }
+
+    /// After the spawn: assigns the suspended Git to the job, then resumes it
+    /// (also when the assignment failed, so Git never stays suspended).
+    fn attach(&mut self, child: &Child) -> io::Result<()> {
+        let Some(job) = &self.job else {
+            return Ok(());
+        };
+        if let Err(error) = job.assign(child) {
+            *self = Self::without_job("assign Git to", &error);
+        }
+        windows_job::resume(child)
+    }
+
+    fn without_job(action: &str, error: &io::Error) -> Self {
+        Self {
+            job: None,
+            fallback: Some(format!(
+                "EvolGit: could not {action} a Windows job object ({error}); \
+                 Cancel used taskkill, which can leave hook child processes running.\n"
+            )),
+        }
+    }
+
+    /// A run that ended normally: what outlives Git is not killed on close.
+    fn release(&self) {
+        if let Some(job) = &self.job {
+            let _ = job.release();
+        }
+    }
+
+    /// Tells the user, on stderr, that Cancel relied on `taskkill`.
+    fn report_fallback(&self, sink: &mut Sink<'_>) {
+        if let Some(note) = &self.fallback {
+            sink.deliver(OutputChunk {
+                stream: OutputStream::Stderr,
+                bytes: note.clone().into_bytes(),
+            });
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl Containment {
+    fn prepare(_command: &mut Command) -> Self {
+        Self::default()
+    }
+
+    fn attach(&mut self, _child: &Child) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn release(&self) {}
+
+    fn report_fallback(&self, _sink: &mut Sink<'_>) {}
 }

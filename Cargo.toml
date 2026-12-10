@@ -15,7 +15,10 @@ serde_json = "1"
 tauri-plugin-dialog = "2"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `forbid` cannot be lifted locally. `deny` is allowed in exactly one file,
+# crates/evolgit-git/src/stream/windows_job.rs (Windows Job Object calls);
+# crates/evolgit-git/tests/unsafe_boundary.rs fails if any other file does.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
