@@ -416,6 +416,8 @@
     #commit-composer .dialog-head { border-bottom: 1px solid var(--line); }
     #commit-title { font-size: 16px; }
     #commit-form { display: flex; flex-direction: column; height: 100%; }
+    .commit-banner { display: flex; align-items: flex-start; margin: 8px 13px 0; padding: 6px 8px; border: 1px solid var(--red); border-inline-start-width: 3px; border-radius: 4px; background: var(--del-bg); font-weight: 650; }
+    .commit-banner .icon { color: var(--red); }
     .commit-scroll { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 16px; padding: 10px 13px; }
     .commit-message, .commit-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
     #commit-composer h3 { margin: 0; font-size: 13px; }
@@ -1324,6 +1326,7 @@
   <dialog id="commit-composer" aria-labelledby="commit-title">
     <form id="commit-form">
       <header class="dialog-head"><h2 id="commit-title">Commit</h2></header>
+      <div id="commit-banner" role="status" aria-atomic="true"></div>
       <div class="commit-scroll" id="commit-scroll">
         <section class="commit-message" aria-labelledby="commit-message-title">
           <h3 id="commit-message-title">Message</h3>
@@ -4127,7 +4130,7 @@
     function freshComposer() {
       return { message: emptyMessage(), draft: null, target: null, reword: false, resetAuthor: false,
         skip: false, skipConfirmed: false, confirming: '', signoff: false, signing: 'follow',
-        allowEmpty: false, options: false, hookRun: null, hook: null, seeded: false };
+        allowEmpty: false, options: false, hookRun: null, hook: null, seeded: false, refusal: '' };
     }
     const composer = $('commit-composer');
     const commitForm = $('commit-form');
@@ -4181,13 +4184,15 @@
       const { commit, staged } = data.state;
       return !commit.target && !staged.size && commit.allowEmpty;
     }
+    // The reason a commit is refused and the control in the editor that fixes it ('' when none does).
     function commitBlock(data) {
       const { commit, staged } = data.state;
-      if (commitLocked(data)) return commit.hookRun ? 'Commit in progress' : 'A repository write is pending';
-      if (commit.confirming) return 'Confirm whether to skip hooks';
-      if (commit.target && commit.target !== headCommit(data)) return 'Branch tip changed. Turn Amend off and on to load the new commit.';
-      if (!commit.target && !staged.size && !effectiveAllowEmpty(data)) return 'Stage changes to commit';
-      return commit.message.title.trim() ? '' : 'Enter a commit subject';
+      if (commitLocked(data)) return { reason: commit.hookRun ? 'Commit in progress' : 'A repository write is pending' };
+      if (commit.confirming) return { reason: 'Confirm whether to skip hooks', focus: 'commit-confirm-skip' };
+      if (commit.target && commit.target !== headCommit(data))
+        return { reason: 'Branch tip changed. Turn Amend off and on to load the new commit.', focus: 'commit-amend' };
+      if (!commit.target && !staged.size && !effectiveAllowEmpty(data)) return { reason: 'Stage changes to commit' };
+      return commit.message.title.trim() ? { reason: '' } : { reason: 'Enter a commit subject', focus: 'commit-message' };
     }
     const shellQuote = (data, text) => "'" + text.replaceAll("'", data.environment === 'Windows' ? "''" : "'\\''") + "'";
     function commitCommand(data) {
@@ -4234,7 +4239,10 @@
       $('commit-draft').classList.toggle('meta', !subject);
       const label = (amend ? 'Amend commit' : 'Commit') + (commit.skip ? ' · hooks skipped' : '');
       const submit = $('commit-submit');
-      const blocked = commitBlock(data);
+      const { reason: blocked } = commitBlock(data);
+      if (commit.refusal !== blocked) commit.refusal = '';
+      updateChildren($('commit-banner'), commit.refusal
+        ? [node('p', { class: 'status-note commit-banner' }, icon('alert'), document.createTextNode(commit.refusal))] : []);
       submit.setAttribute('aria-disabled', Boolean(blocked));
       updateChildren(submit, [...(commit.skip ? [icon('alert')] : []), document.createTextNode(label)]);
       const notice = external.writeNotice;
@@ -4323,6 +4331,7 @@
       if (!local()) inspectRef('');
       else syncStash();
       const commit = data.state.commit;
+      commit.refusal = '';
       if (!commit.seeded) Object.assign(commit, { seeded: true, signoff: commitSettings.signoff, signing: commitSettings.signing });
       if (mode === 'amend' || mode === 'reword') {
         changeAmend(data, true);
@@ -4448,8 +4457,16 @@
       const data = repo();
       const key = commitKey(data);
       if (!composer.open || cooldown.blocked(key)) return;
-      const blocked = commitBlock(data);
-      if (blocked) { cooldown.arm(key); announce(data, blocked); return; }
+      const { reason: blocked, focus } = commitBlock(data);
+      if (blocked) {
+        cooldown.arm(key);
+        data.state.commit.refusal = blocked;
+        // The banner is the announcement; emptying it first makes a repeated refusal speak again.
+        $('commit-banner').replaceChildren();
+        syncComposer();
+        if (focus) $(focus).focus();
+        return;
+      }
       const { commit } = data.state;
       const { title, body, coauthors } = commit.message;
       const attempt = { title: title.trim(), body: body.trim(), coauthors: [...coauthors], amend: commit.target,

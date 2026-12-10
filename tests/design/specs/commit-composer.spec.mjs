@@ -138,11 +138,21 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   };
   const draftFields=async()=>[await value(subject),await value(body)];
   const announcements=async(label,expected,regions)=>{
-    const entries=(await readLiveRegions(ev)).filter(({id})=>['feedback','external-announcement','commit-announcement'].includes(id));
+    const entries=(await readLiveRegions(ev)).filter(({id})=>['feedback','external-announcement','commit-announcement','commit-banner'].includes(id));
     assertPoliteAnnouncements(entries,expected,label);
     assert.deepEqual(entries.map(({id})=>id),regions,`${label}: live region must be outside the modal only after it closes`);
   };
-  const modalAnnouncement='commit-announcement';
+  const modalAnnouncement='commit-announcement', bannerAnnouncement='commit-banner';
+  // A refused attempt shows its reason in a banner above Message (the announcement, no close button); '' = no banner.
+  const banner=async reason=>{
+    assert.equal(await text('#commit-banner'),reason);
+    assert.deepEqual(await ev(()=>{
+      const region=document.querySelector('#commit-banner'), note=region.querySelector('.commit-banner');
+      return {role:region.getAttribute('role'),live:region.getAttribute('aria-live'),
+        inside:region.closest('#commit-composer')!==null,above:region.nextElementSibling?.id==='commit-scroll',
+        buttons:region.querySelectorAll('button,[role=button]').length,alertIcon:note?.querySelector('use')?.getAttribute('href')??null};
+    }),{role:'status',live:null,inside:true,above:true,buttons:0,alertIcon:reason?'#i-alert':null});
+  };
   const afterSuccess=async()=>{
     await closedEditor();
     assert.deepEqual(await draftFields(),['','']);
@@ -181,11 +191,17 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
 
   await scenario('plain commit blocks until a hunk and a subject are supplied; hooks and history confirm success',async()=>{
     assert.equal(await history(),9);
-    await openEditor();await preview(plain);await commitEnabled('Stage changes to commit');
-    await activate(submit);assert.equal(await history(),9);
+    await openEditor();await preview(plain);await commitEnabled('Stage changes to commit');await banner('');
+    await clearLiveRegions(ev);await activate(submit);assert.equal(await history(),9);
+    await banner('Stage changes to commit');assert.equal(await active(),submit,'nothing staged: no control in the editor fixes it, focus stays');
+    await announcements('primary button blocked',['Stage changes to commit'],[bannerAnnouncement]);
     await mouseClick(ev,call,'#commit-cancel');await closedEditor();
-    await click(ev,'#stage-0');await wait(ev,650);await openEditor();await commitEnabled('Enter a commit subject');
-    await type(subject,draft);await enter(ev,body,details);await commitEnabled('');
+    await click(ev,'#stage-0');await wait(ev,650);await openEditor();await commitEnabled('Enter a commit subject');await banner('');
+    await clearLiveRegions(ev);await activate(submit);
+    await banner('Enter a commit subject');assert.equal(await active(),subject,'an empty subject sends focus to Subject');
+    await commitEnabled('Enter a commit subject');
+    await announcements('primary button blocked',['Enter a commit subject'],[bannerAnnouncement]);
+    await type(subject,draft);await banner('');await enter(ev,body,details);await commitEnabled('');await wait(ev,650);
     assert.deepEqual(await draftFields(),[draft,details]);
     await clearLiveRegions(ev);
     await activate(submit);
@@ -286,7 +302,10 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.match(await text('#commit-confirm'),/^Skip hooks for this commit\?/);
     assert.equal(await text('#commit-skip-scope'),`${scope}.`);
     await noHidden('plain skip confirmation');
-    await activate(cancel);assert.equal(await checked(skip),false);await preview(plain);
+    await focus(ev,subject);await clearLiveRegions(ev);await key('Enter',2);
+    await banner('Confirm whether to skip hooks');assert.equal(await active(),confirm,'a pending confirmation sends focus to its button');
+    await announcements('Ctrl+Enter during the skip confirmation',['Confirm whether to skip hooks'],[bannerAnnouncement]);
+    await activate(cancel);assert.equal(await checked(skip),false);await banner('');await preview(plain);
     await click(ev,amend);await click(ev,skip);
     assert.equal(await text('#commit-skip-scope'),`${scope}; post-rewrite still runs when amending.`);
     await noHidden('amend skip confirmation');
@@ -639,11 +658,12 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   await scenario('Ctrl+Enter opens the modal, reports blocked writes, and commits once when valid',async()=>{
     const initialHead=await head(), total=await history();
     const shortcut=()=>key('Enter',2);
-    const invalid=async(reason,hunks)=>{
+    const invalid=async(reason,hunks,focused)=>{
       await clearLiveRegions(ev);await shortcut();
       assert.equal(await modalOpen(),true,'invalid submission leaves the modal open');
-      await commitEnabled(reason);
-      await announcements('Ctrl+Enter blocked',[reason],[modalAnnouncement]);
+      await commitEnabled(reason);await banner(reason);
+      assert.equal(await active(),focused,`${reason}: focus goes to the control that fixes it`);
+      await announcements('Ctrl+Enter blocked',[reason],[bannerAnnouncement]);
       assert.equal(await history(),total);
       assert.deepEqual(await head(),initialHead);
       assert.equal(await staged(),hunks);
@@ -654,14 +674,16 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.equal(await modalOpen(),true);
     assert.equal(await active(),subject);
     assert.deepEqual(await head(),initialHead);
-    await invalid('Stage changes to commit',0);
+    await invalid('Stage changes to commit',0,subject);
     await key('Escape');await closedEditor();
     await click(ev,'#stage-0');await wait(ev,650);
     await shortcut();
     assert.equal(await modalOpen(),true);
     assert.equal(await active(),subject);
-    await invalid('Enter a commit subject',1);
-    await type(subject,draft);await type(body,details);
+    await invalid('Enter a commit subject',1,subject);
+    await focus(ev,body);await wait(ev,650);await shortcut();await banner('Enter a commit subject');
+    assert.equal(await active(),subject,'a repeated refusal focuses Subject again');
+    await type(subject,draft);await banner('');await type(body,details);
     await key('Escape');await closedEditor();
     await wait(ev,650);await shortcut();
     assert.equal(await modalOpen(),true);
