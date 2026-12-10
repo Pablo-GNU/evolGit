@@ -47,10 +47,11 @@
 //! - Windows: a hook that assigns its own worker to a Job Object with UI
 //!   limits (`JOB_OBJECT_LIMIT_UILIMIT`...) fails, because Windows does not
 //!   let a process that is already in a job join a job with UI limits, and
-//!   every process Git starts is in EvolGit's job. Workaround for the hook
-//!   author: start the worker with `CREATE_BREAKAWAY_FROM_JOB` (allowed in the
-//!   job), then assign it. Such a worker is then outside the job and Cancel
-//!   does not stop it.
+//!   every process Git starts is in EvolGit's job. There is no workaround
+//!   while Git is contained: the job cannot allow breakaway, because the
+//!   MSYS2/Cygwin runtime would then take every Git for Windows child out of
+//!   it (seen on Windows). For the same reason a hook that starts a helper
+//!   with `CREATE_BREAKAWAY_FROM_JOB` has that launch refused.
 //! - Cancel reports only what happened to the process tree. What HEAD and the
 //!   index hold afterwards is read and reported by the core layer.
 

@@ -23,10 +23,13 @@
 //! normally calls [`Job::release`] first, so a descendant that legitimately
 //! outlives Git (for example a daemon a hook started) is not killed.
 //!
-//! The job allows breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`, not the silent
-//! kind): a hook launcher that starts a helper with `CREATE_BREAKAWAY_FROM_JOB`
-//! would otherwise be refused by Windows. Children that do not ask for it stay
-//! in the job, which is what keeps MSYS descendants contained.
+//! The job never allows breakaway (neither `JOB_OBJECT_LIMIT_BREAKAWAY_OK` nor
+//! the silent kind): the MSYS2/Cygwin runtime adds `CREATE_BREAKAWAY_FROM_JOB`
+//! to every process it starts when the job permits it, so Git for Windows'
+//! `sh` and everything a hook runs would leave the job (seen on Windows in
+//! `cancel_ends_msys_descendants…`: the descendants survived Cancel).
+//! Known limit: a hook that itself starts a helper with
+//! `CREATE_BREAKAWAY_FROM_JOB` has that launch refused by Windows.
 //!
 //! What remains: `std` cannot create a process directly inside a job, so
 //! there is a window between `CreateProcess` and [`Job::assign`] in which an
@@ -46,8 +49,7 @@ use windows_sys::Win32::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{
             OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
@@ -85,12 +87,9 @@ impl Job {
 
     fn set_kill_on_close(&self, kill: bool) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK
-            | if kill {
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            } else {
-                0
-            };
+        if kill {
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
         // SAFETY: `self.0` is a valid job handle owned by `self`; `limits` is a
         // live JOBOBJECT_EXTENDED_LIMIT_INFORMATION, the structure that
         // JobObjectExtendedLimitInformation names, and the length passed is its size.
@@ -231,6 +230,9 @@ fn check(ok: i32) -> io::Result<()> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    };
 
     fn limit_flags(job: &Job) -> u32 {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -250,15 +252,15 @@ mod tests {
         limits.BasicLimitInformation.LimitFlags
     }
 
+    /// Windows evidence: with breakaway allowed the MSYS2 runtime starts every
+    /// child with `CREATE_BREAKAWAY_FROM_JOB`, the children leave the job and
+    /// survive Cancel. Neither breakaway limit may ever be set.
     #[test]
-    fn the_job_allows_breakaway_and_kills_on_close_until_released() {
+    fn the_job_kills_on_close_until_released_and_never_allows_breakaway() {
         let job = Job::new().unwrap();
-        let breakaway = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        assert_eq!(
-            limit_flags(&job),
-            breakaway | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        );
+        let breakaway = JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        assert_eq!(limit_flags(&job), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
         job.release().unwrap();
-        assert_eq!(limit_flags(&job), breakaway);
+        assert_eq!(limit_flags(&job) & breakaway, 0);
     }
 }
