@@ -50,7 +50,7 @@ fn a_hung_launcher_is_killed_at_every_step_and_nothing_is_left_running() {
     for (index, (program, nth, step)) in hangs.into_iter().enumerate() {
         let fixture = Fixture::new();
         // Big enough that `dd` hangs with the pipe full.
-        let bundle = fixture.bundle("agent", 3, "a", 300_000);
+        let bundle = fixture.bundle("agent", 4, "a", 300_000);
         let marker = format!("6{index:02}00.{}", process::id());
         fs::write(
             fixture.state().join("hang"),

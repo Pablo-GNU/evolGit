@@ -57,7 +57,7 @@ rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 oid() { printf '%s' "$1" | sed 's/.*"operationId":"\([^"]*\)".*/\1/'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 event() { printf '{"jsonrpc":"2.0","method":"commit/event","params":{"operationId":"%s",%s}}\n' "$1" "$2"; }
-HELLO='{"agentVersion":"0.0.0","protocolVersion":3}'
+HELLO='{"agentVersion":"0.0.0","protocolVersion":4}'
 hello() { read -r line; reply "$(rid "$line")" "$HELLO"; }
 OUT='"event":"output","seq":%s,"stream":"stderr","text":"line %s\\n"'
 CANCELLED='{"outcome":"cancelled","head":{"state":"commit","oid":"abc"},"headMoved":false,"indexChanged":false}'

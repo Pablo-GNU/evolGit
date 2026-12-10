@@ -341,20 +341,133 @@ pub enum CloneFinalDto {
 }
 
 impl CloneFinalDto {
+    /// The IPC answer for a run the agent reported: the same outcome, with the app's
+    /// own spelling of the inputs (it names the destination the user chose, not the
+    /// distribution's path) and the environment the app asked about. A run the agent
+    /// finished at [`CloneRunDto::Cloned`] is [`CloneFinalDto::cloned`] once the app
+    /// has opened the repository; reaching that arm here is a caller's mistake.
+    pub fn of_run(run: CloneRunDto, environment: EnvironmentDto, inputs: CloneInputsDto) -> Self {
+        match run {
+            CloneRunDto::Cloned { .. } => Self::Error {
+                code: "internal_error".into(),
+                message: "A finished clone is reported after the app opened the repository".into(),
+            },
+            CloneRunDto::HostKeyRequired { report } => Self::HostKeyRequired {
+                report: report.with_environment(environment),
+            },
+            CloneRunDto::HostKeyChanged { report } => Self::HostKeyChanged {
+                report: report.with_environment(environment),
+            },
+            CloneRunDto::Failed {
+                code,
+                exit_code,
+                output,
+                ..
+            } => Self::Failed {
+                code,
+                exit_code,
+                output,
+                inputs,
+            },
+            CloneRunDto::Cancelled { .. } => Self::Cancelled { inputs },
+            CloneRunDto::CancelIncomplete { .. } => Self::CancelIncomplete { inputs },
+            CloneRunDto::Error { code, message } => Self::Error { code, message },
+        }
+    }
+
     /// The result of a clone that ended before a repository was opened. A
     /// [`CloneStatus::Cloned`] clone is [`CloneFinalDto::cloned`] once the app has
     /// opened it; reaching that arm here is a caller's mistake, never a result.
     pub fn of_outcome(outcome: &CloneOutcome, environment: EnvironmentDto) -> Self {
-        let inputs = || CloneInputsDto {
-            plan: ClonePlanDto::of_plan(&outcome.plan),
-            destination: PathDto::of_path(&outcome.destination),
-            disk: outcome.disk.clone().into(),
-        };
+        let inputs = inputs_of(outcome);
+        Self::of_run(
+            CloneRunDto::of_outcome(outcome, environment.clone()),
+            environment,
+            inputs,
+        )
+    }
+
+    /// A finished clone, with the repository the app opened for it.
+    pub fn cloned(repository: RepositoryDto, destination: PathDto) -> Self {
+        Self::Cloned {
+            repository,
+            destination,
+        }
+    }
+
+    /// A clone refused or failed outside Git; `code` is a stable IPC error code.
+    pub fn error_of(error: IpcError) -> Self {
+        Self::Error {
+            code: error.code,
+            message: error.message,
+        }
+    }
+}
+
+/// The inputs a clone ran with, as the side that ran it reported them.
+fn inputs_of(outcome: &CloneOutcome) -> CloneInputsDto {
+    CloneInputsDto {
+        plan: ClonePlanDto::of_plan(&outcome.plan),
+        destination: PathDto::of_path(&outcome.destination),
+        disk: outcome.disk.clone().into(),
+    }
+}
+
+/// One clone as the agent inside a distribution reports it: the same outcome the
+/// native route answers with, except that a clone Git finished names the
+/// destination it wrote instead of a repository, because only the app opens one
+/// (`D5`). The client answers `AgentClient::wait_clone` with this and the app
+/// answers the UI with [`CloneFinalDto`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CloneRunDto {
+    /// Git finished: this destination holds the clone it wrote. Nothing here calls
+    /// it a repository; the app opens it first.
+    Cloned {
+        #[serde(flatten)]
+        inputs: CloneInputsDto,
+    },
+    /// Nothing ran: the environment does not know the host key of the SSH source.
+    HostKeyRequired { report: HostKeyReportDto },
+    /// Nothing ran: the environment knows a different key for that host.
+    HostKeyChanged { report: HostKeyReportDto },
+    /// Git ran and refused or failed; the destination was left as it was.
+    Failed {
+        /// One of [`failure_code`]'s codes.
+        code: String,
+        /// Git's exit code; absent when a signal ended it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        output: OutputTailDto,
+        #[serde(flatten)]
+        inputs: CloneInputsDto,
+    },
+    /// Stop ended the process tree; the destination was left as it was.
+    Cancelled {
+        #[serde(flatten)]
+        inputs: CloneInputsDto,
+    },
+    /// Stop left part of Git's process tree alive; the destination was returned to
+    /// how it was, but the survivors may still write.
+    CancelIncomplete {
+        #[serde(flatten)]
+        inputs: CloneInputsDto,
+    },
+    /// Refused before anything ran; `code` is a stable IPC error code.
+    Error { code: String, message: String },
+}
+
+impl CloneRunDto {
+    /// The outcome of a clone that ran, as the agent reports it. `environment` is
+    /// what the agent can say about itself: the app names the distribution it asked.
+    pub fn of_outcome(outcome: &CloneOutcome, environment: EnvironmentDto) -> Self {
+        let inputs = || inputs_of(outcome);
         match &outcome.status {
-            CloneStatus::Cloned => Self::Error {
-                code: "internal_error".into(),
-                message: "A finished clone is reported after the app opened the repository".into(),
-            },
+            CloneStatus::Cloned => Self::Cloned { inputs: inputs() },
             CloneStatus::Failed { failure, code } => Self::Failed {
                 code: failure_code(*failure).into(),
                 exit_code: *code,
@@ -372,15 +485,7 @@ impl CloneFinalDto {
         }
     }
 
-    /// A finished clone, with the repository the app opened for it.
-    pub fn cloned(repository: RepositoryDto, destination: PathDto) -> Self {
-        Self::Cloned {
-            repository,
-            destination,
-        }
-    }
-
-    /// A clone refused or failed outside Git; `code` is a stable IPC error code.
+    /// A clone refused before anything ran; `code` is a stable IPC error code.
     pub fn error_of(error: IpcError) -> Self {
         Self::Error {
             code: error.code,
@@ -448,6 +553,14 @@ pub struct HostKeyReportDto {
 }
 
 impl HostKeyReportDto {
+    /// The same report, named for the environment the app asked about: an agent
+    /// reports its own environment as the one it runs in, and only the app knows
+    /// the distribution's name (`D11`).
+    pub fn with_environment(mut self, environment: EnvironmentDto) -> Self {
+        self.environment = environment;
+        self
+    }
+
     pub fn of(report: &HostKeyReport, environment: EnvironmentDto) -> Self {
         Self {
             host: report.host.clone(),
@@ -508,6 +621,20 @@ impl AcceptHostKeyDto {
 #[serde(rename_all = "camelCase")]
 pub struct CloneStartedDto {
     pub operation_id: String,
+}
+
+/// The JSON-RPC notification method with which the agent streams a running
+/// clone's events; its `params` are a [`CloneEventNotificationDto`].
+pub const CLONE_EVENT_METHOD: &str = "clone/event";
+
+/// The `params` of a `clone/event` notification of the agent: the event, which is
+/// never `Finished` (that is the answer to `clone`), and the clone it belongs to.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloneEventNotificationDto {
+    pub operation_id: String,
+    #[serde(flatten)]
+    pub event: CloneEventDto,
 }
 
 #[cfg(test)]

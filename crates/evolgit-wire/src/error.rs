@@ -75,12 +75,12 @@ impl IpcError {
         )
     }
 
-    /// Cloning inside a WSL distribution needs that distribution's agent (`T8`);
-    /// Windows Git is never run on a WSL path instead.
+    /// Cloning inside a WSL distribution needs that distribution enabled for EvolGit
+    /// (`T8`); Windows Git is never run on a WSL path instead.
     pub fn clone_in_distribution_unavailable() -> Self {
         Self::new(
             "clone_in_distribution_unavailable",
-            "Cloning inside a WSL distribution is not available yet; choose a destination on the host",
+            "Cloning inside a WSL distribution needs it enabled for EvolGit; enable the distribution in Settings and try again",
         )
     }
 

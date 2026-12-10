@@ -1,9 +1,11 @@
 //! The read-only repository methods served by the agent: `open_repository`,
 //! `list_worktrees`, `worktree_status` and `close_repository`. Parameters are
 //! named, with the camelCase keys of the desktop IPC commands; results use the
-//! shared wire types, so the IPC fixtures are their contract. The commit
-//! methods (`commit_context`, `commit_preview`, `commit`, `cancel_commit`) are
-//! the only ones that write; they live in [`commit`].
+//! shared wire types, so the IPC fixtures are their contract. The commit methods
+//! (`commit_context`, `commit_preview`, `commit`, `cancel_commit`) live in
+//! [`commit`] and the clone methods (`clone`, `cancel_clone`, `accept_host_key`,
+//! `path_state`) in [`clone`]: those are the only ones that write, and each is
+//! limited to what it owns.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -37,7 +39,11 @@ struct StatusParams {
     worktree_path_raw: String,
 }
 
+pub(crate) mod clone;
 mod commit;
+
+/// Longest operation id a background request accepts, in bytes.
+pub(super) const MAX_OPERATION_ID_BYTES: usize = 128;
 
 /// Open repositories, with ids that are opaque and scoped to this process.
 pub struct RepositoryMethods {
@@ -46,7 +52,6 @@ pub struct RepositoryMethods {
     next_id: u64,
     commits: commit::Commits,
 }
-
 impl RepositoryMethods {
     pub fn new() -> Self {
         Self {

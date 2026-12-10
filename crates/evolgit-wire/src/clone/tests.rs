@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use evolgit_git::{
     Acceptance, CloneError, CloneEvent, CloneFailure, CloneOutcome, ClonePhase, ClonePlan,
@@ -9,7 +9,10 @@ use evolgit_git::{
 };
 
 use super::*;
-use crate::{dto::PathDto, environments::EnvironmentDto, output::StreamedOutputDto};
+use crate::{
+    base64, dto::PathDto, dto::PathStateDto, environments::EnvironmentDto,
+    output::StreamedOutputDto,
+};
 
 fn plan() -> ClonePlanDto {
     ClonePlanDto {
@@ -596,4 +599,129 @@ fn the_started_answer_names_the_operation_the_cancel_uses() {
         .unwrap(),
         serde_json::json!({ "operationId": "op1" })
     );
+}
+
+#[test]
+fn the_agent_reports_a_clone_git_finished_as_the_destination_it_wrote() {
+    // The agent runs inside one environment and opens no repository (D5): its answer
+    // names the destination, and the app opens the repository it wrote.
+    let mut finished = outcome(CloneStatus::Cloned);
+    finished.disk = DestinationAfter::Cloned;
+    let run = CloneRunDto::of_outcome(&finished, EnvironmentDto::Native);
+    assert_eq!(
+        serde_json::to_value(&run).unwrap(),
+        serde_json::json!({
+            "outcome": "cloned",
+            "plan": plan(),
+            "destination": {
+                "display": "/home/user/dev/repo",
+                "raw": base64::encode(b"/home/user/dev/repo"),
+            },
+            "disk": { "state": "cloned" },
+        })
+    );
+    // The IPC answer is the app's own: its spelling of the inputs and the tab it
+    // opened, which is why the arm above is never an IPC answer.
+    let app_inputs = CloneInputsDto {
+        plan: ClonePlanDto {
+            parent: r"\\wsl.localhost\Debian\home\user\dev".into(),
+            ..plan()
+        },
+        destination: PathDto::of_path(Path::new("/home/user/dev/repo")),
+        disk: DestinationAfterDto::Cloned,
+    };
+    assert!(matches!(
+        CloneFinalDto::of_run(run, EnvironmentDto::Native, app_inputs.clone()),
+        CloneFinalDto::Error { ref code, .. } if code == "internal_error"
+    ));
+
+    // Every other outcome is the same answer as the native route, with the app's inputs.
+    let changed = outcome(CloneStatus::HostKeyChanged {
+        report: report(HostKeyState::Changed),
+    });
+    let app = CloneFinalDto::of_run(
+        CloneRunDto::of_outcome(&changed, EnvironmentDto::Native),
+        EnvironmentDto::Wsl {
+            distro: "Debian".into(),
+        },
+        app_inputs.clone(),
+    );
+    let CloneFinalDto::HostKeyChanged { report } = &app else {
+        panic!("not a changed key: {app:?}");
+    };
+    // The report names the environment the app asked, not the agent's own.
+    assert_eq!(
+        report.environment,
+        EnvironmentDto::Wsl {
+            distro: "Debian".into()
+        }
+    );
+    let failed = outcome(CloneStatus::Failed {
+        failure: CloneFailure::Network,
+        code: Some(128),
+    });
+    let app = CloneFinalDto::of_run(
+        CloneRunDto::of_outcome(&failed, EnvironmentDto::Native),
+        EnvironmentDto::Native,
+        app_inputs.clone(),
+    );
+    let CloneFinalDto::Failed { code, inputs, .. } = &app else {
+        panic!("not a failure: {app:?}");
+    };
+    assert_eq!(code, "clone_network_unreachable");
+    assert_eq!(inputs, &app_inputs);
+    let cancelled = outcome(CloneStatus::Cancelled);
+    assert!(matches!(
+        CloneFinalDto::of_run(
+            CloneRunDto::of_outcome(&cancelled, EnvironmentDto::Native),
+            EnvironmentDto::Native,
+            app_inputs.clone(),
+        ),
+        CloneFinalDto::Cancelled { inputs } if inputs == app_inputs
+    ));
+    // A refusal outside Git keeps its stable code.
+    let refused = CloneRunDto::error_of(IpcError::clone_busy());
+    assert!(matches!(
+        CloneFinalDto::of_run(refused, EnvironmentDto::Native, app_inputs),
+        CloneFinalDto::Error { ref code, .. } if code == "clone_busy"
+    ));
+}
+
+#[test]
+fn the_clone_notification_names_its_operation_and_never_carries_the_terminal_event() {
+    let params = CloneEventNotificationDto {
+        operation_id: "op1".into(),
+        event: CloneEventDto::Phase {
+            phase: ClonePhaseDto::Receiving,
+            percent: 42,
+            done: Some(42),
+            total: Some(100),
+        },
+    };
+    assert_eq!(CLONE_EVENT_METHOD, "clone/event");
+    assert_eq!(
+        serde_json::to_value(&params).unwrap(),
+        serde_json::json!({
+            "operationId": "op1",
+            "event": "phase",
+            "phase": "receiving",
+            "percent": 42,
+            "done": 42,
+            "total": 100,
+        })
+    );
+}
+
+#[test]
+fn a_path_state_tells_a_file_from_a_missing_folder() {
+    for (state, name) in [
+        (PathStateDto::Directory, "directory"),
+        (PathStateDto::File, "file"),
+        (PathStateDto::Missing, "missing"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::json!(name)
+        );
+    }
 }

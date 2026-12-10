@@ -25,6 +25,7 @@ use evolgit_core::{
 use evolgit_git::{CloneRunner, SshHostKeys};
 use evolgit_wire::{
     base64::decode,
+    dto::PathStateDto,
     input::{check_repository_path, decode_worktree_path},
 };
 
@@ -616,14 +617,24 @@ fn checked_by_the_agent(
     };
     let opened = match client.open_repository(linux_path) {
         Ok(opened) => opened,
-        // The agent's answer for a folder that is not there, and for one that is
-        // not a repository at all; it classified both before any handle.
+        // The agent's answer for a folder that is not there, for one that is not a
+        // repository at all, and for a path that is not a folder; it classified the
+        // last two before any handle. A path that is not a folder is not a missing
+        // folder (R3-002): the agent's read probe tells a file from one that is not
+        // there, as the native check already does.
         Err(error) if error.code == "invalid_path" => {
+            let state = match client.path_state(linux_path) {
+                Ok(PathStateDto::File) => LocationCheckStateDto::NotARepository,
+                Ok(_) => LocationCheckStateDto::MissingFolder,
+                Err(error) if error.code == "invalid_path" => LocationCheckStateDto::MissingFolder,
+                // The probe itself could not run: say so instead of calling the path gone.
+                Err(error) => return Err(error),
+            };
             return Ok(LocationCheckDto::without_repository(
-                LocationCheckStateDto::MissingFolder,
+                state,
                 environment,
                 warnings(),
-            ))
+            ));
         }
         Err(error) if error.code == "not_a_repository" => {
             return Ok(LocationCheckDto::without_repository(

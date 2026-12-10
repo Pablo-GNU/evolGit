@@ -292,7 +292,10 @@ fn slow_git(fixture: &Fixture, pid_file: &Path) -> PathBuf {
     write_executable(
         &program,
         &format!(
-            "parent=''\n\
+            // Git is also asked for its version, which is not a clone: nothing is
+            // created for that call.
+            "for arg in \"$@\"; do [ \"$arg\" = --version ] && exit 0; done\n\
+             parent=''\n\
              last=''\n\
              prev=''\n\
              for arg in \"$@\"; do\n\
@@ -803,7 +806,7 @@ fn a_plan_git_cannot_run_starts_nothing() {
 }
 
 #[test]
-fn a_distribution_destination_is_refused_until_its_agent_can_clone() {
+fn a_distribution_destination_of_a_distribution_that_is_not_enabled_is_refused() {
     let fixture = Fixture::new();
     let state = Arc::new(
         AppState::default()
@@ -819,8 +822,8 @@ fn a_distribution_destination_is_refused_until_its_agent_can_clone() {
         fixture.start(&state, plan),
         "clone_in_distribution_unavailable",
     );
-    // The acceptance writes in the environment's own `known_hosts`, which only its
-    // agent can reach: it is refused with the same code.
+    // The acceptance writes in the environment's own `known_hosts`, which only that
+    // distribution's enabled agent can reach: it is refused with the same code.
     assert_code(
         accept_host_key(
             &state,
@@ -873,4 +876,336 @@ fn an_acceptance_names_a_remote_the_ssh_module_can_use() {
         "clone_host_key_check_failed",
     );
     assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
+}
+
+/// The distribution route (`T8`): the "distribution" is the fake `wsl` of this
+/// suite, a launcher that runs the real agent on this machine, so the clone runs in
+/// the agent exactly as it would inside a distribution. Linux proof only; NOT WSL
+/// proof, and the paths are this machine's.
+mod distribution {
+    use std::{fs, path::Path, sync::Arc, time::Duration};
+
+    use evolgit_agent_client::{AgentClient, Launcher};
+
+    use super::super::{
+        handlers::{recent_repositories, WslAgents},
+        tests::wsl,
+    };
+    use super::*;
+
+    impl Fixture {
+        /// The state of a test whose `Debian` distribution runs `client`.
+        fn distribution_state(&self, client: AgentClient) -> Arc<AppState> {
+            let agents = WslAgents::default();
+            agents.enable("Debian", client);
+            Arc::new(self.with_recent(AppState::default().with_wsl_agents(agents)))
+        }
+
+        /// The distribution's spelling of a path of this machine.
+        fn unc(&self, path: &Path) -> String {
+            wsl::unc("wsl.localhost", "Debian", path)
+        }
+
+        fn distribution_plan(&self, url: &str, folder: &str) -> ClonePlanDto {
+            ClonePlanDto {
+                parent: self.unc(&self.parent),
+                folder: folder.into(),
+                url: url.into(),
+            }
+        }
+
+        /// A launcher that runs the real agent with `home` and `path` (when given),
+        /// so an acceptance writes a disposable `known_hosts` and never the real one.
+        fn agent(&self, name: &str, home: Option<&Path>, path: Option<&Path>) -> AgentClient {
+            let script = self.temp.0.join(name);
+            let mut body = String::new();
+            if let Some(home) = home {
+                body.push_str(&format!("export HOME='{}'\n", home.display()));
+            }
+            if let Some(path) = path {
+                body.push_str(&format!("export PATH='{}'\n", path.display()));
+            }
+            body.push_str(&format!(
+                "exec '{}' --stdio\n",
+                wsl::agent_binary().display()
+            ));
+            fs::write(&script, body).unwrap();
+            AgentClient::new(Launcher::new("/bin/sh", [script]))
+                .with_timeouts(Duration::from_secs(10), Duration::from_secs(10))
+        }
+    }
+
+    #[test]
+    fn a_clone_into_a_distribution_runs_in_its_agent_and_opens_one_tab_there() {
+        let fixture = Fixture::new();
+        let source = fixture.source("upstream repo");
+        let state = fixture.distribution_state(fixture.agent("agent.sh", None, None));
+        let plan = fixture.distribution_plan(&format!("file://{}", source.display()), "repo");
+        let (_, receiver) = fixture.start(&state, plan).unwrap();
+        let (events, result) = finish(&receiver);
+
+        let CloneFinalDto::Cloned {
+            repository,
+            destination,
+        } = &result
+        else {
+            panic!("not cloned: {result:?}");
+        };
+        // The agent wrote the clone on this machine's filesystem, inside the
+        // destination the user chose (seen here through the distribution's path).
+        let clone = fixture.parent.join("repo");
+        assert!(clone.join(".git").is_dir());
+        assert_eq!(destination.display, fixture.unc(&clone));
+        assert_eq!(
+            repository.environment,
+            EnvironmentDto::Wsl {
+                distro: "Debian".into()
+            }
+        );
+        // The app opened it through the agent: the tab is the distribution's, and its
+        // root is the path the agent reported, which is the distribution's own.
+        assert_eq!(
+            repository.root.display,
+            path_string(&clone),
+            "the tab's root is the agent's spelling"
+        );
+        let text = output_of(&events);
+        assert!(text.contains("Cloning into"), "{text}");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, CloneEventDto::Phase { .. })),
+            "no phase was streamed: {events:?}"
+        );
+        // One tab, recorded once in the Recent list (`D2`). The entry keeps the path
+        // the agent reported, as every Open does; T8 does not change that spelling.
+        let recent = recent_repositories(&state);
+        assert_eq!(recent.len(), 1, "{recent:?}");
+        assert_eq!(recent[0].path.display, path_string(&clone));
+        assert_eq!(
+            recent[0].environment,
+            EnvironmentDto::Wsl {
+                distro: "Debian".into()
+            }
+        );
+        let again = open_repository(&state, fixture.unc(&clone)).unwrap();
+        assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
+        assert_eq!(again.repository.id, repository.id);
+    }
+
+    #[test]
+    fn a_distribution_destination_that_is_not_empty_is_refused_and_nothing_is_overwritten() {
+        let fixture = Fixture::new();
+        let source = fixture.source("upstream repo");
+        let state = fixture.distribution_state(fixture.agent("agent.sh", None, None));
+        let plan = fixture.distribution_plan(&format!("file://{}", source.display()), "repo");
+        let destination = fixture.parent.join("repo");
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("keep.txt"), "keep\n").unwrap();
+        let (_, receiver) = fixture.start(&state, plan).unwrap();
+        let (_, result) = finish(&receiver);
+        assert_eq!(error_code(&result), "clone_destination_not_empty");
+        assert_eq!(
+            fs::read_to_string(destination.join("keep.txt")).unwrap(),
+            "keep\n"
+        );
+        // Nothing was registered and the destination is free again.
+        assert!(recent_repositories(&state).is_empty());
+    }
+
+    #[test]
+    fn cancelling_a_distribution_clone_stops_it_in_its_agent() {
+        let fixture = Fixture::new();
+        let pid_file = fixture.temp.0.join("git.pid");
+        let slow = slow_git(&fixture, &pid_file);
+        // The agent runs the stand-in Git first on its `PATH`: the clone never leaves
+        // the machine, and Stop has to stop it inside the agent.
+        write_executable(
+            &fixture.temp.0.join("git"),
+            &format!(
+                "for arg in \"$@\"; do\n\
+                 \x20 case \"$arg\" in --version|version) echo 'git version 2.47.3'; exit 0;; esac\n\
+                 done\n\
+                 exec '{}' \"$@\"",
+                slow.display()
+            ),
+        );
+        let tools = tools_path(&fixture);
+        let state =
+            fixture.distribution_state(fixture.agent("agent.sh", None, Some(Path::new(&tools))));
+        let plan = fixture.distribution_plan("https://git.example.invalid/owner/repo.git", "repo");
+        let (started, receiver) = fixture.start(&state, plan).unwrap();
+        // Running once the agent streamed Git's first progress line.
+        loop {
+            match receiver.recv_timeout(TIMEOUT).unwrap() {
+                CloneEventDto::Phase { .. } => break,
+                CloneEventDto::Output { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let destination = fixture.parent.join("repo");
+        assert!(destination.join("partial.txt").exists());
+        cancel_clone(&state, started.operation_id.clone()).unwrap();
+        let (_, result) = finish(&receiver);
+        let CloneFinalDto::Cancelled { inputs } = &result else {
+            panic!("not cancelled: {result:?}");
+        };
+        assert_eq!(inputs.disk, DestinationAfterDto::Nothing);
+        assert_eq!(inputs.destination.display, fixture.unc(&destination));
+        assert!(!destination.exists(), "the destination was left behind");
+        assert_code(
+            cancel_clone(&state, started.operation_id),
+            "unknown_operation",
+        );
+    }
+
+    /// The `git` the agent finds first is the disposable one, and the real
+    /// `ssh-keygen` still answers fingerprints and `known_hosts` lookups.
+    fn tools_path(fixture: &Fixture) -> std::ffi::OsString {
+        let mut path = fixture.temp.0.as_os_str().to_owned();
+        if let Some(rest) = std::env::var_os("PATH") {
+            path.push(":");
+            path.push(rest);
+        }
+        path
+    }
+
+    /// A `git` in the fixture's directory that only records that it ran.
+    fn marker_git_in_path(fixture: &Fixture) -> PathBuf {
+        let marker = fixture.temp.0.join("git-ran");
+        write_executable(
+            &fixture.temp.0.join("git"),
+            &format!(
+                "for arg in \"$@\"; do [ \"$arg\" = --version ] && exit 0; done\n\
+                 touch '{}'\n\
+                 exit 1",
+                marker.display()
+            ),
+        );
+        marker
+    }
+
+    #[test]
+    fn an_unknown_host_key_in_a_distribution_is_reported_and_accepted_there() {
+        let fixture = Fixture::new();
+        let host_key = keypair(&fixture.temp.0.join("keys"), "host");
+        let known_hosts =
+            fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
+        // A host key is decided before Git: the fake `git` only records that it ran.
+        let marker = marker_git_in_path(&fixture);
+        let tools = tools_path(&fixture);
+        let state = fixture.distribution_state(fixture.agent(
+            "agent.sh",
+            Some(&fixture.home),
+            Some(Path::new(&tools)),
+        ));
+        let plan = fixture.distribution_plan(&ssh_url(), "repo");
+        let (_, receiver) = fixture.start(&state, plan).unwrap();
+        let (events, result) = finish(&receiver);
+        let CloneFinalDto::HostKeyRequired { report } = &result else {
+            panic!("not a host-key answer: {result:?}");
+        };
+        // The screen is told which environment an acceptance writes in, and where.
+        assert_eq!(
+            report.environment,
+            EnvironmentDto::Wsl {
+                distro: "Debian".into()
+            }
+        );
+        assert_eq!(report.host, SSH_HOST);
+        assert_eq!(report.port, SSH_PORT);
+        assert_eq!(
+            report
+                .known_hosts
+                .as_ref()
+                .map(|path| path.display.as_str()),
+            Some(path_string(&known_hosts).as_str())
+        );
+        assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
+        assert!(!marker.exists(), "git ran for an unknown host key");
+        assert!(events.is_empty());
+        assert!(!fixture.parent.join("repo").exists());
+
+        // The acceptance goes to that distribution's agent and writes its own
+        // `known_hosts`: this home's, never the real one.
+        let written = accept_host_key(
+            &state,
+            report.environment.clone(),
+            report.host.clone(),
+            report.port,
+            report.keys[0].key_type.clone(),
+            report.keys[0].fingerprint_sha256.clone(),
+        )
+        .unwrap();
+        let AcceptHostKeyDto::Written { path } = &written else {
+            panic!("not written: {written:?}");
+        };
+        assert_eq!(path.display, path_string(&known_hosts));
+        let written_line = fs::read_to_string(&known_hosts).unwrap();
+        assert!(
+            written_line.starts_with(&format!("[{SSH_HOST}]:{SSH_PORT} ssh-ed25519 ")),
+            "{written_line}"
+        );
+        assert_eq!(
+            accept_host_key(
+                &state,
+                report.environment.clone(),
+                report.host.clone(),
+                report.port,
+                report.keys[0].key_type.clone(),
+                report.keys[0].fingerprint_sha256.clone(),
+            )
+            .unwrap(),
+            AcceptHostKeyDto::AlreadyKnown
+        );
+        assert_eq!(fs::read_to_string(&known_hosts).unwrap(), written_line);
+    }
+
+    #[test]
+    fn a_changed_host_key_in_a_distribution_is_never_accepted() {
+        let fixture = Fixture::new();
+        let keys = fixture.temp.0.join("keys");
+        let known = keypair(&keys, "known");
+        let changed = keypair(&keys, "changed");
+        let known_hosts = fixture.ssh_environment(
+            SSH_HOST,
+            &[known_hosts_line(SSH_HOST, SSH_PORT, &known)],
+            &[presented_line(SSH_HOST, &changed)],
+        );
+        let marker = marker_git_in_path(&fixture);
+        let tools = tools_path(&fixture);
+        let state = fixture.distribution_state(fixture.agent(
+            "agent.sh",
+            Some(&fixture.home),
+            Some(Path::new(&tools)),
+        ));
+        let plan = fixture.distribution_plan(&ssh_url(), "repo");
+        let (_, receiver) = fixture.start(&state, plan).unwrap();
+        let (_, result) = finish(&receiver);
+        let CloneFinalDto::HostKeyChanged { report } = &result else {
+            panic!("not a changed key: {result:?}");
+        };
+        assert_eq!(
+            report.environment,
+            EnvironmentDto::Wsl {
+                distro: "Debian".into()
+            }
+        );
+        assert!(!marker.exists(), "git ran for a changed host key");
+        let before = fs::read_to_string(&known_hosts).unwrap();
+        let refused = accept_host_key(
+            &state,
+            report.environment.clone(),
+            report.host.clone(),
+            report.port,
+            report.keys[0].key_type.clone(),
+            report.keys[0].fingerprint_sha256.clone(),
+        )
+        .unwrap();
+        assert!(
+            matches!(&refused, AcceptHostKeyDto::Refused { code, .. } if code == "clone_host_key_changed"),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read_to_string(&known_hosts).unwrap(), before);
+    }
 }

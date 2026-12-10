@@ -129,7 +129,7 @@
   },
   {
     "code": "clone_in_distribution_unavailable",
-    "message": "Cloning inside a WSL distribution is not available yet; choose a destination on the host"
+    "message": "Cloning inside a WSL distribution needs it enabled for EvolGit; enable the distribution in Settings and try again"
   },
   {
     "code": "clone_authentication_failed",

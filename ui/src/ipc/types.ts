@@ -269,7 +269,8 @@ export const ipcErrorCodes = [
   // cancel_commit named a commit that is not running (finished, or never started).
   "unknown_operation",
   // The clone and its host key (src-tauri/tests/fixtures/ipc/errors.json). The destination path decides the
-  // environment: one clone per destination at a time, and a distribution destination needs T8's agent.
+  // environment: one clone per destination at a time, and a distribution destination runs that
+  // distribution's own agent (T8) while a distribution that is not enabled is refused here.
   "invalid_clone_plan",
   "clone_busy",
   "clone_in_distribution_unavailable",

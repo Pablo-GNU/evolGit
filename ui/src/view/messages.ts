@@ -136,8 +136,8 @@ const messages: Record<string, Entry> = {
     hint: "Wait for it to finish, or stop it, before starting another clone into the same destination.",
   }),
   clone_in_distribution_unavailable: () => ({
-    title: "Cloning inside a WSL distribution is not available yet",
-    hint: "Choose a destination on the host for now. Cloning into a distribution needs its agent, which a later version adds.",
+    title: "Enable this WSL distribution to clone into it",
+    hint: "A clone into a distribution runs that distribution's own Git, and EvolGit will not run Windows Git on a WSL path. Enable the distribution in Settings, under SSH & Environments, then try again.",
   }),
   clone_authentication_failed: () => ({
     title: "Git could not sign in to the source",

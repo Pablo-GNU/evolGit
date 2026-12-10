@@ -88,7 +88,7 @@ it("explains each clone error with its own title and next step", () => {
   const expected = {
     invalid_clone_plan: ["The clone cannot be made as written", /check the source url.*folder name|nothing was run/i],
     clone_busy: ["A clone into this folder is already running", /wait.*stop|same destination/i],
-    clone_in_distribution_unavailable: ["Cloning inside a WSL distribution is not available yet", /destination on the host/i],
+    clone_in_distribution_unavailable: ["Enable this WSL distribution to clone into it", /enable the distribution.*try again/i],
     clone_authentication_failed: ["Git could not sign in to the source", /nothing was cloned.*credentials|credentials.*try again/i],
     clone_network_unreachable: ["The source could not be reached", /network.*try again.*nothing was cloned/i],
     clone_repository_not_found: ["The source has no such repository", /owner.*repository name|nothing was cloned/i],

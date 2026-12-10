@@ -451,3 +451,15 @@ impl From<Conflict> for ConflictDto {
         }
     }
 }
+
+/// What is at a path, from the environment that can see it: the read probe the
+/// WSL route needs to tell a file from a folder that is not there, as the native
+/// location check already does (R3-002). Read-only: it looks at the path and
+/// writes nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PathStateDto {
+    Directory,
+    File,
+    Missing,
+}
