@@ -136,17 +136,27 @@ impl Drop for Fixture {
 
 #[test]
 fn fixtures_created_at_the_same_clock_reading_get_distinct_directories() {
-    let dirs: Vec<PathBuf> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..16).map(|_| scope.spawn(|| unique_dir(0))).collect();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let created: Vec<Option<PathBuf>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..16).map(|_| scope.spawn(|| unique_dir(nonce))).collect();
         workers
             .into_iter()
-            .map(|worker| worker.join().unwrap_or_else(|_| panic!("worker panicked")))
+            .map(|worker| worker.join().ok())
             .collect()
     });
-    let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
+    let dirs: Vec<&PathBuf> = created.iter().flatten().collect();
     for dir in &dirs {
         let _ = fs::remove_dir(dir);
     }
+    let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
+    assert_eq!(
+        dirs.len(),
+        created.len(),
+        "a worker failed to create its directory"
+    );
     assert_eq!(distinct.len(), dirs.len());
 }
 
