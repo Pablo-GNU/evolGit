@@ -414,17 +414,34 @@ fn every_ssh_failure_becomes_a_stable_code() {
             "clone_host_key_check_failed",
         ),
         (
+            SshError::ToolFailed {
+                tool: "ssh-keyscan".into(),
+                code: Some(1),
+                stderr: "xmalloc: out of memory".into(),
+            },
+            "clone_host_key_check_failed",
+        ),
+        (
+            SshError::Io {
+                kind: std::io::ErrorKind::BrokenPipe,
+                message: "Broken pipe".into(),
+            },
+            "clone_host_key_check_failed",
+        ),
+        // The host could not be reached: the network, not the tools, is what to
+        // check, so it carries the network code and not the host-key one.
+        (
             SshError::Timeout {
                 tool: "ssh-keyscan".into(),
                 after: std::time::Duration::from_secs(15),
             },
-            "clone_host_key_check_failed",
+            "clone_network_unreachable",
         ),
         (
             SshError::Unreachable {
                 detail: "Connection refused".into(),
             },
-            "clone_host_key_check_failed",
+            "clone_network_unreachable",
         ),
         (
             SshError::ChangedKey {
@@ -455,12 +472,76 @@ fn every_ssh_failure_becomes_a_stable_code() {
                 url: "ssh://".into(),
                 reason: "the host is empty".into(),
             },
-            "clone_host_key_check_failed",
+            "invalid_clone_plan",
+        ),
+        (
+            SshError::NotApplicable {
+                url: "https://git.example.invalid/owner/repo.git".into(),
+            },
+            "invalid_clone_plan",
         ),
     ] {
         assert_eq!(IpcError::from(error.clone()).code, expected, "{error:?}");
         assert!(!IpcError::from(error).message.is_empty());
     }
+}
+
+#[test]
+fn a_source_or_host_the_ssh_module_rejects_is_a_plan_git_cannot_run() {
+    // The clone dialog's own copy for a plan it cannot run: what to check is the
+    // source, not this environment's tools (`D3`).
+    let invalid = IpcError::from(SshError::InvalidUrl {
+        url: "ssh://".into(),
+        reason: "the host is empty".into(),
+    });
+    assert_eq!(invalid.code, "invalid_clone_plan");
+    assert_eq!(
+        invalid.message,
+        "Invalid SSH URL \"ssh://\": the host is empty"
+    );
+    let not_ssh = IpcError::from(SshError::NotApplicable {
+        url: "https://git.example.invalid/owner/repo.git".into(),
+    });
+    assert_eq!(not_ssh.code, "invalid_clone_plan");
+    assert_eq!(
+        not_ssh.message,
+        "Not an SSH URL: https://git.example.invalid/owner/repo.git"
+    );
+}
+
+#[test]
+fn a_host_the_environment_could_not_reach_says_so_and_keeps_the_network_hint() {
+    let timeout = IpcError::from(SshError::Timeout {
+        tool: "ssh-keyscan".into(),
+        after: std::time::Duration::from_secs(15),
+    });
+    assert_eq!(timeout.code, "clone_network_unreachable");
+    assert_eq!(timeout.message, "ssh-keyscan timed out after 15s");
+    let unreachable = IpcError::from(SshError::Unreachable {
+        detail: "Connection refused".into(),
+    });
+    assert_eq!(unreachable.code, "clone_network_unreachable");
+    assert_eq!(
+        unreachable.message,
+        "No host key was presented: Connection refused"
+    );
+    // A tool that is missing or failed is a check that could not be made, and says
+    // which tool in its own words.
+    let missing = IpcError::from(SshError::ToolMissing {
+        tool: "ssh-keyscan".into(),
+    });
+    assert_eq!(missing.code, "clone_host_key_check_failed");
+    assert_eq!(missing.message, "OpenSSH tool not found: ssh-keyscan");
+    let failed = IpcError::from(SshError::ToolFailed {
+        tool: "ssh-keyscan".into(),
+        code: Some(1),
+        stderr: "xmalloc: out of memory".into(),
+    });
+    assert_eq!(failed.code, "clone_host_key_check_failed");
+    assert_eq!(
+        failed.message,
+        "ssh-keyscan exited with code 1: xmalloc: out of memory"
+    );
 }
 
 #[test]

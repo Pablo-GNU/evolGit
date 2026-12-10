@@ -13,12 +13,12 @@ use std::{
 };
 
 use evolgit_core::{Host, RepositoryService};
-use evolgit_git::{CloneRunner, GitRunner, SshHostKeys, SshTools};
+use evolgit_git::{ClonePlan, CloneRunner, GitRunner, SshHostKeys, SshTools};
 
 use crate::recent::RecentStore;
 
 use super::{
-    clone::{accept_host_key, cancel_clone, clone},
+    clone::{accept_host_key, cancel_clone, clone, destination_identity},
     dto::{
         AcceptHostKeyDto, CloneEventDto, CloneFinalDto, ClonePhaseDto, ClonePlanDto,
         CloneStartedDto, DestinationAfterDto, EnvironmentDto, OpenOutcomeDto, SshKeyDto,
@@ -80,6 +80,24 @@ impl Fixture {
     /// The Recent list of the app data directory of this fixture, never the real one.
     fn with_recent(&self, state: AppState) -> AppState {
         state.with_recent(RecentStore::in_directory(self.temp.0.join("app data")))
+    }
+
+    /// The state a clone runs in, with a `kill` helper that is not there: Stop cannot
+    /// signal Git's tree, so whatever Git started is still running when it is over.
+    fn state_without_kill_helper(&self, git: &Path) -> Arc<AppState> {
+        let host_keys = self.host_keys();
+        Arc::new(
+            self.with_recent(
+                AppState::default()
+                    .with_clone_runner(
+                        CloneRunner::new()
+                            .with_program(git.to_path_buf())
+                            .with_kill_program(self.temp.0.join("no-kill"))
+                            .with_host_keys(host_keys.clone()),
+                    )
+                    .with_host_keys(host_keys),
+            ),
+        )
     }
 
     /// A state whose clone runs the real Git, isolated from this machine's config.
@@ -441,6 +459,37 @@ fn a_gated_git_streams_phases_and_stop_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_stop_that_leaves_gits_work_running_is_reported_as_incomplete() {
+    let fixture = Fixture::new();
+    let pid_file = fixture.temp.0.join("git.pid");
+    let state = fixture.state_without_kill_helper(&slow_git(&fixture, &pid_file));
+    let (started, receiver) = fixture
+        .start(
+            &state,
+            fixture.plan("https://git.example.invalid/owner/repo.git", "repo"),
+        )
+        .unwrap();
+    // Running, with part of the clone already on disk.
+    receiver.recv_timeout(TIMEOUT).unwrap();
+    assert!(fixture.parent.join("repo").join("partial.txt").exists());
+
+    cancel_clone(&state, started.operation_id.clone()).unwrap();
+    let (_, result) = finish(&receiver);
+    // Stop could not signal Git's tree, so the app says so instead of calling the
+    // clone cancelled, and still reports what it left at the destination.
+    let CloneFinalDto::CancelIncomplete { inputs } = &result else {
+        panic!("not an incomplete stop: {result:?}");
+    };
+    assert_eq!(inputs.disk, DestinationAfterDto::Nothing);
+    assert!(!fixture.parent.join("repo").exists());
+    // The destination is free again: the operation ended with its final event.
+    assert_code(
+        cancel_clone(&state, started.operation_id),
+        "unknown_operation",
+    );
+}
+
+#[test]
 fn a_second_clone_into_the_same_destination_is_busy() {
     let fixture = Fixture::new();
     let pid_file = fixture.temp.0.join("git.pid");
@@ -507,6 +556,44 @@ fn a_second_clone_into_the_same_destination_is_busy() {
         finish(&again_receiver).1,
         CloneFinalDto::Cancelled { .. }
     ));
+}
+
+/// Two clones into one real folder are one clone, whichever way its name is cased:
+/// each host's filesystem decides. A Windows host's own paths are compared as NTFS
+/// compares them, a distribution's and a Linux host's exactly (`D1`).
+#[test]
+fn one_destination_is_compared_the_way_its_own_filesystem_compares_names() {
+    let fixture = Fixture::new();
+    let identity = |host: Host, parent: &Path, folder: &str| {
+        let plan = ClonePlan::new(
+            "https://git.example.invalid/owner/repo.git",
+            parent.to_path_buf(),
+            folder,
+        )
+        .unwrap();
+        destination_identity(host, &plan)
+    };
+    // `.../repo` and `.../Repo` are two names of one Windows folder.
+    assert_eq!(
+        identity(Host::Windows, &fixture.parent, "repo"),
+        identity(Host::Windows, &fixture.parent, "Repo")
+    );
+    // A different folder is still a different destination.
+    assert_ne!(
+        identity(Host::Windows, &fixture.parent, "repo"),
+        identity(Host::Windows, &fixture.parent, "other")
+    );
+    // A Linux host's filesystem is case-sensitive: those are two folders.
+    assert_ne!(
+        identity(Host::Linux, &fixture.parent, "repo"),
+        identity(Host::Linux, &fixture.parent, "Repo")
+    );
+    // So is the one inside a distribution, even when the app runs on Windows.
+    let distribution = PathBuf::from("\\\\wsl.localhost\\Debian\\home\\u\\dev");
+    assert_ne!(
+        identity(Host::Windows, &distribution, "repo"),
+        identity(Host::Windows, &distribution, "Repo")
+    );
 }
 
 #[test]
@@ -864,16 +951,22 @@ fn an_acceptance_names_a_remote_the_ssh_module_can_use() {
     let fixture = Fixture::new();
     let known_hosts = fixture.ssh_environment(SSH_HOST, &[], &[]);
     let state = fixture.state(&fixture.temp.0.join("git-never"));
-    assert_code(
-        accept_host_key(
-            &state,
-            EnvironmentDto::Native,
-            "-oProxyCommand=touch /tmp/pwned".into(),
-            SSH_PORT,
-            "ssh-ed25519".into(),
-            "SHA256:presented".into(),
-        ),
-        "clone_host_key_check_failed",
+    // A host the environment's tools would read as an option is refused as an input
+    // the clone cannot be run with, in its own words (`D3`).
+    let refused = accept_host_key(
+        &state,
+        EnvironmentDto::Native,
+        "-oProxyCommand=touch /tmp/pwned".into(),
+        SSH_PORT,
+        "ssh-ed25519".into(),
+        "SHA256:presented".into(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid_clone_plan");
+    assert!(
+        refused.message.contains("-oProxyCommand=touch /tmp/pwned"),
+        "{}",
+        refused.message
     );
     assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
 }

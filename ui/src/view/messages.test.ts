@@ -97,7 +97,7 @@ it("explains each clone error with its own title and next step", () => {
     clone_cancelled: ["The clone was stopped", /removed.*destination is as it was|trying again is safe/i],
     clone_host_key_unknown: ["Git does not trust this host key", /fingerprint|confirmed this host's key/i],
     clone_host_key_changed: ["The host key changed", /never replaces it.*nothing was written/i],
-    clone_host_key_check_failed: ["The host key could not be checked", /ssh-keyscan.*nothing was cloned|openssh tools/i],
+    clone_host_key_check_failed: ["The host key could not be checked", /ssh and ssh-keyscan are installed and usable there.*nothing was cloned/i],
     clone_host_key_fingerprint_mismatch: ["The host key is not the one you saw", /differs from the fingerprint you accepted.*nothing was written/i],
     clone_host_key_write_failed: ["The host key could not be saved", /known_hosts.*permissions.*accept the key again/i],
   } as const;

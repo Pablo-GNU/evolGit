@@ -135,12 +135,30 @@ impl Drop for Running {
 /// What "the same destination" means for one-clone-at-a-time: the parent's real
 /// path plus the folder name, because the destination itself does not exist yet.
 /// `.../dev` and `.../dev/.` are one destination, and a clone into one of them
-/// never meets a half-written folder of the other.
-fn destination_identity(plan: &ClonePlan) -> PathBuf {
-    match fs::canonicalize(&plan.parent) {
+/// never meets a half-written folder of the other. Names are compared the way the
+/// destination's own filesystem compares them: a Windows host's own paths ignore
+/// case, a distribution's and a Linux host's do not (`D1`).
+pub(super) fn destination_identity(host: Host, plan: &ClonePlan) -> PathBuf {
+    let identity = match fs::canonicalize(&plan.parent) {
         Ok(parent) => parent.join(&plan.folder),
         Err(_) => plan.destination(),
+    };
+    if names_ignore_case(host, &identity) {
+        PathBuf::from(identity.to_string_lossy().to_lowercase())
+    } else {
+        identity
     }
+}
+
+/// Whether the filesystem this destination is on ignores case in names: a Windows
+/// host's own paths, but never a path inside a distribution, whose Linux filesystem
+/// is case-sensitive.
+fn names_ignore_case(host: Host, path: &Path) -> bool {
+    host == Host::Windows
+        && !matches!(
+            classify_location_on(host, &path.to_string_lossy()),
+            LocationKind::WslUnc { .. }
+        )
 }
 
 /// `parent/folder` written the way the destination's own environment writes it: a
@@ -231,7 +249,9 @@ pub fn clone(
         Target::Native => Cancel::Native(token.clone()),
         Target::Agent { client, .. } => Cancel::Agent(Arc::clone(client)),
     };
-    let operation_id = state.clones.begin(&destination_identity(&typed), cancel)?;
+    let operation_id = state
+        .clones
+        .begin(&destination_identity(state.host, &typed), cancel)?;
     let running = Running {
         state: Arc::clone(state),
         operation_id: operation_id.clone(),

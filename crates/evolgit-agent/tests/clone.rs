@@ -832,10 +832,7 @@ fn a_host_key_on_a_host_that_would_be_read_as_an_option_names_no_remote() {
             "fingerprintSha256": "SHA256:presented",
         }),
     );
-    assert_eq!(
-        refused["data"]["code"], "clone_host_key_check_failed",
-        "{refused}"
-    );
+    assert_eq!(refused["data"]["code"], "invalid_clone_plan", "{refused}");
     assert_eq!(fs::read_to_string(ssh.user_known_hosts()).unwrap(), "");
     ssh.agent.finish();
 }

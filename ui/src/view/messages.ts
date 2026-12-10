@@ -173,7 +173,7 @@ const messages: Record<string, Entry> = {
   }),
   clone_host_key_check_failed: () => ({
     title: "The host key could not be checked",
-    hint: "EvolGit could not read the presented key with this environment's own OpenSSH tools. Check that ssh and ssh-keyscan are installed there and that the host is reachable; nothing was cloned.",
+    hint: "EvolGit could not read the presented key with this environment's own OpenSSH tools. Check that ssh and ssh-keyscan are installed and usable there; nothing was cloned.",
   }),
   clone_host_key_fingerprint_mismatch: () => ({
     title: "The host key is not the one you saw",

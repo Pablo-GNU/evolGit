@@ -555,6 +555,12 @@ impl CloneRunner {
         self
     }
 
+    /// Overrides the `kill` helper Cancel signals processes with. Not exposed through IPC.
+    pub fn with_kill_program(mut self, program: PathBuf) -> Self {
+        self.kill_program = program;
+        self
+    }
+
     /// Overrides the host-key inspector, for embedding or testing. Not exposed
     /// through IPC.
     pub fn with_host_keys(mut self, host_keys: SshHostKeys) -> Self {
