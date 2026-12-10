@@ -39,6 +39,18 @@ fn isolate_git_config() {
     });
 }
 
+/// Creates a directory no other fixture shares, even at the same clock reading.
+fn unique_dir(nonce: u128) -> PathBuf {
+    static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!(
+        "evolgit-core-cc-{}-{nonce}-{sequence}",
+        process::id()
+    ));
+    fs::create_dir(&dir).unwrap_or_else(|error| panic!("create {dir:?}: {error}"));
+    dir
+}
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,
@@ -52,9 +64,9 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let dir = env::temp_dir().join(format!("evolgit-core-cc-{}-{nonce}", process::id()));
+        let dir = unique_dir(nonce);
         let repo = dir.join("repo");
-        fs::create_dir_all(&repo).unwrap_or_else(|error| panic!("create {repo:?}: {error}"));
+        fs::create_dir(&repo).unwrap_or_else(|error| panic!("create {repo:?}: {error}"));
         let fixture = Self {
             dir,
             repo,
@@ -120,6 +132,22 @@ impl Drop for Fixture {
             );
         }
     }
+}
+
+#[test]
+fn fixtures_created_at_the_same_clock_reading_get_distinct_directories() {
+    let dirs: Vec<PathBuf> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..16).map(|_| scope.spawn(|| unique_dir(0))).collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap_or_else(|_| panic!("worker panicked")))
+            .collect()
+    });
+    let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
+    for dir in &dirs {
+        let _ = fs::remove_dir(dir);
+    }
+    assert_eq!(distinct.len(), dirs.len());
 }
 
 fn path_of(change: &FileChange) -> &str {

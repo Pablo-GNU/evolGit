@@ -28,7 +28,10 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("evolgit-t7c-{}-{nonce}", process::id()));
+        static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("evolgit-t7c-{}-{nonce}-{sequence}", process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
