@@ -40,9 +40,10 @@ A spec can also be run directly to see its individual PASS lines and diagnostics
 | Spec | Checks |
 | --- | --- |
 | `static-invariants` | Manifest, shared theme and favicon, script syntax, offline-only assets and APIs, external-link rules, removed copy (including `Close tab` and `Custom hunk`) and root MIT license; no browser required. |
-| `workbench-header-and-tabs` | Header alignment, global shortcuts, per-tab close targets and confirmations, neighbour focus, independent staging, and empty-state recovery. |
+| `workbench-header-and-tabs` | Header alignment, global shortcuts, per-tab close targets and confirmations, neighbour focus, independent staging, and empty-state recovery; the one-line scrolling strip with the active tab in view and every tab keyboard reachable, `Ctrl+W` on a focused tab, and the close dialog's draft line only for a tab with a draft. |
 | `workbench-open` | Recent status and tab reuse, path and worktree validation, simulated Browse, keyboard submission, and independent state in newly opened tabs. |
-| `workbench-clone` | URL and accounts sources, destination validation, progress and reduced motion, Stop and demo outcomes, and opening successful clones. |
+| `workbench-clone` | URL source, the disabled accounts source with its visible reason, destination validation, progress and reduced motion, Stop and demo outcomes, and opening successful clones. |
+| `workbench-host-key` | First-time and changed SSH host keys from the Clone demo states: host, port, algorithm, SHA-256 fingerprint, environment and the `known_hosts` note; Reject focused by default, Escape as reject, polite announcements, focus return, and no way to accept a changed key. |
 | `workbench-repos-and-refs` | Repo switching, independent staging, ref inspection, worktree roles, palette and diff keyboard behavior. |
 | `workbench-visibility` | Tree menus, checked-out ref protection, hide/solo/show, group actions, Undo and per-repo state. |
 | `workbench-chips-and-multiref` | Commit chips, focus and menus, shared state with the tree and independent actions on multiple refs on one commit. |

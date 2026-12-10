@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {inChrome} from '../lib/browser.mjs';
-import {boardFiles,boardURL,click,commitComposerStates,prEditorStateLabels,pullRequestStates,renderedControlIssues,serverPictureStates,stashStates,workingTreeStates} from '../lib/helpers.mjs';
+import {boardFiles,boardURL,click,commitComposerStates,enter,prEditorStateLabels,pullRequestStates,renderedControlIssues,serverPictureStates,stashStates,waitFor,workingTreeStates} from '../lib/helpers.mjs';
 import {serverActionStates} from './server-action-states.mjs';
 import {demoEvent} from '../lib/demo-events.mjs';
 import {assertServerLayout} from '../lib/server-actions.mjs';
@@ -22,6 +22,13 @@ await inChrome(async ({open,size,ev,call,errors})=>{
     '01-workbench.html':[
       ['Open','#open-repository-dialog',ev=>click(ev,'#open-repository')],
       ['Clone','#clone-repository-dialog',ev=>click(ev,'#clone-repository')],
+      ['Clone host key','#clone-host-key-dialog',async ev=>{
+        await click(ev,'#clone-repository');
+        await enter(ev,'#clone-url','https://git.example.test/owner/layout-fixture.git');
+        await enter(ev,'#clone-outcome','hostkey','change');
+        await click(ev,'#clone-submit');
+        await waitFor(ev,()=>document.querySelector('#clone-host-key-dialog').open,'the host key confirmation');
+      }],
       ['empty Workbench','#repo-empty',emptyWorkbench],
       ...workbenchOverlays,
       ...commitComposerStates(demoEvent).map(([label,selector,action])=>[label,selector==='#commit-open'?'#commit-trigger':'#commit-composer',action]),

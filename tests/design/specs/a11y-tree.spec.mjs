@@ -49,11 +49,14 @@ await inChrome(async ({open,size,ev,key,call})=> {
   await click(ev,'#clone-repository');await modal('Clone repository');
   t=await ax();
   assert.equal(find(t,'tablist',/^Clone source$/).length,1);
-  for(const [name,selected] of [[/^From URL$/,true],[/^From my accounts$/,false]]){
+  for(const [name,selected,disabled] of [[/^From URL$/,true,false],[/^From my accounts$/,false,true]]){
     const tab=find(t,'tab',name);
     assert.equal(tab.length,1);
     assert.equal(tab[0].props.selected,selected);
+    assert.equal(Boolean(tab[0].props.disabled),disabled,`${name} disabled state`);
   }
+  assert.match(find(t,'tab',/^From my accounts$/)[0].description,/Unavailable until a connection exists/,
+    'the disabled accounts source explains itself');
   await enter(ev,'#clone-url','https://git.example.test/owner/ax-fixture.git');
   await click(ev,'#clone-submit');
   const progress=find(await ax(),'progressbar',/^Clone progress$/);
@@ -327,7 +330,8 @@ await inChrome(async ({open,size,ev,key,call})=> {
       one(nodes,'rowheader',/^Approve$/);
       await revealAndClick(ev,call,'#close-permissions');
     }
-    serverViewRoles(label==='Permissions open'?await ax():nodes,`${label} ${theme}`,issue?2:branchStates.has(label)?3:1);
+    const [detailDepth]=issue?[2]:branchStates.has(label)?[3]:[1];
+    serverViewRoles(label==='Permissions open'?await ax():nodes,`${label} ${theme}`,detailDepth);
     if(issue)one(nodes,'group',/^Issue actions$/);
     if(label==='Issue close panel')one(nodes,'combobox',/^Reason$/);
     for(const [selector,name,reason,disabled] of serverButtons[label])

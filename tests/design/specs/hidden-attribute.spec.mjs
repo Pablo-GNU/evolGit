@@ -43,7 +43,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   await click(ev,'#open-browse');await check('Workbench Open Browse','#open-folders');await key('Escape');
   await click(ev,'#clone-repository');await check('Workbench Clone URL','#clone-url');
   await click(ev,'#clone-browse');await check('Workbench Clone Browse','#clone-folders');
-  await click(ev,'#clone-accounts-tab');await check('Workbench Clone accounts','#clone-account');await key('Escape');
+  await click(ev,'#clone-accounts-tab');await check('Workbench Clone accounts source','#clone-accounts-reason');await key('Escape');
   await click(ev,'#repo-tabs [aria-selected=true] + [data-action=close-repo]');
   await check('Workbench close confirmation','#close-repository-dialog:modal');await key('Escape');
   await click(ev,'#notifications-button');await check('Workbench notifications list','#notification-feed');

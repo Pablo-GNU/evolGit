@@ -27,12 +27,16 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.ok(target.pathname.endsWith('/02-settings.html'),target.href);
     assert.deepEqual([target.hash,target.searchParams.get('theme')],[`#${section}`,'macchiato']);
   };
-  const checkSelected=async index=>assert.deepEqual(await ev(()=>[...document.querySelectorAll('[role="tablist"][aria-label="Clone source"] [role="tab"]')].map(tab=>[
-    tab.textContent,tab.getAttribute('aria-selected'),tab.tabIndex,!document.getElementById(tab.getAttribute('aria-controls')).hidden,
-  ])),['From URL','From my accounts'].map((name,i)=>[name,String(i===index),i===index?0:-1,i===index]));
+  // Only the URL source works until rows 6/6a exist; the accounts source stays present but disabled (D12).
+  const sourceTabs=()=>ev(()=>[...document.querySelectorAll('[role="tablist"][aria-label="Clone source"] [role="tab"]')].map(tab=>[
+    tab.textContent,tab.getAttribute('aria-selected'),tab.tabIndex,tab.disabled,tab.getAttribute('aria-describedby')??'',
+    !document.getElementById(tab.getAttribute('aria-controls')).hidden,
+  ]));
+  const checkSources=async()=>assert.deepEqual(await sourceTabs(),[
+    ['From URL','true',0,false,'',true],
+    ['From my accounts','false',-1,true,'clone-accounts-reason',false],
+  ]);
   const facts=()=>ev(()=>Object.fromEntries([...document.querySelectorAll('#clone-source-facts div')].map(row=>[row.querySelector('dt').textContent,row.querySelector('dd').textContent])));
-  const accountRows=()=>ev(()=>[...document.querySelectorAll('#account-repositories button')].map(b=>({name:b.querySelector('strong').textContent,marker:b.lastElementChild.textContent})));
-  const accountRepo=name=>ev(name=>[...document.querySelectorAll('#account-repositories button')].find(b=>b.querySelector('strong').textContent===name).click(),name);
   const keysLine=async env=>{
     const mentions=await ev(()=>{
       const dialog=document.querySelector('#clone-repository-dialog');
@@ -40,6 +44,8 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
       const walker=document.createTreeWalker(dialog,NodeFilter.SHOW_TEXT);
       const matches=[];
       for(let node=walker.nextNode();node;node=walker.nextNode()){
+        // The Demo outcome selector is scaffolding that never ships (S11).
+        if(node.parentElement.closest('label:has(#clone-outcome)'))continue;
         if(words.test(node.textContent)){
           const el=node.parentElement;
           matches.push({text:node.textContent.trim(),muted:getComputedStyle(el).color===getComputedStyle(el).getPropertyValue('--muted').trim().replace(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i,(_,r,g,b)=>`rgb(${[r,g,b].map(n=>parseInt(n,16)).join(', ')})`),visible:el.getClientRects().length>0});
@@ -55,7 +61,10 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   const initialTabs=await tabs();
   await click(ev,'#clone-repository');
   assert.deepEqual(await ev(()=>[...document.querySelectorAll('dialog:modal')].map(d=>document.getElementById(d.getAttribute('aria-labelledby')).textContent)),['Clone repository']);
-  await checkSelected(0);
+  await checkSources();
+  const accountsReason=await text('#clone-accounts-reason');
+  assert.match(accountsReason,/^Unavailable until a connection exists/);
+  await settingsLink('#clone-accounts-reason a','accounts');
   for(const [input,host,repo,transport] of [
     ['https://git.example.test/owner/sample.git','git.example.test','sample','HTTPS'],
     ['git@git.example.test:owner/sample.git','git.example.test','sample','SSH'],
@@ -72,39 +81,18 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   assert.deepEqual(await facts(),{});
   assert.equal(await ev(()=>document.querySelector('#clone-submit').disabled),true);
   await focus(ev,'#clone-url-tab');await press(call,'ArrowRight','ArrowRight',39);
-  await checkSelected(1);
-  assert.equal(await ev(()=>document.activeElement.id),'clone-accounts-tab');
-  await press(call,'ArrowLeft','ArrowLeft',37);await checkSelected(0);
-  await press(call,'ArrowRight','ArrowRight',39);await checkSelected(1);
-  console.log('PASS: separate Clone dialog, keyboard source tabs, URL parsing and HTTP warning');
+  assert.equal(await ev(()=>document.activeElement.id),'clone-url-tab','a disabled source tab cannot take focus');
+  await checkSources();
+  console.log('PASS: separate Clone dialog, disabled accounts source with its reason, URL parsing and HTTP warning');
 
-  const all=await accountRows();
-  const docs=all.find(r=>r.name==='evolcampus-docs'),web=all.find(r=>r.name==='evolcampus-web');
-  assert.equal(docs?.marker,'Cloned · Windows');assert.equal(web?.marker,'Cloned · WSL · Ubuntu');
-  assert.ok(all.some(r=>r.marker==='Not cloned'));
-  assert.equal(await text('#account-results'),`${all.length} of ${all.length} repositories`);
-  await enter(ev,'#clone-filter','docs');
-  const filtered=all.filter(r=>r.name.includes('docs'));
-  assert.deepEqual(await accountRows(),filtered);
-  assert.equal(await text('#account-results'),`${filtered.length} of ${all.length} repositories`);
-  await enter(ev,'#clone-filter','zz-no-repository');
-  assert.deepEqual(await accountRows(),[]);
-  assert.match(await text('#account-results'),/^0 repositories match the filter$/);
-  await click(ev,'#clear-clone-filter');assert.deepEqual(await accountRows(),all);
-  await enter(ev,'#clone-account','','change');
-  assert.deepEqual(await accountRows(),[]);assert.match(await text('#account-results'),/No repositories.*Choose an account/);
-  await enter(ev,'#clone-account','github','change');
-  const github=await accountRows();assert.ok(github.some(r=>r.name==='evolcampus-api'&&r.marker==='Cloned · Windows'));
-  assert.notDeepEqual(github,all);
-  await enter(ev,'#clone-account','gitea','change');
-  const next=all.find(r=>r.marker==='Not cloned');
-  await accountRepo(next.name);
-  assert.equal(await ev(()=>document.querySelector('#account-repositories [aria-pressed="true"] strong')?.textContent),next.name);
+  const fresh='t19-clone-target';
+  await url(`https://git.example.test/owner/${fresh}.git`);
   await click(ev,'#clone-browse');
   const root=await ev(()=>[...document.querySelectorAll('#clone-folders button')].find(b=>b.querySelector('.meta').textContent==='Folder').querySelector('code').textContent);
-  assert.equal(await value('#clone-path'),`${root}\\${next.name}`);
+  assert.equal(await value('#clone-path'),`${root}\\${fresh}`);
+  await destination(/Destination available/,true);
   await click(ev,'#clone-browse');
-  console.log('PASS: account choice, counts, filters, empty states, clone markers and default destination name');
+  console.log('PASS: the URL source is the only source and names the default destination');
 
   assert.deepEqual(await ev(()=>[...document.querySelectorAll('#clone-environment option')].map(o=>[o.textContent,o.disabled])),[
     ['Windows',false],['WSL · Ubuntu',false],['WSL · Debian · Not enabled',true],
@@ -112,19 +100,20 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   assert.equal(await text('#clone-environment-settings a'),'Enable in Settings');
   await settingsLink('#clone-environment-settings a','ssh-environments');
   await keysLine('Windows');
-  await path(`${root}\\${docs.name}`);
+  await path(`${root}\\evolcampus-docs`);
   await destination(/Folder exists and is not empty · Nothing is overwritten/,false);
   await path(`${root}\\invalid<name`);await destination(/without invalid characters/,false);
-  await path(`${root}\\missing-parent\\${next.name}`);await destination(/Parent folder is missing · It will be created/,true);
+  await path(`${root}\\missing-parent\\${fresh}`);await destination(/Parent folder is missing · It will be created/,true);
   await environment('ubuntu');await keysLine('WSL · Ubuntu');
-  await path(`/mnt/c/src/${next.name}`);await destination(/Slow path.*mounted Windows drives/,true);
-  await path(`\\\\wsl.localhost\\Debian\\home\\example-author\\src\\${next.name}`);await destination(/Debian is not enabled/,false);
+  await path(`/mnt/c/src/${fresh}`);await destination(/Slow path.*mounted Windows drives/,true);
+  await path(`\\\\wsl.localhost\\Debian\\home\\example-author\\src\\${fresh}`);await destination(/Debian is not enabled/,false);
   await keysLine('WSL · Debian');
-  await environment('windows');await accountRepo(docs.name);
+  await url('https://gitea.evolcampus.example/evolcampus/evolcampus-docs.git');
+  await environment('windows');
   await destination(/Already cloned here/,true,'Open');
-  assert.ok(!initialTabs.includes(docs.name));
+  assert.ok(!initialTabs.includes('evolcampus-docs'));
   await submit();assert.equal(await modal(),false);
-  assert.equal(await ev(()=>document.querySelector('#repo-tabs [aria-selected="true"] strong').textContent),docs.name);
+  assert.equal(await ev(()=>document.querySelector('#repo-tabs [aria-selected="true"] strong').textContent),'evolcampus-docs');
   const beforeClone=await tabs();
   assert.equal(beforeClone.length,initialTabs.length+1);
   console.log('PASS: destination validation, themed WSL link, one muted keys line, and Open for an existing clone');
