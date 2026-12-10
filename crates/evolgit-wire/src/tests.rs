@@ -124,3 +124,164 @@ fn the_response_line_limit_is_32_mib_and_has_a_stable_error_code() {
         ("response_too_large", "too big")
     );
 }
+
+#[test]
+fn the_recent_list_fixture_round_trips() {
+    use crate::recent::RecentRepositoryDto;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src-tauri/tests/fixtures/ipc/recent-repositories.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries: Vec<RecentRepositoryDto> = serde_json::from_value(fixture.clone()).unwrap();
+    assert_eq!(serde_json::to_value(entries).unwrap(), fixture);
+}
+
+/// The Recent list is the user's local paths: it holds exactly the four fields
+/// the file and the IPC answer need, so no credential and no repository content
+/// can ever travel in it.
+#[test]
+fn a_recent_entry_holds_a_name_an_environment_a_path_and_a_time_and_nothing_else() {
+    use crate::{
+        dto::{GitDto, LocationDto, PathDto, RepositoryDto},
+        environments::EnvironmentDto,
+        recent::RecentRepositoryDto,
+    };
+    use evolgit_git::path::GitPath;
+
+    fn repository(root: &[u8], environment: EnvironmentDto) -> RepositoryDto {
+        RepositoryDto {
+            id: "r1".into(),
+            root: GitPath::from(root.to_vec()).into(),
+            common_dir: GitPath::from(b"/repo/main/.git".to_vec()).into(),
+            kind: "normal".into(),
+            is_linked_worktree: false,
+            location: LocationDto::Native,
+            environment,
+            warnings: vec![],
+            git: GitDto {
+                version: "git version 2.53.0".into(),
+                supports_path_format_absolute: true,
+                supports_worktree_list_z: true,
+            },
+        }
+    }
+    let entry = RecentRepositoryDto::opened(
+        &repository(b"/home/user/dev/evolgit", EnvironmentDto::Native),
+        1_765_440_600_000,
+    );
+    assert_eq!(entry.name, "evolgit");
+    assert_eq!(entry.environment, EnvironmentDto::Native);
+    assert_eq!(
+        entry.path,
+        PathDto {
+            display: "/home/user/dev/evolgit".into(),
+            raw: "L2hvbWUvdXNlci9kZXYvZXZvbGdpdA==".into(),
+        }
+    );
+    assert_eq!(entry.last_opened_at, 1_765_440_600_000);
+    let mut keys: Vec<_> = serde_json::to_value(&entry)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["environment", "lastOpenedAt", "name", "path"]);
+    // A repository served by a distribution keeps its name and names the distribution.
+    let served = RecentRepositoryDto::opened(
+        &repository(
+            b"/home/user/work/parser",
+            EnvironmentDto::Wsl {
+                distro: "Debian".into(),
+            },
+        ),
+        2,
+    );
+    assert_eq!(served.name, "parser");
+    assert_eq!(
+        served.environment,
+        EnvironmentDto::Wsl {
+            distro: "Debian".into()
+        }
+    );
+}
+
+#[test]
+fn a_recent_name_is_the_last_component_of_the_root() {
+    use crate::{
+        dto::{GitDto, LocationDto, RepositoryDto},
+        environments::EnvironmentDto,
+        recent::RecentRepositoryDto,
+    };
+    use evolgit_git::path::GitPath;
+
+    fn name(root: &[u8]) -> String {
+        RecentRepositoryDto::opened(
+            &RepositoryDto {
+                id: "r1".into(),
+                root: GitPath::from(root.to_vec()).into(),
+                common_dir: GitPath::from(b"/repo/main/.git".to_vec()).into(),
+                kind: "normal".into(),
+                is_linked_worktree: false,
+                location: LocationDto::Native,
+                environment: EnvironmentDto::Native,
+                warnings: vec![],
+                git: GitDto {
+                    version: "git version 2.53.0".into(),
+                    supports_path_format_absolute: true,
+                    supports_worktree_list_z: true,
+                },
+            },
+            0,
+        )
+        .name
+    }
+    assert_eq!(name(b"/home/user/dev/evolgit"), "evolgit");
+    assert_eq!(name(b"/home/user/dev/evolgit/"), "evolgit");
+    assert_eq!(name(br"C:\dev\notes"), "notes");
+    assert_eq!(name(b"//wsl.localhost/Debian/home/user/repo"), "repo");
+    // Nothing to take: the whole display, never an empty name.
+    assert_eq!(name(b"/"), "/");
+}
+
+#[test]
+fn two_recent_entries_are_the_same_repository_by_environment_and_path() {
+    use crate::{dto::PathDto, environments::EnvironmentDto, recent::RecentRepositoryDto};
+
+    let entry = |environment: EnvironmentDto, display: &str, raw: &str| RecentRepositoryDto {
+        name: "repo".into(),
+        environment,
+        path: PathDto {
+            display: display.into(),
+            raw: raw.into(),
+        },
+        last_opened_at: 1,
+    };
+    let native = entry(EnvironmentDto::Native, "/repo/main", "L3JlcG8vbWFpbg==");
+    let debian = entry(
+        EnvironmentDto::Wsl {
+            distro: "Debian".into(),
+        },
+        "/repo/main",
+        "L3JlcG8vbWFpbg==",
+    );
+    let ubuntu = entry(
+        EnvironmentDto::Wsl {
+            distro: "Ubuntu".into(),
+        },
+        "/repo/main",
+        "L3JlcG8vbWFpbg==",
+    );
+    let other_path = entry(EnvironmentDto::Native, "/repo/other", "L3JlcG8vb3RoZXI=");
+    assert!(native.same_repository(&native));
+    assert!(debian.same_repository(&debian));
+    // The same Linux path in two distributions is two repositories.
+    assert!(!native.same_repository(&debian));
+    assert!(!debian.same_repository(&ubuntu));
+    assert!(!native.same_repository(&other_path));
+    // The raw bytes decide, not the display (a lossy display can repeat).
+    let lossy = entry(EnvironmentDto::Native, "/repo/main", "L3JlcG8vbWFp/g==");
+    assert!(!native.same_repository(&lossy));
+}

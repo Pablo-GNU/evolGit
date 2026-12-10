@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{base64, environments::EnvironmentDto};
 
-#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PathDto {
     pub display: String,
     pub raw: String,

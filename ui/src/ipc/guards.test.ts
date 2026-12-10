@@ -13,6 +13,7 @@ import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import linked from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import main from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import wsl from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
@@ -25,6 +26,8 @@ import {
   parseEnvironmentEntryDto,
   parseInstallAgentDto,
   parseIpcError,
+  parseRecentRepositoryDto,
+  parseRecentRepositoryList,
   parseRepositoryDto,
   parseWorktreeDto,
   parseWorktreeStatusDto,
@@ -133,6 +136,22 @@ describe("Rust IPC fixtures", () => {
   it("defines exactly the fixture's stable error codes", () => {
     expect(new Set(ipcErrorCodes)).toEqual(new Set(errors.map(({ code }) => code)));
   });
+
+  it.each(recents)("accepts recent repository $name", (fixture) => {
+    expect(parseRecentRepositoryDto(fixture)).toEqual(fixture);
+  });
+
+  it("pins the recent list's ten entries, most recent first, holding no credentials and no content", () => {
+    // The fixture is the whole answer of recent_repositories: a name, an environment, a path and a time.
+    expect(parseRecentRepositoryList(recents)).toEqual(recents);
+    expect(Object.keys(parseRecentRepositoryDto(recents[0])).sort()).toEqual([
+      "environment", "lastOpenedAt", "name", "path",
+    ]);
+    const times = parseRecentRepositoryList(recents).map((entry) => entry.lastOpenedAt);
+    expect(times).toEqual([...times].sort((a, b) => b - a));
+    expect(times.length).toBeLessThanOrEqual(10);
+    expect(recents.map((entry) => entry.environment.kind === "wsl")).toContain(true);
+  });
 });
 
 describe("malformed IPC payloads", () => {
@@ -208,6 +227,23 @@ describe("malformed IPC payloads", () => {
   it("rejects unknown error codes and missing messages", () => {
     expect(() => parseIpcError({ ...errors[0], code: "not_stable" })).toThrow();
     expect(() => parseIpcError({ code: "internal_error" })).toThrow();
+  });
+
+  it("rejects recent entries with a missing field, a stray field or a malformed environment", () => {
+    const entry = recents[0];
+    if (!entry) throw new Error("the fixture has no recent entry");
+    const { lastOpenedAt: _lastOpenedAt, ...withoutTime } = entry;
+    expect(() => parseRecentRepositoryDto(withoutTime)).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, extra: "token" })).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, name: 1 })).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, path: { display: "/repo" } })).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, environment: { kind: "docker" } })).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, environment: { kind: "wsl" } })).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, lastOpenedAt: -1 })).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, lastOpenedAt: 1.5 })).toThrow();
+    expect(() => parseRecentRepositoryDto({ ...entry, lastOpenedAt: "1765440600000" })).toThrow();
+    expect(() => parseRecentRepositoryList({ recents: [] })).toThrow(TypeError);
+    expect(() => parseRecentRepositoryList([entry, {}])).toThrow(TypeError);
   });
 });
 

@@ -23,9 +23,11 @@ use evolgit_core::{
 };
 use evolgit_wire::input::{check_repository_path, decode_worktree_path};
 
+use crate::recent::{self, RecentStore};
+
 use super::{
     commit::CommitState,
-    dto::{EnvironmentDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    dto::{EnvironmentDto, RecentRepositoryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     environments::{Environments, DEFAULT_SCAN_BUDGET},
     error::IpcError,
 };
@@ -123,6 +125,9 @@ pub struct AppState {
     pub(super) wsl_program: WslProgram,
     /// The agent shipped with the app, installed into a distribution on enabling.
     pub(super) agent_bundle: Option<PathBuf>,
+    /// The Recent list in the app data directory; without a directory it
+    /// remembers nothing (a state built outside the app writes no file).
+    pub(super) recent: RecentStore,
     /// Detection cache, pending confirmations, enabling in progress. The set of
     /// enabled environments lives for the app session only: there is no settings
     /// store in this repository yet.
@@ -155,6 +160,7 @@ impl AppState {
                 prefix: Vec::new(),
             },
             agent_bundle: None,
+            recent: RecentStore::default(),
             environments: Environments::default(),
             scan_budget: DEFAULT_SCAN_BUDGET,
             #[cfg(test)]
@@ -205,6 +211,23 @@ impl AppState {
     pub fn with_agent_bundle(mut self, path: impl Into<PathBuf>) -> Self {
         self.agent_bundle = Some(path.into());
         self
+    }
+
+    /// Reads and writes the Recent list in `store`: the app data directory in the
+    /// app, a temporary directory in tests.
+    pub fn with_recent(mut self, store: RecentStore) -> Self {
+        self.recent = store;
+        self
+    }
+
+    /// Records `repository` in the Recent list, most recent first. Best effort:
+    /// a list that cannot be written never fails the Open (or the Clone) that
+    /// recorded it, and nothing about the failure is logged: the paths are the
+    /// user's.
+    pub(super) fn remember_recent(&self, repository: &RepositoryDto) {
+        let _ = self
+            .recent
+            .record(RecentRepositoryDto::opened(repository, recent::now_ms()));
     }
 
     /// Forgets the open repositories served by `distro`'s agent, except through
@@ -314,7 +337,15 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
     let id = format!("r{number}");
     repos.insert(id.clone(), entry);
     dto.id = id;
+    drop(repos);
+    state.remember_recent(&dto);
     Ok(dto)
+}
+
+/// The Recent list: at most ten entries, most recent first. A missing,
+/// unreadable or corrupt file is an empty list, never an error.
+pub fn recent_repositories(state: &AppState) -> Vec<RecentRepositoryDto> {
+    state.recent.list()
 }
 
 pub fn list_worktrees(

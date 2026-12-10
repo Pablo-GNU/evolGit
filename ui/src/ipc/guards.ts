@@ -33,6 +33,7 @@ import {
   type LocationDto,
   type PathDto,
   type ReasonDto,
+  type RecentRepositoryDto,
   type RepositoryDto,
   type WarningDto,
   type WorktreeDto,
@@ -248,6 +249,10 @@ const i32: Guard<number> = (value): value is number =>
 const count: Guard<number> = (value): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+const isRecentRepository = object<RecentRepositoryDto>({
+  name: string, environment: isEnvironment, path: isPath, lastOpenedAt: count,
+});
+
 const isStagedCounts = object<StagedCountsDto>({
   total: count, added: count, modified: count, deleted: count, renamed: count, copied: count, typeChanged: count,
 });
@@ -331,6 +336,12 @@ export const parseCommitEventDto = (value: unknown): CommitEventDto =>
   parse(value, isCommitEvent, "CommitEventDto");
 export const parseRepositoryDto = (value: unknown): RepositoryDto =>
   parse(value, isRepository, "RepositoryDto");
+export const parseRecentRepositoryDto = (value: unknown): RecentRepositoryDto =>
+  parse(value, isRecentRepository, "RecentRepositoryDto");
+export const parseRecentRepositoryList = (value: unknown): RecentRepositoryDto[] => {
+  if (!Array.isArray(value)) throw new TypeError("Invalid IPC recent repository list");
+  return Array.from(value, parseRecentRepositoryDto);
+};
 export const parseWorktreeDto = (value: unknown): WorktreeDto =>
   parse(value, isWorktree, "WorktreeDto");
 export const parseWorktreeStatusDto = (value: unknown): WorktreeStatusDto =>

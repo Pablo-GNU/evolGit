@@ -6,8 +6,8 @@ use crate::ipc::{
     commit as commit_ops,
     dto::{
         CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto,
-        EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, RepositoryDto, WorktreeDto,
-        WorktreeStatusDto,
+        EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, RecentRepositoryDto,
+        RepositoryDto, WorktreeDto, WorktreeStatusDto,
     },
     environments,
     error::IpcError,
@@ -56,6 +56,16 @@ pub(crate) async fn close_repository(
     repository_id: String,
 ) -> Result<(), IpcError> {
     handlers::close_repository(state.inner(), repository_id)
+}
+
+/// The Recent list of app data, most recent first. Reading never fails: a
+/// missing, unreadable or corrupt file is an empty list.
+#[tauri::command]
+pub(crate) async fn recent_repositories(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<RecentRepositoryDto>, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || Ok(handlers::recent_repositories(&state))).await
 }
 
 #[tauri::command]

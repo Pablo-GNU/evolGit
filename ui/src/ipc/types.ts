@@ -36,6 +36,18 @@ export interface RepositoryDto {
   git: GitDto;
 }
 
+// The Recent list (src-tauri/tests/fixtures/ipc/recent-repositories.json): at most ten entries, most recent first.
+// Nothing else is kept: no credentials, no repository content. A missing, unreadable or corrupt file is an empty list.
+export interface RecentRepositoryDto {
+  // The last component of the repository root, for the list.
+  name: string;
+  // With the path, what makes two entries the same repository.
+  environment: EnvironmentDto;
+  path: PathDto;
+  // Milliseconds since the Unix epoch, from the app's clock.
+  lastOpenedAt: number;
+}
+
 // Environment list (src-tauri/src/ipc/environments.rs, fixtures environments.json and
 // enable-environment.json). The host entry has no `agent`; `wslVersion` is absent for it.
 export type AgentStatusDto =

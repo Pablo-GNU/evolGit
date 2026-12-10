@@ -1,11 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseRepositoryDto, parseWorktreeDto,
+  parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseRecentRepositoryList, parseRepositoryDto, parseWorktreeDto,
   parseWorktreeStatusDto,
 } from "./guards";
 import type {
-  CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+  CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, RecentRepositoryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto,
 } from "./types";
 
 // Command failures are data, not rejected promises. The picker returns null on
@@ -17,6 +17,9 @@ export interface IpcClient {
   listWorktrees(repositoryId: string): Promise<IpcResult<WorktreeDto[]>>;
   worktreeStatus(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<WorktreeStatusDto>>;
   closeRepository(repositoryId: string): Promise<IpcResult<void>>;
+  // The Recent list of app data: at most ten entries, most recent first. A missing, unreadable or corrupt file is an
+  // empty list, never an error; `open_repository` records the repository once it is open.
+  recentRepositories(): Promise<IpcResult<RecentRepositoryDto[]>>;
   listEnvironments(includeToolOwned: boolean): Promise<IpcResult<EnvironmentEntryDto[]>>;
   rescanEnvironments(includeToolOwned: boolean): Promise<IpcResult<EnvironmentEntryDto[]>>;
   // Without a confirmation the answer is a plan and nothing was done; the plan's token confirms it.
@@ -89,6 +92,7 @@ export const tauriIpcClient: IpcClient = {
   closeRepository: (repositoryId) => command("close_repository", { repositoryId }, (value) => {
     if (value !== null) throw new TypeError("Invalid IPC close acknowledgement");
   }),
+  recentRepositories: () => command("recent_repositories", {}, parseRecentRepositoryList),
   listEnvironments: (includeToolOwned) => command("list_environments", { includeToolOwned }, parseEntries),
   rescanEnvironments: (includeToolOwned) => command("rescan_environments", { includeToolOwned }, parseEntries),
   enableEnvironment: (name, confirmation) => command(

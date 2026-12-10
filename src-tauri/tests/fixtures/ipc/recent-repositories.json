@@ -1,0 +1,36 @@
+[
+  {
+    "environment": {
+      "kind": "native"
+    },
+    "lastOpenedAt": 1765440600000,
+    "name": "evolgit",
+    "path": {
+      "display": "/home/user/dev/evolgit",
+      "raw": "L2hvbWUvdXNlci9kZXYvZXZvbGdpdA=="
+    }
+  },
+  {
+    "environment": {
+      "distro": "Debian",
+      "kind": "wsl"
+    },
+    "lastOpenedAt": 1765437000000,
+    "name": "parser",
+    "path": {
+      "display": "/home/user/work/parser",
+      "raw": "L2hvbWUvdXNlci93b3JrL3BhcnNlcg=="
+    }
+  },
+  {
+    "environment": {
+      "kind": "native"
+    },
+    "lastOpenedAt": 1765350000000,
+    "name": "notes",
+    "path": {
+      "display": "C:\\dev\\notes",
+      "raw": "QzpcZGV2XG5vdGVz"
+    }
+  }
+]

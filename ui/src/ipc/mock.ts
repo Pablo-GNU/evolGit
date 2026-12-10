@@ -16,6 +16,7 @@
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
 import errorFixtures from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import linkedFixture from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
+import recentFixtures from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import repositoryFixture from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
 import wslFixture from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
 import statusFixture from "../../../src-tauri/tests/fixtures/ipc/status.json";
@@ -23,7 +24,7 @@ import worktreeFixtures from "../../../src-tauri/tests/fixtures/ipc/worktrees.js
 import type { IpcClient, IpcResult } from "./client";
 import { cancelMockCommit, newCommitState, startMockCommit, type CommitKind, type CommitState } from "./mock-commit";
 import { createMockEnvironments, type MockEnvironments } from "./mock-environments";
-import { parseCommitContextDto, parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
+import { parseCommitContextDto, parseIpcError, parseRecentRepositoryDto, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
 import { conflictKinds, type CommitContextDto, type CommitPlanDto, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
 
 interface Scenario {
@@ -201,6 +202,11 @@ export const mockIpcClient: IpcClient = {
   async closeRepository(repositoryId) {
     await delay();
     return open.delete(repositoryId) ? ok(undefined) : fail(errorFor("unknown_repository"));
+  },
+  // The pinned Recent list; the mock does not record opens of its own.
+  async recentRepositories() {
+    await delay();
+    return ok(Array.from(recentFixtures, parseRecentRepositoryDto));
   },
   listEnvironments: (includeToolOwned) => environments().listEnvironments(includeToolOwned),
   rescanEnvironments: (includeToolOwned) => environments().rescanEnvironments(includeToolOwned),

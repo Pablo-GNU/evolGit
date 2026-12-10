@@ -3,3 +3,4 @@
 pub use evolgit_wire::commit::*;
 pub use evolgit_wire::dto::*;
 pub use evolgit_wire::environments::*;
+pub use evolgit_wire::recent::*;

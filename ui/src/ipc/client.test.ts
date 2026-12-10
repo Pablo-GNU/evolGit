@@ -10,6 +10,7 @@ import commitStarted from "../../../src-tauri/tests/fixtures/ipc/commit-started.
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
+import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import { tauriIpcClient as client } from "./client";
@@ -56,6 +57,19 @@ it("returns a stable IPC error when Tauri rejects with one", async () => {
   const error = { code: "unknown_repository", message: "Repository is not open" };
   vi.mocked(invoke).mockRejectedValueOnce(error);
   expect(await client.closeRepository("closed")).toEqual({ ok: false, error });
+});
+
+it("reads the recent list without arguments and parses it", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(recents);
+  expect(await client.recentRepositories()).toEqual({ ok: true, value: recents });
+  expect(vi.mocked(invoke).mock.calls).toEqual([["recent_repositories", {}]]);
+});
+
+it("normalizes a recent list that does not parse to internal_error", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({ recents: [] }).mockResolvedValueOnce([{}, ...recents]);
+  for (const request of [client.recentRepositories(), client.recentRepositories()]) {
+    expect(await request).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  }
 });
 
 it("normalizes malformed responses and rejections to internal_error", async () => {

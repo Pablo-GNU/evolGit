@@ -25,8 +25,8 @@ use super::{
         AgentStatusDto, BranchDto, BranchHeadDto, CommitContextDto, CommitEventDto, CommitFinalDto,
         CommitModeDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto,
         EnvironmentDto, EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto,
-        InstallAgentDto, OutputRelay, OutputStreamDto, RepositoryDto, SigningDto, WarningDto,
-        WorktreeDto, WorktreeStatusDto, WslProblemDto,
+        InstallAgentDto, OutputRelay, OutputStreamDto, RecentRepositoryDto, RepositoryDto,
+        SigningDto, WarningDto, WorktreeDto, WorktreeStatusDto, WslProblemDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -506,6 +506,49 @@ fn environment_fixtures() {
             EnableEnvironmentDto::Enabled {
                 environment: debian(),
             },
+        ],
+    );
+}
+
+fn recent_entry(
+    name: &str,
+    environment: EnvironmentDto,
+    root: &[u8],
+    last_opened_at: u64,
+) -> RecentRepositoryDto {
+    RecentRepositoryDto {
+        name: name.into(),
+        environment,
+        path: path(root).into(),
+        last_opened_at,
+    }
+}
+
+#[test]
+fn recent_repositories_fixture() {
+    assert_fixture(
+        "recent-repositories.json",
+        vec![
+            recent_entry(
+                "evolgit",
+                EnvironmentDto::Native,
+                b"/home/user/dev/evolgit",
+                1_765_440_600_000,
+            ),
+            recent_entry(
+                "parser",
+                EnvironmentDto::Wsl {
+                    distro: "Debian".into(),
+                },
+                b"/home/user/work/parser",
+                1_765_437_000_000,
+            ),
+            recent_entry(
+                "notes",
+                EnvironmentDto::Native,
+                br"C:\dev\notes",
+                1_765_350_000_000,
+            ),
         ],
     );
 }

@@ -8,6 +8,7 @@
     "allow-list-worktrees",
     "allow-worktree-status",
     "allow-close-repository",
+    "allow-recent-repositories",
     "allow-list-environments",
     "allow-rescan-environments",
     "allow-enable-environment",

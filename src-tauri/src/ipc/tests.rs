@@ -10,15 +10,18 @@ use std::{
 use evolgit_agent_client::{AgentClient, Launcher};
 use evolgit_core::{Host, RepositoryService};
 use evolgit_git::GitRunner;
+use evolgit_wire::environments::EnvironmentDto;
 
 use super::{
     base64,
     dto::{BranchHeadDto, LocationDto, WarningDto},
     error::IpcError,
     handlers::{
-        close_repository, list_worktrees, open_repository, worktree_status, AppState, WslAgents,
+        close_repository, list_worktrees, open_repository, recent_repositories, worktree_status,
+        AppState, WslAgents,
     },
 };
+use crate::recent::RecentStore;
 
 pub(super) struct TempDir(pub(super) PathBuf);
 
@@ -238,6 +241,60 @@ fn opens_lists_reports_status_and_closes_by_opaque_id() {
 }
 
 #[test]
+fn opening_a_repository_records_it_in_the_recent_list() {
+    let temp = TempDir::new();
+    let data = TempDir::new();
+    let main = temp.committed_repo();
+    git(
+        &temp.0,
+        &["init", "--template=", "-b", "main", "other repo"],
+    );
+    let other = temp.0.join("other repo");
+    let state = AppState::default().with_recent(RecentStore::in_directory(&data.0));
+
+    // Nothing opened yet: an empty list, never an error.
+    assert!(recent_repositories(&state).is_empty());
+
+    let opened = open_repository(&state, path_string(&main)).unwrap();
+    let list = recent_repositories(&state);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "main repo");
+    assert_eq!(list[0].path, opened.root);
+    assert_eq!(list[0].environment, EnvironmentDto::Native);
+    assert!(list[0].last_opened_at > 0);
+    assert!(data.0.join("recent-repositories.json").is_file());
+
+    // Opening it again moves it to the top instead of adding an entry.
+    open_repository(&state, path_string(&main)).unwrap();
+    assert_eq!(recent_repositories(&state).len(), 1);
+
+    // The most recent open comes first, and closing a tab changes nothing.
+    let closed = open_repository(&state, path_string(&other)).unwrap();
+    let list = recent_repositories(&state);
+    assert_eq!(
+        list.iter()
+            .map(|entry| &entry.path.display)
+            .collect::<Vec<_>>(),
+        [&closed.root.display, &opened.root.display]
+    );
+    close_repository(&state, closed.id).unwrap();
+    assert_eq!(recent_repositories(&state).len(), 2);
+}
+
+#[test]
+fn a_recent_list_that_cannot_be_written_never_fails_an_open() {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    // A file stands where the app data directory would be created.
+    let blocked = temp.0.join("app data");
+    fs::write(&blocked, "not a directory").unwrap();
+    let state = AppState::default().with_recent(RecentStore::in_directory(&blocked));
+    open_repository(&state, path_string(&main)).unwrap();
+    assert!(recent_repositories(&state).is_empty());
+    assert_eq!(fs::read_to_string(&blocked).unwrap(), "not a directory");
+}
+
+#[test]
 fn maps_validation_and_core_errors() {
     let temp = TempDir::new();
     let state = AppState::default();
@@ -347,6 +404,7 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-list-worktrees",
             "allow-worktree-status",
             "allow-close-repository",
+            "allow-recent-repositories",
             "allow-list-environments",
             "allow-rescan-environments",
             "allow-enable-environment",
