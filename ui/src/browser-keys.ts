@@ -19,7 +19,7 @@ const anyShift = new Set(["p", "g", "r", "n"]);
 const noShift = new Set(["s", "f", "u", "j", "h", "t", "w", "l"]);
 // With Ctrl (or Meta) and Shift: devtools, for release builds only.
 const devtoolsLetters = new Set(["i", "j", "c"]);
-// With no Alt or Ctrl: reload, find next, caret browsing, fullscreen, whatever modifiers are held.
+// Reload, find next, caret browsing, fullscreen: with Ctrl or Shift too, but Alt disqualifies them (Alt+F5 is not a browser key).
 const functionKeys = new Set(["F3", "F5", "F7", "F11"]);
 const browserKeys = new Set(["BrowserBack", "BrowserForward", "BrowserRefresh", "BrowserSearch", "BrowserHome", "BrowserStop", "BrowserFavorites"]);
 // With Alt only: address bar, back, forward.

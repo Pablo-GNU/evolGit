@@ -5,10 +5,30 @@ use tauri::Manager;
 mod commands;
 pub mod ipc;
 
+/// Whether the WebView keeps its own accelerator keys (print, find, reload, DevTools...). Release builds turn them off,
+/// because the app is not a browser page (`ui/src/browser-keys.ts` cancels the same keys in the UI); a debug build keeps
+/// them so that F12 opens DevTools. Zoom is unaffected: it follows `zoomHotkeysEnabled`, which the config leaves unset.
+const fn browser_accelerator_keys() -> bool {
+    cfg!(debug_assertions)
+}
+
+/// Run in the page of a debug build, so that the UI also lets the DevTools keys through (`ui/src/main.ts`): the
+/// bundle is always a production build, so its own `import.meta.env.DEV` is false in `cargo run`.
+const DEBUG_BUILD_SCRIPT: &str = "window.__EVOLGIT_DEBUG__ = true;";
+
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // The windows of the config are created here (`"create": false`) to set the accelerator keys per build.
+            for config in &app.config().app.windows {
+                let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
+                    .browser_accelerator_keys(browser_accelerator_keys());
+                if cfg!(debug_assertions) {
+                    window = window.initialization_script(DEBUG_BUILD_SCRIPT);
+                }
+                window.build()?;
+            }
             let mut state = ipc::handlers::AppState::default();
             // The agent that enabling a WSL distribution installs (bundle.resources).
             if let Ok(resources) = app.path().resource_dir() {

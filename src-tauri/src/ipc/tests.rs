@@ -364,12 +364,19 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
     let config: serde_json::Value =
         serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     assert_eq!(config["app"]["withGlobalTauri"], false);
-    // The WebView is not a browser: its own accelerator keys (print, find, reload...) are off at the native level
-    // (WebView2 AreBrowserAcceleratorKeysEnabled); the UI cancels the same keys again in `ui/src/browser-keys.ts`.
-    assert_eq!(
-        config["app"]["windows"][0]["browserAcceleratorKeys"], false,
-        "the main window must disable the WebView's browser accelerator keys"
-    );
+    // The main window is created in `lib.rs`, so that the WebView's own accelerator keys (print, find, reload...)
+    // are off in release builds only; a debug build keeps them (F12 opens DevTools). The config must neither
+    // switch them off for every build nor create the window by itself. It must not touch zoom either: with
+    // `zoomHotkeysEnabled` unset Tauri passes false to WebView2's IsZoomControlEnabled, as before.
+    let window = &config["app"]["windows"][0];
+    assert_eq!(window["label"], "main");
+    assert_eq!(window["create"], false);
+    assert!(window.get("browserAcceleratorKeys").is_none());
+    assert!(window.get("zoomHotkeysEnabled").is_none());
+    assert_eq!(crate::browser_accelerator_keys(), cfg!(debug_assertions));
+    // The UI keeps its DevTools keys in the same debug builds: the script that flags them is the one `main.ts` reads.
+    assert!(crate::DEBUG_BUILD_SCRIPT.contains("__EVOLGIT_DEBUG__"));
+    assert!(include_str!("../../../ui/src/main.ts").contains("__EVOLGIT_DEBUG__"));
     assert!(config.get("plugins").is_none());
     let csp = config["app"]["security"]["csp"].as_str().unwrap();
     for required in [

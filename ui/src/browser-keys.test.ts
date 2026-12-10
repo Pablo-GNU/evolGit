@@ -93,6 +93,9 @@ describe("the browser keys the app blocks", () => {
     expect(isBrowserKey(chord("p", "alt"), release)).toBe(false);
     expect(isBrowserKey(chord("p", "ctrl", "alt", "shift"), release)).toBe(false);
     expect(isBrowserKey(chord("s", "ctrl", "shift"), release)).toBe(false);
+    // Alt disqualifies the function keys; Ctrl does not.
+    expect(isBrowserKey(chord("F5", "alt"), release)).toBe(false);
+    expect(isBrowserKey(chord("F5", "ctrl"), release)).toBe(true);
     expect(isBrowserKey(chord("d", "alt", "shift"), release)).toBe(false);
     expect(isBrowserKey(chord("ArrowLeft", "alt", "shift"), release)).toBe(false);
   });
