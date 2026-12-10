@@ -35,15 +35,13 @@
 //! closed without `unsafe` process creation; the window is kept to the spawn,
 //! one assignment and the resume.
 
-use std::{
-    io,
-    os::windows::{io::AsRawHandle, process::ChildExt},
-    process::Child,
-    ptr,
-};
+use std::{io, os::windows::io::AsRawHandle, process::Child, ptr};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
+    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
     System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+        },
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
@@ -51,7 +49,9 @@ use windows_sys::Win32::{
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
-        Threading::{ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED},
+        Threading::{
+            OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
+        },
     },
 };
 
@@ -159,12 +159,60 @@ impl Drop for Job {
     }
 }
 
-/// Lets a child started with [`CREATION_FLAGS`] run: resumes its main thread.
+/// A handle closed on drop, on every path out of [`resume`].
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is a valid handle that only `Handle` owns and closes, once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Lets a child started with [`CREATION_FLAGS`] run: resumes its thread. `std`
+/// stable does not expose the main thread's handle, so the threads of the
+/// process (exactly one, as it has not run yet) are found in a snapshot. Fails
+/// if none is found or one cannot be resumed; the caller then kills Git.
 pub(crate) fn resume(child: &Child) -> io::Result<()> {
-    // SAFETY: the thread handle is borrowed from `child`, which created the
-    // process suspended and retains it, so it is valid for the call; ResumeThread
-    // does not take ownership.
-    let previous = unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) };
+    // SAFETY: TH32CS_SNAPTHREAD takes a snapshot of all threads; the process id
+    // argument is ignored for it, and no pointer is passed.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = Handle(snapshot);
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..THREADENTRY32::default()
+    };
+    let mut resumed = 0;
+    // SAFETY: `snapshot.0` is a valid snapshot handle owned by `snapshot`; `entry`
+    // is a live THREADENTRY32 with `dwSize` set, as the call requires.
+    let mut more = unsafe { Thread32First(snapshot.0, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == child.id() {
+            resume_thread(entry.th32ThreadID)?;
+            resumed += 1;
+        }
+        // SAFETY: as for Thread32First above; `entry` keeps its `dwSize`.
+        more = unsafe { Thread32Next(snapshot.0, &mut entry) } != 0;
+    }
+    if resumed == 0 {
+        return Err(io::Error::other("no thread of the suspended Git was found"));
+    }
+    Ok(())
+}
+
+fn resume_thread(id: u32) -> io::Result<()> {
+    // SAFETY: plain values only; a null result (failure) is checked below.
+    let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, id) };
+    if thread.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let thread = Handle(thread);
+    // SAFETY: `thread.0` is a valid thread handle with THREAD_SUSPEND_RESUME
+    // access, owned by `thread`; ResumeThread does not take ownership.
+    let previous = unsafe { ResumeThread(thread.0) };
     if previous == u32::MAX {
         return Err(io::Error::last_os_error());
     }
