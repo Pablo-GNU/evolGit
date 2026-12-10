@@ -6,8 +6,8 @@ use crate::ipc::{
     commit as commit_ops,
     dto::{
         CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto,
-        EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, RecentRepositoryDto,
-        RepositoryDto, WorktreeDto, WorktreeStatusDto,
+        EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, LocationCheckDto,
+        RecentRepositoryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto,
     },
     environments,
     error::IpcError,
@@ -29,6 +29,16 @@ pub(crate) async fn open_repository(
 ) -> Result<RepositoryDto, IpcError> {
     let state = Arc::clone(state.inner());
     blocking(move || handlers::open_repository(&state, path)).await
+}
+
+/// The read-only check Open runs first: a state, and never a registered handle.
+#[tauri::command]
+pub(crate) async fn check_location(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<LocationCheckDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || handlers::check_location(&state, path)).await
 }
 
 #[tauri::command]

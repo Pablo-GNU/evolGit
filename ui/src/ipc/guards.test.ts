@@ -12,6 +12,7 @@ import environmentsWslUnavailable from "../../../src-tauri/tests/fixtures/ipc/en
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import linked from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
+import locationChecks from "../../../src-tauri/tests/fixtures/ipc/location-check.json";
 import main from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
 import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import wsl from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
@@ -26,6 +27,7 @@ import {
   parseEnvironmentEntryDto,
   parseInstallAgentDto,
   parseIpcError,
+  parseLocationCheckDto,
   parseRecentRepositoryDto,
   parseRecentRepositoryList,
   parseRepositoryDto,
@@ -42,6 +44,35 @@ describe("Rust IPC fixtures", () => {
   it("tells the environment that served a repository", () => {
     expect(parseRepositoryDto(main).environment).toEqual({ kind: "native" });
     expect(parseRepositoryDto(wsl).environment).toEqual({ kind: "wsl", distro: "Debian" });
+  });
+
+  it.each(locationChecks)("accepts location check $state", (fixture) => {
+    expect(parseLocationCheckDto(fixture)).toEqual(fixture);
+  });
+
+  it("covers every location check state and carries the data of each one", () => {
+    const byState = Object.fromEntries(locationChecks.map((entry) => [entry.state, entry]));
+    expect(new Set(locationChecks.map((entry) => entry.state))).toEqual(new Set([
+      "ready", "alreadyOpen", "worktree", "subfolder", "notARepository", "missingFolder", "distributionNotEnabled",
+    ]));
+    expect(byState.ready).toMatchObject({
+      environment: { kind: "native" }, root: { display: "/home/user/dev/evolgit" },
+    });
+    // A repository that is already open names its tab and the same root.
+    expect(byState.alreadyOpen).toMatchObject({ repositoryId: "r1", root: byState.ready?.root });
+    // A linked worktree is its own root, served by the distribution's agent.
+    expect(byState.worktree).toMatchObject({
+      environment: { kind: "wsl", distro: "Debian" }, root: { display: "/home/u/repo/topic" },
+    });
+    expect(byState.subfolder?.root).not.toEqual(byState.worktree?.root);
+    // The states without a repository have no root and no tab.
+    for (const state of ["notARepository", "missingFolder", "distributionNotEnabled"] as const) {
+      expect(byState[state]).not.toHaveProperty("root");
+      expect(byState[state]).not.toHaveProperty("repositoryId");
+    }
+    // The slow /mnt/c path comes with the state, not instead of it.
+    expect(byState.missingFolder?.warnings).toEqual([{ code: "slow_windows_mount" }]);
+    expect(byState.distributionNotEnabled?.environment).toEqual({ kind: "wsl", distro: "Ubuntu-24.04" });
   });
 
   it.each(environments)("accepts environment $name", (fixture) => {
@@ -164,6 +195,30 @@ describe("malformed IPC payloads", () => {
     expect(() => parseRepositoryDto({
       ...main, warnings: [{ code: "slow_windows_mount", distro: "Debian" }],
     })).toThrow();
+  });
+
+  it("rejects location checks whose state and data disagree", () => {
+    const byState = Object.fromEntries(locationChecks.map((entry) => [entry.state, entry]));
+    const ready = byState.ready;
+    const alreadyOpen = byState.alreadyOpen;
+    const notARepository = byState.notARepository;
+    const disabled = byState.distributionNotEnabled;
+    if (!ready || !alreadyOpen || !notARepository || !disabled) throw new Error("fixture is short");
+    const { root: _root, ...withoutRoot } = ready;
+    const { repositoryId: _repositoryId, ...withoutTab } = alreadyOpen;
+    expect(() => parseLocationCheckDto(withoutRoot)).toThrow();
+    expect(() => parseLocationCheckDto(withoutTab)).toThrow();
+    expect(() => parseLocationCheckDto({ ...ready, state: "opened" })).toThrow();
+    expect(() => parseLocationCheckDto({ ...ready, extra: true })).toThrow();
+    expect(() => parseLocationCheckDto({ ...ready, root: { display: "/repo" } })).toThrow();
+    // A state without a repository cannot carry one, and only alreadyOpen names a tab.
+    expect(() => parseLocationCheckDto({ ...notARepository, root: ready.root })).toThrow();
+    expect(() => parseLocationCheckDto({ ...notARepository, repositoryId: "r1" })).toThrow();
+    expect(() => parseLocationCheckDto({ ...ready, repositoryId: "r1" })).toThrow();
+    expect(() => parseLocationCheckDto({ ...alreadyOpen, root: undefined })).toThrow();
+    // A path of a distribution that is not enabled names it.
+    expect(() => parseLocationCheckDto({ ...disabled, environment: { kind: "native" } })).toThrow();
+    expect(() => parseLocationCheckDto({ ...ready, warnings: [{ code: "slow_windows_mount", distro: "Debian" }] })).toThrow();
   });
 
   it("rejects malformed environments and enable answers", () => {

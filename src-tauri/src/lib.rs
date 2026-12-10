@@ -50,6 +50,7 @@ pub fn run() -> tauri::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_repository,
+            commands::check_location,
             commands::list_worktrees,
             commands::worktree_status,
             commands::close_repository,

@@ -19,15 +19,22 @@ use std::{
 
 use evolgit_agent_client::{AgentClient, RepositoryHandle};
 use evolgit_core::{
-    parse_input_path, route_location_on, Host, Repository, RepositoryService, Route,
+    classify_location_on, parse_input_path, route_location_on, warnings as location_warnings, Host,
+    LocationCheck, LocationKind, Repository, RepositoryService, Route,
 };
-use evolgit_wire::input::{check_repository_path, decode_worktree_path};
+use evolgit_wire::{
+    base64::decode,
+    input::{check_repository_path, decode_worktree_path},
+};
 
 use crate::recent::{self, RecentStore};
 
 use super::{
     commit::CommitState,
-    dto::{EnvironmentDto, RecentRepositoryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    dto::{
+        EnvironmentDto, LocationCheckDto, LocationCheckStateDto, PathDto, RecentRepositoryDto,
+        RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto,
+    },
     environments::{Environments, DEFAULT_SCAN_BUDGET},
     error::IpcError,
 };
@@ -268,6 +275,41 @@ impl AppState {
             .map_err(|_| IpcError::new("internal_error", "Repository state is unavailable"))
     }
 
+    /// The id of the open repository that `environment` and the common Git
+    /// directory name, when the app has it open: one repository is one handle,
+    /// whichever worktree the path names (`D2`). T4 gives a repository this
+    /// identity; until then it is the environment plus the bytes of the common
+    /// directory, and the lowest id answers when one repository was opened twice.
+    fn open_id(
+        &self,
+        environment: &EnvironmentDto,
+        common_dir: &[u8],
+    ) -> Result<Option<String>, IpcError> {
+        let same_repository = |entry: &Entry| match entry {
+            Entry::Native(repository) => {
+                matches!(environment, EnvironmentDto::Native)
+                    && repository.common_dir.as_bytes() == common_dir
+            }
+            Entry::Wsl {
+                distro,
+                common_dir: raw,
+                ..
+            } => {
+                matches!(
+                    environment,
+                    EnvironmentDto::Wsl { distro: checked }
+                        if checked.eq_ignore_ascii_case(distro)
+                ) && decode(raw).is_some_and(|bytes| bytes == common_dir)
+            }
+        };
+        Ok(self
+            .repos()?
+            .iter()
+            .filter(|(_, entry)| same_repository(entry))
+            .map(|(id, _)| id.clone())
+            .min())
+    }
+
     // Do not hold the map lock while performing blocking Git operations.
     pub(super) fn repository(&self, id: &str) -> Result<Entry, IpcError> {
         self.repos()?
@@ -340,6 +382,183 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
     drop(repos);
     state.remember_recent(&dto);
     Ok(dto)
+}
+
+/// The read-only check Open runs first (`D4`): what the app would do with this
+/// path, without opening anything, creating anything or registering a handle.
+/// A path that is a subfolder or a linked worktree folder answers with the
+/// repository root Open would register, and an open repository answers with the
+/// id of its tab (`D2`).
+pub fn check_location(state: &AppState, path: String) -> Result<LocationCheckDto, IpcError> {
+    check_repository_path(&path)?;
+    // A path that does not parse goes to the native service for its error.
+    let route = match parse_input_path(&path) {
+        Ok(input) => route_location_on(state.host, input.as_str(), &state.wsl.enabled())?,
+        Err(_) => Route::Native { path: path.clone() },
+    };
+    match route {
+        Route::Native { path } => {
+            // A path of a WSL distribution that is not enabled belongs to no host
+            // Git: it is a state, never a native read of the UNC path (S2).
+            if let LocationKind::WslUnc { distro } = classify_location_on(state.host, &path) {
+                return Ok(LocationCheckDto::without_repository(
+                    LocationCheckStateDto::DistributionNotEnabled,
+                    EnvironmentDto::Wsl { distro },
+                    Vec::new(),
+                ));
+            }
+            checked_by_the_host(state, &path)
+        }
+        Route::Wsl { distro, linux_path } => checked_by_the_agent(state, &distro, &linux_path),
+    }
+}
+
+/// What a check found in a repository, before the answer names its state.
+struct Checked {
+    environment: EnvironmentDto,
+    root: PathDto,
+    common_dir: Vec<u8>,
+    /// The typed path is a linked worktree's own folder.
+    worktree: bool,
+    /// The typed path is the repository's own folder, not one below it.
+    exact: bool,
+    warnings: Vec<WarningDto>,
+}
+
+impl Checked {
+    fn of_repository(
+        environment: EnvironmentDto,
+        repository: &Repository,
+        exact: bool,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            environment,
+            root: repository.root.clone().into(),
+            common_dir: repository.common_dir.as_bytes().to_vec(),
+            worktree: repository.is_linked_worktree,
+            exact,
+            warnings,
+        }
+    }
+
+    /// `alreadyOpen` wins over the worktree and subfolder states: it is the one
+    /// that sends Open to the tab instead of registering a second handle (`D2`).
+    fn answer(self, state: &AppState) -> Result<LocationCheckDto, IpcError> {
+        if let Some(id) = state.open_id(&self.environment, &self.common_dir)? {
+            return Ok(LocationCheckDto::already_open(
+                self.environment,
+                id,
+                self.root,
+                self.warnings,
+            ));
+        }
+        let found = match (self.exact, self.worktree) {
+            (true, true) => LocationCheckStateDto::Worktree,
+            (true, false) => LocationCheckStateDto::Ready,
+            (false, _) => LocationCheckStateDto::Subfolder,
+        };
+        Ok(LocationCheckDto::found(
+            found,
+            self.environment,
+            self.root,
+            self.warnings,
+        ))
+    }
+}
+
+fn checked_by_the_host(state: &AppState, path: &str) -> Result<LocationCheckDto, IpcError> {
+    let environment = EnvironmentDto::Native;
+    // The notes of a location do not depend on there being a repository in it: a
+    // `/mnt/c` path is slow whether or not it holds one.
+    let warnings = || {
+        location_warnings(classify_location_on(state.host, path))
+            .into_iter()
+            .map(WarningDto::from)
+            .collect()
+    };
+    Ok(match state.service.check_location(path)? {
+        LocationCheck::Repository(repository) => {
+            Checked::of_repository(environment, &repository, true, warnings()).answer(state)?
+        }
+        LocationCheck::Subfolder(repository) => {
+            Checked::of_repository(environment, &repository, false, warnings()).answer(state)?
+        }
+        LocationCheck::Missing => LocationCheckDto::without_repository(
+            LocationCheckStateDto::MissingFolder,
+            environment,
+            warnings(),
+        ),
+        LocationCheck::NotARepository => LocationCheckDto::without_repository(
+            LocationCheckStateDto::NotARepository,
+            environment,
+            warnings(),
+        ),
+    })
+}
+
+fn checked_by_the_agent(
+    state: &AppState,
+    distro: &str,
+    linux_path: &str,
+) -> Result<LocationCheckDto, IpcError> {
+    let environment = EnvironmentDto::Wsl {
+        distro: distro.into(),
+    };
+    let client = state
+        .wsl
+        .get(distro)
+        .ok_or_else(|| IpcError::agent_failed("The WSL distribution is not enabled"))?;
+    // The notes of the distribution's path, which it classifies itself when it
+    // finds a repository there; `/mnt/c` is slow either way.
+    let warnings = || {
+        location_warnings(classify_location_on(state.host, linux_path))
+            .into_iter()
+            .map(WarningDto::from)
+            .collect()
+    };
+    let opened = match client.open_repository(linux_path) {
+        Ok(opened) => opened,
+        // The agent's answer for a folder that is not there, and for one that is
+        // not a repository at all; it classified both before any handle.
+        Err(error) if error.code == "invalid_path" => {
+            return Ok(LocationCheckDto::without_repository(
+                LocationCheckStateDto::MissingFolder,
+                environment,
+                warnings(),
+            ))
+        }
+        Err(error) if error.code == "not_a_repository" => {
+            return Ok(LocationCheckDto::without_repository(
+                LocationCheckStateDto::NotARepository,
+                environment,
+                warnings(),
+            ))
+        }
+        Err(error) => return Err(error),
+    };
+    // A check registers nothing, so the agent's handle of it goes away at once.
+    let _ = client.close_repository(&opened.handle);
+    let repository = opened.repository;
+    let exact = is_the_same_folder(linux_path, &repository.root.display);
+    Checked {
+        environment,
+        root: repository.root,
+        // A common directory that does not decode names no open repository.
+        common_dir: decode(&repository.common_dir.raw).unwrap_or_default(),
+        worktree: repository.is_linked_worktree,
+        exact,
+        warnings: repository.warnings,
+    }
+    .answer(state)
+}
+
+/// Whether a typed path is the folder the agent reports as its root. Only the
+/// spelling is compared, because the distribution's filesystem is not reachable
+/// from the host: a `..` component that survived would answer `subfolder`, which
+/// resolves to the same root and registers the same repository.
+fn is_the_same_folder(path: &str, root: &str) -> bool {
+    path.trim_end_matches('/') == root.trim_end_matches('/')
 }
 
 /// The Recent list: at most ten entries, most recent first. A missing,

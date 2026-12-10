@@ -14,11 +14,11 @@ use evolgit_wire::environments::EnvironmentDto;
 
 use super::{
     base64,
-    dto::{BranchHeadDto, LocationDto, WarningDto},
+    dto::{BranchHeadDto, LocationCheckStateDto, LocationDto, WarningDto},
     error::IpcError,
     handlers::{
-        close_repository, list_worktrees, open_repository, recent_repositories, worktree_status,
-        AppState, WslAgents,
+        check_location, close_repository, list_worktrees, open_repository, recent_repositories,
+        worktree_status, AppState, WslAgents,
     },
 };
 use crate::recent::RecentStore;
@@ -356,6 +356,105 @@ fn maps_validation_and_core_errors() {
     );
 }
 
+#[test]
+fn a_location_check_answers_every_native_state_without_opening_anything() {
+    let temp = TempDir::new();
+    let data = TempDir::new();
+    let main = temp.committed_repo();
+    let nested = main.join("nested dir");
+    fs::create_dir(&nested).unwrap();
+    let topic = temp.0.join("topic repo");
+    let topic_nested = topic.join("nested dir");
+    git(&main, &["worktree", "add", "-b", "topic", "../topic repo"]);
+    fs::create_dir(&topic_nested).unwrap();
+    git(&temp.0, &["init", "--template=", "--bare", "bare.git"]);
+    let bare = temp.0.join("bare.git");
+    let state = AppState::default().with_recent(RecentStore::in_directory(&data.0));
+
+    let ready = check_location(&state, path_string(&main)).unwrap();
+    assert_eq!(ready.state, LocationCheckStateDto::Ready);
+    assert_eq!(ready.environment, EnvironmentDto::Native);
+    assert!(ready.root.is_some());
+    assert!(ready.repository_id.is_none());
+    assert!(ready.warnings.is_empty());
+    // Nothing was opened and nothing was recorded: a check never changes what is open.
+    assert_code(list_worktrees(&state, "r1".into()), "unknown_repository");
+    assert!(recent_repositories(&state).is_empty());
+
+    // A folder below the root resolves to it (the fixture's path has a space).
+    let subfolder = check_location(&state, path_string(&nested)).unwrap();
+    assert_eq!(subfolder.state, LocationCheckStateDto::Subfolder);
+    assert_eq!(subfolder.root, ready.root);
+
+    // A linked worktree's own folder is its root, and a folder inside it is a subfolder of it.
+    let worktree = check_location(&state, path_string(&topic)).unwrap();
+    assert_eq!(worktree.state, LocationCheckStateDto::Worktree);
+    assert_ne!(worktree.root, ready.root);
+    let inside = check_location(&state, path_string(&topic_nested)).unwrap();
+    assert_eq!(inside.state, LocationCheckStateDto::Subfolder);
+    assert_eq!(inside.root, worktree.root);
+
+    // A bare repository is a repository to open.
+    let bare_check = check_location(&state, path_string(&bare)).unwrap();
+    assert_eq!(bare_check.state, LocationCheckStateDto::Ready);
+
+    // A folder that is not a repository, and a folder that is not there.
+    let not_repository = check_location(&state, path_string(&temp.0)).unwrap();
+    assert_eq!(not_repository.state, LocationCheckStateDto::NotARepository);
+    assert!(not_repository.root.is_none() && not_repository.repository_id.is_none());
+    let missing = check_location(&state, path_string(&temp.0.join("gone"))).unwrap();
+    assert_eq!(missing.state, LocationCheckStateDto::MissingFolder);
+    assert!(missing.root.is_none() && missing.warnings.is_empty());
+
+    // Open's own rules are unchanged: a malformed path is an error, not a state.
+    assert_code(
+        check_location(&state, "relative/path".into()),
+        "invalid_path",
+    );
+    let long = format!("{}{}", "a/".repeat(2048), "a".repeat(4096));
+    assert_code(check_location(&state, long), "invalid_path");
+
+    // Once a repository is open, its folders answer `alreadyOpen` with that id:
+    // one repository is one handle, whichever worktree the path names (D2).
+    let opened = open_repository(&state, path_string(&main)).unwrap();
+    assert_eq!(ready.root.as_ref(), Some(&opened.root));
+    for (path, expected) in [
+        (path_string(&main), &ready),
+        (path_string(&nested), &subfolder),
+        (path_string(&topic), &worktree),
+        (path_string(&topic_nested), &inside),
+    ] {
+        let again = check_location(&state, path.clone()).unwrap();
+        assert_eq!(again.state, LocationCheckStateDto::AlreadyOpen, "{path}");
+        assert_eq!(again.repository_id.as_deref(), Some(&*opened.id), "{path}");
+        assert_eq!(again.root, expected.root, "{path}");
+    }
+    // Another repository is not the open one, and checking it opens nothing.
+    assert_eq!(
+        check_location(&state, path_string(&bare)).unwrap().state,
+        LocationCheckStateDto::Ready
+    );
+    assert_code(list_worktrees(&state, "r2".into()), "unknown_repository");
+    assert_eq!(recent_repositories(&state).len(), 1);
+}
+
+// A `/mnt/c` path is a Linux absolute path: on Windows it is not a path the host can check.
+#[cfg(not(windows))]
+#[test]
+fn a_location_check_of_a_windows_mount_carries_the_slow_path_warning() {
+    let state = AppState::default();
+    let checked = check_location(&state, "/mnt/c/Users/user/evolgit".into()).unwrap();
+    assert_eq!(checked.environment, EnvironmentDto::Native);
+    assert!(
+        matches!(checked.warnings.as_slice(), [WarningDto::SlowWindowsMount]),
+        "{checked:?}"
+    );
+    // This machine has no /mnt/c; where one exists the state is whatever is there.
+    if !Path::new("/mnt/c").exists() {
+        assert_eq!(checked.state, LocationCheckStateDto::MissingFolder);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn non_utf8_worktree_path_round_trips_through_ipc() {
@@ -401,6 +500,7 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
         capability["permissions"],
         serde_json::json!([
             "allow-open-repository",
+            "allow-check-location",
             "allow-list-worktrees",
             "allow-worktree-status",
             "allow-close-repository",
@@ -823,5 +923,129 @@ done
             "response_too_large",
         );
         assert!(list_worktrees(&state, second.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_location_check_through_the_agent_answers_the_same_states_and_leaves_no_handle() {
+        let temp = TempDir::new();
+        let main = temp.committed_repo();
+        let nested = main.join("nested dir");
+        fs::create_dir(&nested).unwrap();
+        let topic = temp.0.join("topic repo");
+        git(&main, &["worktree", "add", "-b", "topic", "../topic repo"]);
+        let state = debian(real_agent());
+        let of = |path: &Path| unc("wsl.localhost", "Debian", path);
+
+        let ready = check_location(&state, of(&main)).unwrap();
+        assert_eq!(ready.state, LocationCheckStateDto::Ready);
+        assert_eq!(
+            ready.environment,
+            EnvironmentDto::Wsl {
+                distro: "Debian".into()
+            }
+        );
+        assert!(ready.repository_id.is_none() && ready.warnings.is_empty());
+
+        let subfolder = check_location(&state, of(&nested)).unwrap();
+        assert_eq!(subfolder.state, LocationCheckStateDto::Subfolder);
+        assert_eq!(subfolder.root, ready.root);
+
+        let worktree = check_location(&state, of(&topic)).unwrap();
+        assert_eq!(worktree.state, LocationCheckStateDto::Worktree);
+        assert_ne!(worktree.root, ready.root);
+
+        // The agent answers `invalid_path` for a folder that is not there, which the
+        // check reports as such instead of failing.
+        assert_eq!(
+            check_location(&state, of(&temp.0)).unwrap().state,
+            LocationCheckStateDto::NotARepository
+        );
+        assert_eq!(
+            check_location(&state, of(&temp.0.join("gone")))
+                .unwrap()
+                .state,
+            LocationCheckStateDto::MissingFolder
+        );
+
+        // The checks registered nothing: the first Open gets the first id, and a
+        // check of the open repository goes to it.
+        let opened = open_repository(&state, of(&main)).unwrap();
+        assert_eq!(&*opened.id, "r1");
+        assert_eq!(ready.root.as_ref(), Some(&opened.root));
+        let again = check_location(&state, of(&nested)).unwrap();
+        assert_eq!(again.state, LocationCheckStateDto::AlreadyOpen);
+        assert_eq!(again.repository_id.as_deref(), Some(&*opened.id));
+        assert_eq!(again.root, ready.root);
+    }
+
+    #[test]
+    fn a_location_check_opens_and_closes_with_the_agents_read_methods_only() {
+        let temp = TempDir::new();
+        let log = temp.0.join("requests.log");
+        let result = temp.0.join("result.json");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ipc/repository-wsl.json");
+        fs::copy(fixture, &result).unwrap();
+        // The agent logs every request after its handshake and answers the two
+        // read methods a check may use; anything else is a method it does not serve.
+        let body = format!(
+            r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
+reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
+read -r line
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":3}}'
+while read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  case "$line" in
+    *open_repository*) reply "$(rid "$line")" "$(tr -d '\n' < '{result}')" ;;
+    *close_repository*) reply "$(rid "$line")" 'null' ;;
+    *) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32601,"message":"method not found"}}}}\n' "$(rid "$line")" ;;
+  esac
+done
+"#,
+            log = log.display(),
+            result = result.display(),
+        );
+        let state = debian(script(&temp, &body));
+        let checked = check_location(
+            &state,
+            unc("wsl.localhost", "Debian", Path::new("/home/u/repo/main")),
+        )
+        .unwrap();
+        assert_eq!(checked.state, LocationCheckStateDto::Ready);
+
+        let requests = fs::read_to_string(&log).unwrap();
+        let methods: Vec<String> = requests
+            .lines()
+            .map(|line| {
+                let request: serde_json::Value = serde_json::from_str(line).unwrap();
+                request["method"].as_str().unwrap().into()
+            })
+            .collect();
+        assert_eq!(methods, ["open_repository", "close_repository"]);
+        // A check registers nothing in the app either.
+        assert_code(list_worktrees(&state, "r1".into()), "unknown_repository");
+    }
+
+    #[test]
+    fn a_location_check_of_a_distribution_that_is_not_enabled_answers_its_own_state_and_runs_nothing(
+    ) {
+        let temp = TempDir::new();
+        let launched = temp.0.join("launched");
+        let state = windows(script(&temp, &format!("touch '{}'\n", launched.display())));
+        let checked = check_location(&state, r"\\wsl.localhost\Ubuntu\home\u\repo".into()).unwrap();
+        assert_eq!(checked.state, LocationCheckStateDto::DistributionNotEnabled);
+        assert_eq!(
+            checked.environment,
+            EnvironmentDto::Wsl {
+                distro: "Ubuntu".into()
+            }
+        );
+        assert!(checked.root.is_none() && checked.repository_id.is_none());
+        assert!(!launched.exists(), "the script was run");
+        // A Windows host still refuses a bare Linux path of any distribution.
+        for path in ["/home/u/repo", "/mnt/c/Users/user/evolgit"] {
+            assert_code(check_location(&state, path.into()), "linux_path_on_windows");
+        }
+        assert!(!launched.exists(), "the script was run");
     }
 }

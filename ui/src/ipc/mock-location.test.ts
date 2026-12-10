@@ -1,0 +1,53 @@
+import { expect, it } from "vitest";
+import { mockIpcClient as mock } from "./mock";
+
+// The read-only check behind Open: the mock answers every state the app can answer, without opening anything.
+it("answers the mock's location states without opening a repository", async () => {
+  const ready = await mock.checkLocation("/demo/main");
+  expect(ready).toMatchObject({
+    ok: true, value: { state: "ready", environment: { kind: "native" }, root: { display: "/demo/main" } },
+  });
+  expect(ready.ok && ready.value.repositoryId).toBeUndefined();
+
+  expect(await mock.checkLocation("/demo/main/src")).toMatchObject({
+    ok: true, value: { state: "subfolder", root: { display: "/demo/main" } },
+  });
+  expect(await mock.checkLocation("/demo/worktree")).toMatchObject({
+    ok: true, value: { state: "worktree", root: { display: "/demo/main" } },
+  });
+  expect(await mock.checkLocation("/demo/missing")).toMatchObject({ ok: true, value: { state: "missingFolder" } });
+  expect(await mock.checkLocation("/notes")).toMatchObject({ ok: true, value: { state: "notARepository" } });
+  // Nothing was registered by any of those checks.
+  expect(await mock.listWorktrees("mock-1")).toMatchObject({ ok: false, error: { code: "unknown_repository" } });
+});
+
+it("keeps the slow path note beside the state", async () => {
+  const checked = await mock.checkLocation("/mnt/c/Users/user/evolgit");
+  expect(checked.ok && checked.value.warnings).toEqual([{ code: "slow_windows_mount" }]);
+  expect(checked.ok && checked.value.environment).toEqual({ kind: "native" });
+});
+
+it("answers already open with the id of the tab that has the repository", async () => {
+  const opened = await mock.openRepository("/demo/main");
+  if (!opened.ok) throw new Error(opened.error.code);
+  expect(await mock.checkLocation("/demo/main")).toMatchObject({
+    ok: true, value: { state: "alreadyOpen", repositoryId: opened.value.id, root: opened.value.root },
+  });
+  // A folder inside it is the same repository.
+  expect(await mock.checkLocation("/demo/main/src")).toMatchObject({
+    ok: true, value: { state: "alreadyOpen", repositoryId: opened.value.id },
+  });
+});
+
+it("serves a distribution's path with its agent, and answers a distribution that is not enabled", async () => {
+  expect(await mock.checkLocation("\\\\wsl.localhost\\Debian\\home\\u\\repo")).toMatchObject({
+    ok: true, value: { state: "ready", environment: { kind: "wsl", distro: "Debian" } },
+  });
+  expect(await mock.checkLocation("\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo")).toMatchObject({
+    ok: true, value: { state: "distributionNotEnabled", environment: { kind: "wsl", distro: "Ubuntu-24.04" } },
+  });
+});
+
+it("keeps Open's path rules: a relative path is an error", async () => {
+  expect(await mock.checkLocation("demo/main")).toMatchObject({ ok: false, error: { code: "invalid_path" } });
+});

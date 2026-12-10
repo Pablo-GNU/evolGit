@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "allow-open-repository",
+    "allow-check-location",
     "allow-list-worktrees",
     "allow-worktree-status",
     "allow-close-repository",

@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let manifest = tauri_build::AppManifest::new().commands(&[
         "open_repository",
+        "check_location",
         "list_worktrees",
         "worktree_status",
         "close_repository",

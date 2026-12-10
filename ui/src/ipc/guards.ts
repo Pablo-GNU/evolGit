@@ -30,6 +30,7 @@ import {
   type GroupsDto,
   type InstallAgentDto,
   type IpcError,
+  type LocationCheckDto,
   type LocationDto,
   type PathDto,
   type ReasonDto,
@@ -134,6 +135,24 @@ const isRepository = object<RepositoryDto>({
   warnings: arrayOf(isWarning),
   git: isGit,
 });
+
+const isLocationCheckShape = object<LocationCheckDto>({
+  state: oneOf(
+    "ready", "alreadyOpen", "worktree", "subfolder", "notARepository", "missingFolder", "distributionNotEnabled",
+  ),
+  environment: isEnvironment,
+  root: { optional: isPath },
+  repositoryId: { optional: string },
+  warnings: { optional: arrayOf(isWarning) },
+});
+// The state decides what comes with it: a payload cannot claim a root, a tab or a distribution it does not have.
+const findsRepository = (state: LocationCheckDto["state"]): boolean =>
+  state === "ready" || state === "alreadyOpen" || state === "worktree" || state === "subfolder";
+const isLocationCheck: Guard<LocationCheckDto> = (value): value is LocationCheckDto =>
+  isLocationCheckShape(value) &&
+  (value.root !== undefined) === findsRepository(value.state) &&
+  (value.repositoryId !== undefined) === (value.state === "alreadyOpen") &&
+  (value.state !== "distributionNotEnabled" || value.environment.kind === "wsl");
 
 const isFailedAgent = object<Extract<AgentStatusDto, { status: "failed" }>>({
   status: oneOf("failed"), code: string, message: string,
@@ -336,6 +355,8 @@ export const parseCommitEventDto = (value: unknown): CommitEventDto =>
   parse(value, isCommitEvent, "CommitEventDto");
 export const parseRepositoryDto = (value: unknown): RepositoryDto =>
   parse(value, isRepository, "RepositoryDto");
+export const parseLocationCheckDto = (value: unknown): LocationCheckDto =>
+  parse(value, isLocationCheck, "LocationCheckDto");
 export const parseRecentRepositoryDto = (value: unknown): RecentRepositoryDto =>
   parse(value, isRecentRepository, "RecentRepositoryDto");
 export const parseRecentRepositoryList = (value: unknown): RecentRepositoryDto[] => {

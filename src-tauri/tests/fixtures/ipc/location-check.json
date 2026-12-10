@@ -1,0 +1,69 @@
+[
+  {
+    "environment": {
+      "kind": "native"
+    },
+    "root": {
+      "display": "/home/user/dev/evolgit",
+      "raw": "L2hvbWUvdXNlci9kZXYvZXZvbGdpdA=="
+    },
+    "state": "ready"
+  },
+  {
+    "environment": {
+      "kind": "native"
+    },
+    "repositoryId": "r1",
+    "root": {
+      "display": "/home/user/dev/evolgit",
+      "raw": "L2hvbWUvdXNlci9kZXYvZXZvbGdpdA=="
+    },
+    "state": "alreadyOpen"
+  },
+  {
+    "environment": {
+      "distro": "Debian",
+      "kind": "wsl"
+    },
+    "root": {
+      "display": "/home/u/repo/topic",
+      "raw": "L2hvbWUvdS9yZXBvL3RvcGlj"
+    },
+    "state": "worktree"
+  },
+  {
+    "environment": {
+      "kind": "native"
+    },
+    "root": {
+      "display": "/home/user/work/parser",
+      "raw": "L2hvbWUvdXNlci93b3JrL3BhcnNlcg=="
+    },
+    "state": "subfolder"
+  },
+  {
+    "environment": {
+      "kind": "native"
+    },
+    "state": "notARepository"
+  },
+  {
+    "environment": {
+      "distro": "Debian",
+      "kind": "wsl"
+    },
+    "state": "missingFolder",
+    "warnings": [
+      {
+        "code": "slow_windows_mount"
+      }
+    ]
+  },
+  {
+    "environment": {
+      "distro": "Ubuntu-24.04",
+      "kind": "wsl"
+    },
+    "state": "distributionNotEnabled"
+  }
+]

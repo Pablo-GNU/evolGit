@@ -36,6 +36,35 @@ export interface RepositoryDto {
   git: GitDto;
 }
 
+// The read-only check Open runs before it opens anything (src-tauri/tests/fixtures/ipc/location-check.json):
+// one state for an environment and a path, and nothing registered, so typing a path never changes what is open.
+// `root` is the resolved repository root and is present exactly for "ready", "alreadyOpen", "worktree" and
+// "subfolder"; `repositoryId` names the open tab and is present exactly for "alreadyOpen".
+export type LocationCheckStateDto =
+  // Open would register this repository.
+  | "ready"
+  // The app already has it open: Open goes to that tab.
+  | "alreadyOpen"
+  // A linked worktree's own folder: Open registers the repository with it selected.
+  | "worktree"
+  // A folder inside a worktree: Open resolves it to `root`.
+  | "subfolder"
+  // The folder exists and is not a Git repository or worktree.
+  | "notARepository"
+  // The folder is not there.
+  | "missingFolder"
+  // The path belongs to a distribution that is not enabled for EvolGit; `environment` names it.
+  | "distributionNotEnabled";
+
+export interface LocationCheckDto {
+  state: LocationCheckStateDto;
+  environment: EnvironmentDto;
+  root?: PathDto;
+  repositoryId?: string;
+  // Notes that do not change the state, such as the slow /mnt/c path; absent when there are none.
+  warnings?: WarningDto[];
+}
+
 // The Recent list (src-tauri/tests/fixtures/ipc/recent-repositories.json): at most ten entries, most recent first.
 // Nothing else is kept: no credentials, no repository content. A missing, unreadable or corrupt file is an empty list.
 export interface RecentRepositoryDto {

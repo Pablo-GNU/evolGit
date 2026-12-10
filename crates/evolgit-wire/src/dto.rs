@@ -53,11 +53,113 @@ pub enum LocationDto {
     OtherUnc,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum WarningDto {
     WslUncPath { distro: String },
     SlowWindowsMount,
+}
+
+impl From<LocationWarning> for WarningDto {
+    fn from(warning: LocationWarning) -> Self {
+        match warning {
+            LocationWarning::WslUncPath { distro } => Self::WslUncPath { distro },
+            LocationWarning::SlowWindowsMount => Self::SlowWindowsMount,
+        }
+    }
+}
+
+/// What a read-only location check found, exactly once: the answer to
+/// `check_location`, the check Open runs before it opens anything (`D4`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LocationCheckStateDto {
+    /// Open would register this repository.
+    Ready,
+    /// The app already has this repository open: Open goes to that tab (`D2`).
+    AlreadyOpen,
+    /// A linked worktree's own folder: Open registers the repository with that worktree selected.
+    Worktree,
+    /// A folder inside a worktree: Open resolves it to `root`.
+    Subfolder,
+    /// The folder exists and is not a Git repository or worktree.
+    NotARepository,
+    /// The folder is not there.
+    MissingFolder,
+    /// A path of a WSL distribution that is not enabled for EvolGit.
+    DistributionNotEnabled,
+}
+
+/// The answer of `check_location`: the state of one environment and path, and
+/// what the state needs to be shown and acted on. A check registers nothing, so
+/// typing a path never changes what is open (`D4`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationCheckDto {
+    pub state: LocationCheckStateDto,
+    /// The environment the path belongs to: the host, or the distribution that serves it.
+    pub environment: EnvironmentDto,
+    /// The resolved repository root; present exactly for `ready`, `alreadyOpen`,
+    /// `worktree` and `subfolder`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<PathDto>,
+    /// The open repository the path is; present exactly for `alreadyOpen`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+    /// Notes that do not change the state, such as the slow `/mnt/c` path; absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<WarningDto>,
+}
+
+impl LocationCheckDto {
+    /// The path is a repository Open can register.
+    pub fn found(
+        state: LocationCheckStateDto,
+        environment: EnvironmentDto,
+        root: PathDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state,
+            environment,
+            root: Some(root),
+            repository_id: None,
+            warnings,
+        }
+    }
+
+    /// Open goes to the tab that already has this repository.
+    pub fn already_open(
+        environment: EnvironmentDto,
+        repository_id: String,
+        root: PathDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state: LocationCheckStateDto::AlreadyOpen,
+            environment,
+            root: Some(root),
+            repository_id: Some(repository_id),
+            warnings,
+        }
+    }
+
+    /// The path has no repository, or its distribution is not enabled. The
+    /// notes of the location come anyway: a `/mnt/c` path is slow whether or not
+    /// it holds a repository.
+    pub fn without_repository(
+        state: LocationCheckStateDto,
+        environment: EnvironmentDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state,
+            environment,
+            root: None,
+            repository_id: None,
+            warnings,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -169,10 +271,7 @@ impl RepositoryDto {
         let warnings = repository
             .warnings
             .into_iter()
-            .map(|warning| match warning {
-                LocationWarning::WslUncPath { distro } => WarningDto::WslUncPath { distro },
-                LocationWarning::SlowWindowsMount => WarningDto::SlowWindowsMount,
-            })
+            .map(WarningDto::from)
             .collect();
         Self {
             id,

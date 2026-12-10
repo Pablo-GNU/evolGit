@@ -10,6 +10,7 @@ import commitStarted from "../../../src-tauri/tests/fixtures/ipc/commit-started.
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
+import locationChecks from "../../../src-tauri/tests/fixtures/ipc/location-check.json";
 import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
@@ -50,6 +51,26 @@ it("validates all command results and forwards Tauri's camelCase arguments", asy
     ["list_worktrees", { repositoryId }],
     ["worktree_status", { repositoryId, worktreePathRaw }],
     ["close_repository", { repositoryId }],
+  ]);
+});
+
+it("checks a location without opening it and validates the answer", async () => {
+  const [ready, alreadyOpen] = locationChecks;
+  const error = { code: "invalid_path", message: "Expected an absolute Unix, drive, or UNC path" };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(ready)
+    .mockResolvedValueOnce(alreadyOpen)
+    .mockResolvedValueOnce({ state: "ready" })
+    .mockRejectedValueOnce(error);
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toEqual({ ok: true, value: ready });
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toEqual({ ok: true, value: alreadyOpen });
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.checkLocation("relative/path")).toEqual({ ok: false, error });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "relative/path" }],
   ]);
 });
 

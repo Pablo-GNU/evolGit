@@ -25,8 +25,9 @@ use super::{
         AgentStatusDto, BranchDto, BranchHeadDto, CommitContextDto, CommitEventDto, CommitFinalDto,
         CommitModeDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto,
         EnvironmentDto, EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto,
-        InstallAgentDto, OutputRelay, OutputStreamDto, RecentRepositoryDto, RepositoryDto,
-        SigningDto, WarningDto, WorktreeDto, WorktreeStatusDto, WslProblemDto,
+        InstallAgentDto, LocationCheckDto, OutputRelay, OutputStreamDto, PathDto,
+        RecentRepositoryDto, RepositoryDto, SigningDto, WarningDto, WorktreeDto, WorktreeStatusDto,
+        WslProblemDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -551,6 +552,45 @@ fn recent_repositories_fixture() {
             ),
         ],
     );
+}
+
+#[test]
+fn location_check_fixture() {
+    use evolgit_wire::dto::LocationCheckStateDto::{
+        DistributionNotEnabled, MissingFolder, NotARepository, Ready, Subfolder, Worktree,
+    };
+    let native = || EnvironmentDto::Native;
+    let debian = || EnvironmentDto::Wsl {
+        distro: "Debian".into(),
+    };
+    let root = |bytes: &[u8]| PathDto::from(path(bytes));
+    let answers = vec![
+        LocationCheckDto::found(Ready, native(), root(b"/home/user/dev/evolgit"), vec![]),
+        LocationCheckDto::already_open(
+            native(),
+            "r1".into(),
+            root(b"/home/user/dev/evolgit"),
+            vec![],
+        ),
+        // A linked worktree's own folder, served by the distribution's agent.
+        LocationCheckDto::found(Worktree, debian(), root(b"/home/u/repo/topic"), vec![]),
+        LocationCheckDto::found(Subfolder, native(), root(b"/home/user/work/parser"), vec![]),
+        LocationCheckDto::without_repository(NotARepository, native(), vec![]),
+        // A Windows mount inside a distribution: slow, and not there.
+        LocationCheckDto::without_repository(
+            MissingFolder,
+            debian(),
+            vec![WarningDto::SlowWindowsMount],
+        ),
+        LocationCheckDto::without_repository(
+            DistributionNotEnabled,
+            EnvironmentDto::Wsl {
+                distro: "Ubuntu-24.04".into(),
+            },
+            vec![],
+        ),
+    ];
+    assert_fixture("location-check.json", answers);
 }
 
 #[test]

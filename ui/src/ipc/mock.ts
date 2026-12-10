@@ -11,6 +11,10 @@
 // /demo/commit/unchecked (a reword whose tree cannot be checked), /demo/commit/busy (another commit of the repository is running),
 // /demo/commit/nopreview (the command preview fails) and /demo/commit/many (40 staged files). Every other path commits with a few
 // output events. /demo/errors/<code>, /demo/wsl and /demo/wsl-unc also reach the composer's states: no trigger, and no commit.
+// The read-only check behind Open answers the same paths: `/demo/main` is ready, a folder below it is a
+// subfolder, `/demo/worktree` is a linked worktree of `/demo/main`, `/demo/missing` is a folder that is not
+// there, `/demo/errors/<code>` is not a repository, an enabled distribution's `\\wsl.localhost` path is
+// served by its agent, and `/mnt/c` carries the slow-path note.
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
@@ -25,7 +29,7 @@ import type { IpcClient, IpcResult } from "./client";
 import { cancelMockCommit, newCommitState, startMockCommit, type CommitKind, type CommitState } from "./mock-commit";
 import { createMockEnvironments, type MockEnvironments } from "./mock-environments";
 import { parseCommitContextDto, parseIpcError, parseRecentRepositoryDto, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
-import { conflictKinds, type CommitContextDto, type CommitPlanDto, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
+import { conflictKinds, type CommitContextDto, type CommitPlanDto, type GroupsDto, type IpcError, type LocationCheckDto, type PathDto, type RepositoryDto, type WarningDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
 
 interface Scenario {
   repository: RepositoryDto;
@@ -162,6 +166,45 @@ function lookup<T>(id: string, use: (scenario: Scenario) => IpcResult<T>): IpcRe
   return found ? use(found) : fail(errorFor("unknown_repository"));
 }
 
+// The Linux path behind a `\\wsl.localhost\\<distro>\\...` path of an enabled distribution.
+function uncPath(path: string): { distro: string; linux: string } | undefined {
+  const match = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(?:\\(.*))?$/i.exec(path);
+  const distro = match?.[1];
+  return distro ? { distro, linux: `/${(match?.[2] ?? "").replaceAll("\\", "/")}` } : undefined;
+}
+
+// The read-only check behind Open (its own demo paths): every state the app can answer, and no repository
+// registered, because it only reads what is open.
+function checkedLocation(typed: string): IpcResult<LocationCheckDto> {
+  const path = typed.trim().replace(/[\\/]+$/, "");
+  const unc = uncPath(path);
+  if (unc && !environments().isEnabled(unc.distro)) {
+    return ok({ state: "distributionNotEnabled", environment: { kind: "wsl", distro: unc.distro } });
+  }
+  if (!unc && !/^(\/|[A-Za-z]:\\)/.test(path)) return fail(errorFor("invalid_path"));
+  const folder = unc ? unc.linux : path;
+  const warnings: WarningDto[] = /^\/mnt\/[a-z](?:\/|$)/i.test(folder) ? [{ code: "slow_windows_mount" }] : [];
+  // The tab the repository has: the mock's own id, which is what openRepository answered. A folder below a
+  // root is the same repository, as the real check answers.
+  const within = (root: string) => folder === root || folder.startsWith(`${root.replace(/[\\/]+$/, "")}${root.includes("\\") ? "\\" : "/"}`);
+  const already = [...open.entries()].find(([, found]) => within(found.repository.root.display));
+  if (already) {
+    const [id, found] = already;
+    return ok({
+      state: "alreadyOpen", environment: found.repository.environment, root: found.repository.root,
+      repositoryId: id, warnings,
+    });
+  }
+  if (unc) return ok({ state: "ready", environment: { kind: "wsl", distro: unc.distro }, root: pathDto(folder), warnings });
+  const environment = { kind: "native" as const };
+  if (folder === "/demo/missing") return ok({ state: "missingFolder", environment, warnings });
+  if (folder === "/demo/worktree") return ok({ state: "worktree", environment, root: pathDto("/demo/main"), warnings });
+  if (folder.startsWith("/demo/main/")) return ok({ state: "subfolder", environment, root: pathDto("/demo/main"), warnings });
+  const found = scenario(folder);
+  if (!found.ok) return ok({ state: "notARepository", environment, warnings });
+  return ok({ state: "ready", environment: found.value.repository.environment, root: found.value.repository.root, warnings });
+}
+
 // The arguments after the global options, in the order of the real plan (crates/evolgit-git/src/commit.rs: args).
 function commitArguments(plan: CommitPlanDto): string {
   const flags: [boolean, string][] = [
@@ -187,6 +230,11 @@ export const mockIpcClient: IpcClient = {
     const id = `mock-${++counter}`;
     open.set(id, found.value);
     return ok({ ...found.value.repository, id });
+  },
+  // A check opens nothing: the demo's open repositories are only read.
+  async checkLocation(path) {
+    await delay();
+    return checkedLocation(path);
   },
   async listWorktrees(repositoryId) {
     await delay();

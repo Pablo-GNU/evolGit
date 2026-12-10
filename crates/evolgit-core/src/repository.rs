@@ -4,7 +4,7 @@
 //! fresh worktree listing before passing a worktree path to Git.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -48,6 +48,20 @@ pub struct Repository {
 pub enum RepositoryKind {
     Normal,
     Bare,
+}
+
+/// What a typed path is for Open, without opening it (`D4`): the answer of
+/// [`RepositoryService::check_location`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocationCheck {
+    /// The path is a repository's own folder.
+    Repository(Repository),
+    /// The path is a folder inside the worktree of this repository.
+    Subfolder(Repository),
+    /// The folder exists and is not a Git repository or worktree.
+    NotARepository,
+    /// The folder is not there.
+    Missing,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -140,6 +154,47 @@ impl RepositoryService {
             warnings: warnings(location.clone()),
             location,
             git,
+        })
+    }
+
+    /// Answers what Open would do with `raw_path` without opening it: the same
+    /// probes as [`Self::open_repository`] (which resolves a subfolder or a
+    /// linked worktree folder to its toplevel), plus whether the folder is the
+    /// repository's own root or one below it. Registers nothing and writes
+    /// nothing (`D4`); Git's own failures (a missing Git, an untrusted
+    /// repository...) stay errors instead of becoming a state.
+    pub fn check_location(&self, raw_path: &str) -> Result<LocationCheck, CoreError> {
+        let input = parse_input_path(raw_path)?;
+        let dir = Path::new(input.as_str());
+        if !dir.is_absolute() {
+            return Err(CoreError::InvalidPath {
+                reason: "path is not absolute in the native environment".into(),
+            });
+        }
+        match fs::metadata(dir) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Ok(LocationCheck::NotARepository),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(LocationCheck::Missing)
+            }
+            Err(error) => {
+                return Err(CoreError::InvalidPath {
+                    reason: format!("{}: {error}", dir.display()),
+                })
+            }
+        }
+        let repository = match self.open_repository(input.as_str()) {
+            Ok(repository) => repository,
+            Err(CoreError::NotARepository) => return Ok(LocationCheck::NotARepository),
+            Err(error) => return Err(error),
+        };
+        // Both sides exist, so canonicalizing settles a trailing separator, a
+        // `.`/`..` component and a symlink to the repository's own folder.
+        let root = fs::canonicalize(dir).ok();
+        Ok(if root.is_some() && root == canonical(&repository.root) {
+            LocationCheck::Repository(repository)
+        } else {
+            LocationCheck::Subfolder(repository)
         })
     }
 
