@@ -145,13 +145,14 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     [...row.querySelectorAll(".refresh-state")].find((state) => state.getClientRects().length)?.innerText.trim(),
   ]));
 
-  const scenario = async (label, test, { path = "/demo/main", width = 1440, height = 900 } = {}) => {
+  const scenario = async (label, test, { path = "/demo/main", width = 1440, height = 900, noTrigger = false } = {}) => {
     await size(width, height);
     await open(page, "?theme=evolgit");
     await installLiveRegions(ev);
     try {
       await ev((path) => { document.querySelector("#repo-path").value = path; document.querySelector(".path-form").requestSubmit(); }, path);
-      await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "the Commit trigger");
+      if (noTrigger) await waitFor(ev, () => /^Opened|unavailable/i.test(document.querySelector("#status")?.textContent) || document.querySelector(".banner"), "the repository to open");
+      else await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "the Commit trigger");
       await wait(ev, 100);
       assert.equal(await modalOpen(), false);
       await noHidden("initial composer");
@@ -254,6 +255,21 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
 
   for (const [width, height, minBody] of [[1440, 900, 200], [1024, 640, 100]]) {
     await scenario(`a long draft keeps the trigger on one line, and the composer fits at ${width}×${height}`, async () => {
+      // The trigger is in the Commits column and the modal is not; the modal is a native <dialog>; the page does not scroll.
+      const layout = await ev(() => {
+        const column = document.querySelector("#repository-history");
+        const trigger = document.querySelector("#commit-trigger");
+        return {
+          triggerInCommits: column.contains(trigger) && trigger.contains(document.querySelector("#commit-open")),
+          modalInCommits: column.contains(document.querySelector("#commit-composer")), native: document.querySelector("#commit-composer") instanceof HTMLDialogElement,
+          triggerHeight: trigger.getBoundingClientRect().height, historyHeight: document.querySelector("#revisions").getBoundingClientRect().height,
+          scrolls: document.scrollingElement.scrollWidth > innerWidth || document.scrollingElement.scrollHeight > innerHeight,
+        };
+      });
+      assert.ok(layout.triggerInCommits && !layout.modalInCommits && layout.native && !layout.scrolls, JSON.stringify(layout));
+      assert.ok(layout.triggerHeight > 0 && layout.triggerHeight <= 100, `the trigger is ${layout.triggerHeight}px tall`);
+      if (width === 1024) assert.ok(layout.historyHeight >= 250, `the history is only ${layout.historyHeight}px tall with the trigger`);
+      await insideViewport("#commit-open");
       const height0 = await ev(() => document.querySelector("#commit-draft").getBoundingClientRect().height);
       const triggerHeight = await ev(() => document.querySelector("#commit-trigger").getBoundingClientRect().height);
       await openEditor();
@@ -1298,35 +1314,61 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await checked("#commit-skip-hooks"), false);
   }, { path: "/demo/commit/hook" });
 
-  await scenario("Show hook output: by default only a failed hook's output is shown", async () => {
-    await openEditor();
-    await type(subject, draft);
-    await mouseClick(ev, call, submit);
-    await waitText(status, "Running hooks…");
-    await wait(ev, 400);
-    assert.equal(await visible("#commit-hooks"), false, "the output of a running hook is not shown");
-    await activate("#commit-hook-stop");
-    await waitText(status, "Hook stopped. Nothing was committed.");
-    assert.equal(await visible("#commit-hooks"), false, "nor is that of a hook that was stopped");
-  }, { path: "/demo/commit/slow" });
-  await scenario("Show hook output: a failed hook's output is shown by default, and the status stays when it is Never", async () => {
-    await failedHook();
-    assert.match(await text("#commit-hook-log"), /lint: 2 problems/);
-    await key("Escape");
-    await closedEditor();
-    await chooseSetting("hook-output", "Never");
-    await wait(ev, 650);
-    await openEditor(body);
-    assert.equal(await text(status), "Git refused the commit (exit 1)", "the refusal is still reported");
-    assert.equal(await text("#commit-hook-consequence"), "Nothing was committed");
-    assert.equal(await visible("#commit-hooks"), false, "its output is not shown");
-    assert.equal(await text("#commit-hook-retry"), "Retry");
-    await wait(ev, 650);
-    await mouseClick(ev, call, "#commit-hook-retry");
-    await waitText(status, "Git refused the commit (exit 1)");
-    assert.equal(await visible("#commit-hooks"), false, "still not shown on the next refusal");
-  }, { path: "/demo/commit/hook" });
-  await scenario("Show hook output: Never keeps the explanation of a refusal, which is not hook output", async () => {
+  // Show hook output: "Only when a hook fails" (the default), "Always", "Never". The log is the only thing the setting hides.
+  for (const [mode, shown] of [
+    ["Only when a hook fails", { refused: true, running: false, other: false }],
+    ["Always", { refused: true, running: true, other: true }],
+    ["Never", { refused: false, running: false, other: false }],
+  ]) {
+    const arrange = async () => { if (mode !== "Only when a hook fails") await chooseSetting("hook-output", mode); };
+    const logIs = async (label, expected) => {
+      assert.equal(await visible("#commit-hooks"), expected, `${mode}: hook log ${label}`);
+      assert.equal(await visible("#commit-hook-log"), expected, `${mode}: hook log ${label}`);
+      await noHidden(`${mode} ${label}`);
+    };
+    await scenario(`Show hook output ${mode}: a refused commit keeps status, consequence and recovery`, async () => {
+      await arrange();
+      await openEditor();
+      await type(subject, draft);
+      await type(body, details);
+      await clearLiveRegions(ev);
+      await activate(submit);
+      await waitText(status, "Git refused the commit (exit 1)");
+      await logIs("after a refusal", shown.refused);
+      if (shown.refused) assert.match(await text("#commit-hook-log"), /lint: 2 problems/);
+      assert.equal(await text("#commit-hook-consequence"), "Nothing was committed");
+      assert.equal(await text("#commit-hook-retry"), "Retry");
+      assert.equal(await text("#commit-hook-skip"), "Commit without hooks…");
+      assert.deepEqual(await draftFields(), [draft, details]);
+      await announcements("refusal", ["Running hooks…", "Git refused the commit (exit 1) Nothing was committed"], [modalAnnouncement, modalAnnouncement]);
+    }, { path: "/demo/commit/hook" });
+    await scenario(`Show hook output ${mode}: a running and a stopped hook`, async () => {
+      await arrange();
+      await openEditor();
+      await type(subject, draft);
+      await activate(submit);
+      await waitText(status, "Running hooks…");
+      await wait(ev, 400);
+      assert.equal(await text("#commit-hook-stop"), "Stop");
+      await logIs("while hooks run", shown.running);
+      await activate("#commit-hook-stop");
+      await waitText(status, "Hook stopped. Nothing was committed.");
+      await logIs("after a stop", shown.other);
+    }, { path: "/demo/commit/slow" });
+    await scenario(`Show hook output ${mode}: a hook notice stays and the log follows the setting`, async () => {
+      const notice = "A hook modified files while committing. Check what the commit contains.";
+      await arrange();
+      await openEditor();
+      await click("#commit-amend");
+      await rewordOnly();
+      await activate(submit);
+      await closedAfterCommit();
+      await openEditor();
+      assert.equal(await text(status), notice);
+      await logIs("with a hook notice", shown.other);
+    }, { path: "/demo/commit/hookedit" });
+  }
+  await scenario("Show hook output Never keeps the explanation of a refusal, which is not hook output", async () => {
     await chooseSetting("hook-output", "Never");
     await openEditor();
     await type(subject, draft);
@@ -1335,77 +1377,150 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await visible("#commit-hooks"), true);
     assert.match(await text("#commit-hook-log"), /git config --global user\.email/);
   }, { path: "/demo/commit/identity" });
-  await scenario("Show hook output: Always shows the output while the hook runs and after it was stopped", async () => {
-    await chooseSetting("hook-output", "Always");
-    await openEditor();
-    await type(subject, draft);
-    await mouseClick(ev, call, submit);
-    await waitText("#commit-hook-log", "Waiting for lint checks to finish…");
-    await activate("#commit-hook-stop");
-    await waitText(status, "Hook stopped. Nothing was committed.");
-    assert.match(await text("#commit-hook-log"), /Waiting for lint checks/);
-  }, { path: "/demo/commit/slow" });
 
-  await scenario("Warn before amending off: a published tip is still said to be on the remote, without the force-push warning", async () => {
+  const alertPath = "m8 2 6 11H2Zm0 4v3m0 2h.01", infoPath = "M8 7.5v3.5M8 5h.01";
+  const upstreamIcon = () => ev(() => document.querySelector("#commit-upstream .icon path").getAttribute("d"));
+  await scenario("Warn before amending Off: a published tip says where it is without the force-push warning, with the info icon", async () => {
     await openEditor();
     await click("#commit-amend");
-    assert.match(await text("#commit-upstream"), /already on origin\/[^.]+\. Amending replaces it; pushing it afterwards needs a force push/);
+    assert.match(await text("#commit-upstream"), /already on origin\/[^.]+\. Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking\./);
+    assert.equal(await upstreamIcon(), alertPath, "the warning has the alert icon");
     await key("Escape");
     await closedEditor();
     await toggleSetting("warn-amend-remote");
     await openEditor(body);
-    assert.equal(await text("#commit-upstream"), "This commit is already on origin/topic.");
-    assert.equal(await ev(() => document.querySelectorAll("#commit-upstream .icon").length), 1);
-    await noHidden("warning off");
+    assert.match(await text("#commit-upstream"), /^This commit is already on origin\/[^.\s]+\.$/);
+    assert.equal(await upstreamIcon(), infoPath, "without the warning it has the info icon");
+    assert.equal(await text("#commit-replaces"), "Replaces 0123456 · Add the parser");
+    await previewIs(" --amend");
+    await noHidden("published amend without warning");
   }, { path: "/demo/commit/published" });
 
-  await scenario("Sign-off by default pre-checks -s for a new draft, and a draft that was saved keeps its own choice", async () => {
+  await scenario("Sign-off by default and Sign commits seed a draft the first time its editor opens, and only then", async () => {
     await toggleSetting("signoff-default");
-    await openEditor();
-    assert.equal(await checked("#commit-signoff"), true);
-    await previewIs(" -s");
-    await type(subject, draft);
-    await key("Escape");
-    await closedEditor();
-    await toggleSetting("signoff-default");
-    await openEditor(body);
-    assert.equal(await checked("#commit-signoff"), true, "the saved draft keeps its option");
-    await click("#commit-signoff");
-    await key("Escape");
-    await closedEditor();
-    await toggleSetting("signoff-default");
-    await openEditor(body);
-    assert.equal(await checked("#commit-signoff"), false, "and the choice made in the draft stays too");
-  });
-  await scenario("after a commit the next draft starts from the settings again", async () => {
-    await toggleSetting("signoff-default");
-    await openEditor();
-    await click("#commit-signoff");
-    assert.equal(await checked("#commit-signoff"), false);
-    await type(subject, draft);
-    await key("Enter", 2);
-    await closedAfterCommit();
-    await openEditor();
-    assert.equal(await checked("#commit-signoff"), true, "pre-checked again by the setting");
-  });
-
-  await scenario("Sign commits sets the Sign select of a new draft: Always signs, Never does not, Follow leaves Git's configuration", async () => {
-    await openEditor();
-    assert.equal(await value("#commit-sign"), "follow");
-    await key("Escape");
-    await closedEditor();
     await chooseSetting("sign-commits", "Always");
     await openEditor();
+    assert.equal(await checked("#commit-signoff"), true);
     assert.equal(await value("#commit-sign"), "on");
-    assert.equal(await ev(() => document.querySelector("#commit-sign").selectedOptions[0].textContent), "Sign this commit");
-    await previewIs(" -S");
+    await previewIs(" -s -S");
     await key("Escape");
     await closedEditor();
     await chooseSetting("sign-commits", "Never");
+    await openEditor(subject);
+    assert.equal(await value("#commit-sign"), "on", "a draft that already exists keeps its options, though nothing was typed");
+    await key("Escape");
+    await closedEditor();
+    await toggleSetting("signoff-default");
+    await chooseSetting("sign-commits", "Follow Git configuration");
+    await openEditor(subject);
+    assert.equal(await checked("#commit-signoff"), true);
+    await type(subject, draft);
+    await activate(submit);
+    await closedAfterCommit();
     await openEditor();
-    assert.equal(await value("#commit-sign"), "off");
-    await previewIs(" --no-gpg-sign");
+    assert.equal(await checked("#commit-signoff"), false, "after a commit a new draft starts from the settings");
+    assert.equal(await value("#commit-sign"), "follow");
+    await previewIs("");
   });
+  await scenario("another repository seeds its first draft from the settings as they are now", async () => {
+    await toggleSetting("signoff-default");
+    await chooseSetting("sign-commits", "Always");
+    await openEditor();
+    await key("Escape");
+    await closedEditor();
+    await chooseSetting("sign-commits", "Never");
+    await ev(() => { document.querySelector("#repo-path").value = "/demo/clean"; document.querySelector(".path-form").requestSubmit(); });
+    await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened clean"), "the second repository");
+    await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "its Commit trigger");
+    await openEditor();
+    assert.equal(await checked("#commit-signoff"), true);
+    assert.equal(await value("#commit-sign"), "off");
+    await previewIs(" -s --no-gpg-sign");
+  });
+
+  for (const [setting, expected, flags] of [["Follow Git configuration", "follow", ""], ["Always", "on", " -S"], ["Never", "off", " --no-gpg-sign"]]) {
+    await scenario(`Sign commits ${setting} sets the Sign select of a new draft`, async () => {
+      if (setting !== "Follow Git configuration") await chooseSetting("sign-commits", setting);
+      await openEditor();
+      assert.equal(await value("#commit-sign"), expected);
+      await previewIs(flags);
+    });
+  }
+
+  // ---- T14: every other state the mock build can put the composer in ----------------------------------------------------
+  const stopAndRead = async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "Running hooks…");
+    await activate("#commit-hook-stop");
+  };
+  await scenario("a stop that ends with HEAD moved says so, and does not read as success", async () => {
+    await stopAndRead();
+    await waitText(status, "Hook stopped");
+    assert.match(await text("#commit-hook-consequence"), /^HEAD moved before Git stopped: check the history before committing again\.$/);
+    assert.equal(await visible("#commit-hook-status .icon"), true);
+    assert.equal(await modalOpen(), true);
+    assert.deepEqual(await draftFields(), [draft, ""]);
+    await noHidden("stopped with HEAD moved");
+    await layoutIssues("stopped with HEAD moved");
+  }, { path: "/demo/commit/moved" });
+  await scenario("a stop after which the staged files changed asks to review them", async () => {
+    await stopAndRead();
+    await waitText(status, "Hook stopped");
+    assert.equal(await text("#commit-hook-consequence"), "Nothing was committed. The staged files changed: review them before committing again.");
+    await noHidden("stopped with the index changed");
+  }, { path: "/demo/commit/indexchanged" });
+  await scenario("a stop that leaves Git running says the commit may exist", async () => {
+    await stopAndRead();
+    await waitText(status, "Commit stopped, but Git may not have stopped completely");
+    assert.match(await text("#commit-hook-consequence"), /may still be running, and the commit may exist/);
+    await noHidden("stopped incompletely");
+    await layoutIssues("stopped incompletely");
+  }, { path: "/demo/commit/stuck" });
+  await scenario("a reword whose tree cannot be checked is committed and says so", async () => {
+    await openEditor();
+    await click("#commit-amend");
+    await rewordOnly();
+    await activate(submit);
+    await closedAfterCommit();
+    assert.match(await text("#status"), /^Amended 0123456 → [0-9a-f]{7} · EvolGit could not check whether a hook changed the files of this reword\. Showing /);
+    await openEditor();
+    assert.equal(await text(status), "EvolGit could not check whether a hook changed the files of this reword.");
+  }, { path: "/demo/commit/unchecked" });
+  await scenario("another commit still running refuses this one and keeps the draft", async () => {
+    await openEditor();
+    await type(subject, draft);
+    await mouseClick(ev, call, submit);
+    await waitText(status, "A commit is already running");
+    assert.match(await text("#commit-hook-consequence"), /Wait for it to finish, or cancel it/);
+    assert.equal(await visible("#commit-hook-retry"), false);
+    assert.deepEqual(await draftFields(), [draft, ""]);
+    assert.equal(await modalOpen(), true);
+    await noHidden("commit busy");
+  }, { path: "/demo/commit/busy" });
+  await scenario("a command preview that cannot be made says so in the Command, and the commit is still possible", async () => {
+    await openEditor();
+    await mouseClick(ev, call, `${command} summary`);
+    await waitFor(ev, () => document.querySelector("#commit-command").textContent !== "", "the preview answer");
+    assert.equal(await text("#commit-command"), "Unavailable: The EvolGit agent stopped working");
+    await type(subject, draft);
+    await commitEnabled("");
+    await noHidden("preview unavailable");
+  }, { path: "/demo/commit/nopreview" });
+  await scenario("a WSL repository whose distribution is not enabled has no trigger, and Ctrl+Enter opens nothing", async () => {
+    await waitFor(ev, () => document.querySelector("[data-banner]") !== null, "the location note");
+    assert.equal(await visible("#commit-trigger"), false);
+    await key("Enter", 2);
+    assert.equal(await modalOpen(), false);
+    assert.equal(await visible("#commit-open"), false);
+  }, { path: "/demo/wsl-unc", noTrigger: true });
+  await scenario("a repository that fails to open has no composer either", async () => {
+    await waitFor(ev, () => document.querySelector(".banner.error") !== null, "the error banner");
+    assert.equal(await visible("#commit-trigger"), false);
+    await key("Enter", 2);
+    assert.equal(await modalOpen(), false);
+  }, { path: "/demo/errors/agent_failed", noTrigger: true });
 
   const modalStates = ["open", "local amend", "published amend", "skip confirmation", "hook running", "hook refusal", "recovery question", "Advanced open", "Command open"];
   for (const [width, height, minBody] of [[1440, 900, 200], [1024, 640, 100]]) {

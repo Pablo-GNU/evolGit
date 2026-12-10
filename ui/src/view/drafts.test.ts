@@ -50,3 +50,24 @@ it("starts a new draft from the Commits settings: Signed-off-by and the Sign cho
   drafts.clear("repo-1");
   expect(drafts.get("repo-1")).toMatchObject({ signOff: false, signing: "off" });
 });
+
+it("seeds a draft the first time its editor opens: a later change of the settings does not reach it, and a commit starts over", () => {
+  let defaults = { signOff: true, signing: "on" as const };
+  const drafts = createDraftStore(() => defaults);
+  expect(drafts.has("repo-1")).toBe(false);
+  drafts.seed("repo-1");
+  expect(drafts.has("repo-1")).toBe(true);
+  defaults = { signOff: false, signing: "off" } as never;
+  expect(drafts.get("repo-1")).toMatchObject({ signOff: true, signing: "on", subject: "" });
+  // Seeding an existing draft changes nothing.
+  drafts.set("repo-1", { ...drafts.get("repo-1"), subject: "Fix" });
+  drafts.seed("repo-1");
+  expect(drafts.get("repo-1")).toMatchObject({ subject: "Fix", signOff: true, signing: "on" });
+  // Another repository seeds from the settings as they are now; after its commit the draft is gone and the next opening seeds again.
+  drafts.seed("repo-2");
+  expect(drafts.get("repo-2")).toMatchObject({ signOff: false, signing: "off" });
+  drafts.clear("repo-1");
+  expect(drafts.has("repo-1")).toBe(false);
+  drafts.seed("repo-1");
+  expect(drafts.get("repo-1")).toMatchObject({ signOff: false, signing: "off" });
+});

@@ -123,6 +123,7 @@ describe("outcome of a commit", () => {
   it("a commit that finished while Cancel was pending still closes, and says part of Git may still run", () => {
     const outcome = commitOutcome({ ...committed, cancelIncomplete: true }, plain);
     expect(outcome.committed).toBe(true);
+    expect(outcome.icon).toBe("alert");
     expect(outcome.consequence).toMatch(/still running/);
     expect(outcome.announcement).toBe("Committed 0123456 · Cancel was requested, but part of Git is still running.");
   });
@@ -214,6 +215,7 @@ describe("outcome of an amend or a signed commit", () => {
   it("says a reword could not be checked, and warns that a hook modified files in the board's words", () => {
     const unchecked = commitOutcome({ outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: true }, amended);
     expect(unchecked.committed).toBe(true);
+    expect(unchecked.icon).toBe("alert");
     expect(unchecked.consequence).toMatch(/could not check whether a hook changed the files/);
     const changed = commitOutcome({ outcome: "rewordChangedTree", newHead: "abcdef0123456789" }, amended);
     expect(changed).toMatchObject({ committed: true, icon: "alert", status: "Amended 0123456 → abcdef0" });

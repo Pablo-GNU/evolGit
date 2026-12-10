@@ -2,11 +2,14 @@
 // be exercised without Git. The scenario is chosen by the repository path (see mock.ts): ok, a hook that refuses,
 // identity unset, a staged set that changes once under the editor, a hook that never ends until Cancel, a tip that is
 // already on the upstream or missing, a repository whose Git configuration signs commits (and whose signature fails), an
-// index that stays locked for a few attempts, a hook that edits files, and output that goes past the stream's cap.
-import type { CommitEventDto, CommitPlanDto, HeadDto, IpcError, TipCommitDto } from "./types";
+// index that stays locked for a few attempts, a hook that edits files, output that goes past the stream's cap, and the ways a
+// stop can end (HEAD moved, the staged files changed, Git not fully stopped), a reword whose tree cannot be checked, another
+// commit still running, and a preview that cannot be made.
+import type { CommitEventDto, CommitFinalDto, CommitPlanDto, HeadDto, IpcError, TipCommitDto } from "./types";
 
 export type CommitKind =
-  | "ok" | "hook" | "identity" | "stale" | "slow" | "published" | "unborn" | "signing" | "locked" | "hookedit" | "capped" | "cappedfail";
+  | "ok" | "hook" | "identity" | "stale" | "slow" | "published" | "unborn" | "signing" | "locked" | "hookedit" | "capped" | "cappedfail"
+  | "moved" | "indexchanged" | "stuck" | "unchecked" | "busy" | "nopreview";
 export interface CommitState {
   kind: CommitKind;
   // HEAD's commit as the amend card shows it; absent on an unborn branch. A commit or an amend replaces it.
@@ -31,7 +34,15 @@ export const newCommitState = (kind: CommitKind): CommitState => ({
 const STEP_MS = 70;
 let commits = 0;
 const nextHead = () => ({ state: "commit", oid: `${String(++commits).padStart(2, "0")}cdef0123456789abcdef0123456789abcdef01` }) as const;
-const running = new Map<string, { onEvent: (event: CommitEventDto) => void; timers: ReturnType<typeof setTimeout>[]; head: HeadDto }>();
+// A run that waits for Cancel and what Cancel does to it.
+const waits: Partial<Record<CommitKind, (head: HeadDto) => CommitFinalDto>> = {
+  slow: (head) => ({ outcome: "cancelled", head, headMoved: false }),
+  capped: (head) => ({ outcome: "cancelled", head, headMoved: false }),
+  moved: (head) => ({ outcome: "cancelled", head, headMoved: true }),
+  indexchanged: (head) => ({ outcome: "cancelled", head, headMoved: false, indexChanged: true }),
+  stuck: (head) => ({ outcome: "cancelIncomplete", head }),
+};
+const running = new Map<string, { onEvent: (event: CommitEventDto) => void; timers: ReturnType<typeof setTimeout>[]; cancelled: CommitFinalDto }>();
 let operations = 0;
 
 const signs = (state: CommitState, plan: CommitPlanDto) => plan.signing === "sign" || (plan.signing === "followConfig" && state.gpgsign);
@@ -59,14 +70,15 @@ function finish(state: CommitState, plan: CommitPlanDto, errorFor: (code: string
   const head = nextHead();
   state.tip = { sha: head.oid, subject, body: rest.join("\n\n"), published: false };
   if (kind === "hookedit" && plan.mode === "reword") return { event: "finished", result: { outcome: "rewordChangedTree", newHead: head.oid } };
-  return { event: "finished", result: { outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: false } };
+  return { event: "finished", result: { outcome: "committed", head, cancelIncomplete: false, treeCheckFailed: kind === "unchecked" && plan.mode === "reword" } };
 }
 
 // Starts a commit and returns its operation id; the events follow, "finished" last.
 export function startMockCommit(state: CommitState, plan: CommitPlanDto, onEvent: (event: CommitEventDto) => void, errorFor: (code: string) => IpcError): string {
   const id = `op-${++operations}`;
   const timers: ReturnType<typeof setTimeout>[] = [];
-  running.set(id, { onEvent, timers, head: state.tip ? { state: "commit", oid: state.tip.sha } : { state: "unborn" } });
+  const head: HeadDto = state.tip ? { state: "commit", oid: state.tip.sha } : { state: "unborn" };
+  running.set(id, { onEvent, timers, cancelled: (waits[state.kind] ?? waits["slow"] as (head: HeadDto) => CommitFinalDto)(head) });
   let step = 0;
   const send = (event: () => CommitEventDto) => timers.push(setTimeout(() => {
     const sent = event();
@@ -87,15 +99,15 @@ export function startMockCommit(state: CommitState, plan: CommitPlanDto, onEvent
   } else if (kind === "signing" && signs(state, plan)) {
     out("error: gpg failed to sign the data\n", "stderr");
     out("fatal: failed to write commit object\n", "stderr");
-  } else if (kind === "slow") {
+  } else if (kind === "slow" || kind === "moved" || kind === "indexchanged" || kind === "stuck") {
     out("running pre-commit\n");
     out("Waiting for lint checks to finish…\n");
   } else if (!refusesAtOnce && !(kind === "hook" && plan.skipHooks)) {
     out("running pre-commit\n");
     out(kind === "hook" ? "lint: 2 problems\n" : "lint: ok\n", kind === "hook" ? "stderr" : "stdout");
   }
-  // The slow hook and the capped stream wait for Cancel.
-  if (kind !== "slow" && kind !== "capped") send(() => finish(state, plan, errorFor));
+  // The runs that wait (a slow hook, a capped stream, the stops that end badly) finish only when Cancel comes.
+  if (waits[kind] === undefined) send(() => finish(state, plan, errorFor));
   return id;
 }
 
@@ -105,6 +117,6 @@ export function cancelMockCommit(operationId: string): boolean {
   if (!run) return false;
   for (const timer of run.timers) clearTimeout(timer);
   running.delete(operationId);
-  setTimeout(() => run.onEvent({ event: "finished", result: { outcome: "cancelled", head: run.head, headMoved: false } }), STEP_MS);
+  setTimeout(() => run.onEvent({ event: "finished", result: run.cancelled }), STEP_MS);
   return true;
 }

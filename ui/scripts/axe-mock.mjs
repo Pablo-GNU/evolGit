@@ -301,6 +301,51 @@ const scenarios = [
     await ev(() => document.querySelector("#commit-confirm-skip").dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true })));
     await until(ev, () => document.querySelector("#commit-confirm [data-confirm-hint]")?.textContent === "Press again to confirm.");
   }],
+  ["commit composer, the stop ended with HEAD moved", "", async (ev) => {
+    await composer(ev, "/demo/commit/moved");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-consequence")?.textContent.includes("HEAD moved"));
+  }],
+  ["commit composer, the stop left the staged files changed", "", async (ev) => {
+    await composer(ev, "/demo/commit/indexchanged");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-consequence")?.textContent.includes("staged files changed"));
+  }],
+  ["commit composer, the stop left Git not fully stopped", "", async (ev) => {
+    await composer(ev, "/demo/commit/stuck");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("may not have stopped completely"));
+  }],
+  ["commit composer, a reword whose tree could not be checked (notice kept when the editor opens again)", "", async (ev) => {
+    await composer(ev, "/demo/commit/unchecked");
+    await click(ev, "#commit-amend");
+    await choose(ev, "#commit-amend-mode", "reword");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-composer").open);
+    await until(ev, () => !document.querySelector("#commit-trigger").hidden);
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-hook-status")?.textContent.includes("could not check"));
+  }],
+  ["commit composer, another commit is still running", "", async (ev) => {
+    await composer(ev, "/demo/commit/busy");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("A commit is already running"));
+  }],
+  ["commit composer, the command preview could not be made", "", async (ev) => {
+    await composer(ev, "/demo/commit/nopreview");
+    await click(ev, "#commit-command-details summary");
+    await until(ev, () => document.querySelector("#commit-command").textContent.startsWith("Unavailable:"));
+  }],
   ["commit composer, nothing staged", "", async (ev) => { await composer(ev, "/demo/clean"); }],
   ["commit composer after the hook refused", "", async (ev) => {
     await composer(ev, "/demo/commit/hook");

@@ -314,3 +314,39 @@ it("streams the signature error of /demo/commit/signing before Git's refusal, so
     .toEqual(["error: gpg failed to sign the data\n", "fatal: failed to write commit object\n"]);
   expect(all.at(-1)).toMatchObject({ result: { outcome: "failed", code: 128 } });
 });
+
+// Cancel a commit that waits, and resolve with its final event.
+async function stopped(path: string) {
+  const { id, raw, context } = await tipOf(path);
+  const all: CommitEventDto[] = [];
+  const started = await mock.commit(id, raw, plan, context.snapshotToken, (event) => all.push(event));
+  if (!started.ok) throw new Error(started.error.code);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect((await mock.cancelCommit(started.value.operationId)).ok).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  return all.at(-1);
+}
+
+it("ends a stopped /demo/commit/moved with HEAD moved, /demo/commit/indexchanged with the staged files changed, /demo/commit/stuck unfinished", async () => {
+  expect(await stopped("/demo/commit/moved")).toMatchObject({ event: "finished", result: { outcome: "cancelled", headMoved: true } });
+  expect(await stopped("/demo/commit/indexchanged")).toMatchObject({ result: { outcome: "cancelled", headMoved: false, indexChanged: true } });
+  expect(await stopped("/demo/commit/stuck")).toMatchObject({ result: { outcome: "cancelIncomplete" } });
+});
+
+it("commits a reword of /demo/commit/unchecked without being able to check the tree", async () => {
+  const reword = await events("/demo/commit/unchecked", { mode: "reword" }, "Reworded");
+  expect(reword.all.at(-1)).toMatchObject({ result: { outcome: "committed", treeCheckFailed: true } });
+  expect((await events("/demo/commit/unchecked")).all.at(-1)).toMatchObject({ result: { outcome: "committed", treeCheckFailed: false } });
+});
+
+it("refuses /demo/commit/busy because another commit of the repository is still running", async () => {
+  const { id, raw, context } = await tipOf("/demo/commit/busy");
+  const started = await mock.commit(id, raw, plan, context.snapshotToken, () => {});
+  expect(!started.ok && started.error.code).toBe("commit_busy");
+});
+
+it("cannot preview in /demo/commit/nopreview, with a stable error", async () => {
+  const { id, raw } = await opened("/demo/commit/nopreview");
+  const preview = await mock.commitPreview(id, raw, plan);
+  expect(!preview.ok && preview.error.code).toBe("agent_failed");
+});

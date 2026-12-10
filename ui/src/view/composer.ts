@@ -129,7 +129,8 @@ export function commitOutcome(result: CommitFinalDto, attempt: Attempt): CommitO
         ...(result.treeCheckFailed ? ["EvolGit could not check whether a hook changed the files of this reword."] : []),
       ];
       return outcome({
-        committed: true, icon: "check", status: named("Committed", result.head.state === "commit" ? shortOid(result.head.oid) : undefined),
+        // A commit that comes with a caution is not a plain success: it keeps its alert in the editor, as a hook's notice does.
+        committed: true, icon: notes.length > 0 ? "alert" : "check", status: named("Committed", result.head.state === "commit" ? shortOid(result.head.oid) : undefined),
         ...(notes.length > 0 && { consequence: notes.join(" ") }), ...output,
       });
     }

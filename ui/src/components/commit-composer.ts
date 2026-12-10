@@ -331,6 +331,7 @@ export function createCommitComposer(deps: ComposerDeps) {
     // After a failure the same repository, object and action waits, whatever the route that opens the editor.
     if (cooldown.blocked(writeKey(next))) return;
     session = { ...next };
+    drafts.seed(next.repositoryId);
     opener = from;
     if (outcomeOf !== next.repositoryId) { outcome = undefined; outcomeOf = next.repositoryId; }
     invalidCoAuthor = false;

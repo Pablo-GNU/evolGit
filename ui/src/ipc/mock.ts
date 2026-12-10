@@ -6,7 +6,11 @@
 // (a hook runs until Cancel), /demo/commit/published (the tip is on the upstream), /demo/commit/unborn (no commit yet),
 // /demo/commit/signing (Git signs commits and the signature fails), /demo/commit/locked (the index lock is held for three
 // attempts, then free), /demo/commit/hookedit (a hook edits the files of a reword), /demo/commit/capped and /demo/commit/cappedfail
-// (output past the stream's cap, waiting for Cancel or ending in a refusal) and /demo/commit/many (40 staged files); every other path commits with a few output events.
+// (output past the stream's cap, waiting for Cancel or ending in a refusal), /demo/commit/moved, /demo/commit/indexchanged and
+// /demo/commit/stuck (a slow hook whose stop ends with HEAD moved, with the staged files changed, or with Git not fully stopped),
+// /demo/commit/unchecked (a reword whose tree cannot be checked), /demo/commit/busy (another commit of the repository is running),
+// /demo/commit/nopreview (the command preview fails) and /demo/commit/many (40 staged files). Every other path commits with a few
+// output events. /demo/errors/<code>, /demo/wsl and /demo/wsl-unc also reach the composer's states: no trigger, and no commit.
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
@@ -123,7 +127,7 @@ function scenario(typed: string): IpcResult<Scenario> {
   const first = all.slice(0, 2);
   const unc = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i.exec(path)?.[1];
   if (unc) return ok(wslScenario(unc, all));
-  const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow|published|unborn|signing|locked|hookedit|capped|cappedfail)$/.exec(path)?.[1] as CommitKind | undefined;
+  const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow|published|unborn|signing|locked|hookedit|capped|cappedfail|moved|indexchanged|stuck|unchecked|busy|nopreview)$/.exec(path)?.[1] as CommitKind | undefined;
   const served = (status: Scenario["status"], list: WorktreeDto[], kind: CommitKind = "ok"): Scenario =>
     ({ repository: repository(repositoryFixture), worktrees: list, status, commit: newCommitState(kind) });
   if (commitKind) return ok(served(mainStatus, all, commitKind));
@@ -238,6 +242,7 @@ export const mockIpcClient: IpcClient = {
     await delay();
     return lookup(repositoryId, (found) => {
       const refused = commitRefusal(found, worktreePathRaw, plan);
+      if (!refused && found.commit.kind === "nopreview") return fail(errorFor("agent_failed"));
       return refused ?? ok({ command: `git -c color.ui=false --no-pager -C '${found.repository.root.display}' ${commitArguments(plan)}`, message: `${plan.message}\n` });
     });
   },
@@ -246,6 +251,7 @@ export const mockIpcClient: IpcClient = {
     return lookup(repositoryId, (found) => {
       const refused = commitRefusal(found, worktreePathRaw, plan);
       if (refused) return refused;
+      if (found.commit.kind === "busy") return fail(errorFor("commit_busy"));
       const [base] = Array.from(commitContextFixtures, parseCommitContextDto);
       if (snapshotToken !== `${base?.snapshotToken}-${found.commit.token}`) return fail(errorFor("stale_snapshot"));
       return ok({ operationId: startMockCommit(found.commit, plan, onEvent, errorFor) });

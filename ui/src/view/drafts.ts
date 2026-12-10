@@ -50,6 +50,10 @@ export function createDraftStore(defaults: () => DraftDefaults = () => plainDefa
     get: (repositoryId: string): CommitDraft => copy(drafts.get(repositoryId) ?? emptyDraft(defaults())),
     set: (repositoryId: string, draft: CommitDraft): void => { drafts.set(repositoryId, copy(draft)); },
     clear: (repositoryId: string): void => { drafts.delete(repositoryId); },
+    has: (repositoryId: string): boolean => drafts.has(repositoryId),
+    // The first time a repository's editor opens its draft is made from the settings as they are then (the board's "seeded"):
+    // changing the settings later does not reach it, and a commit clears it so the next opening seeds again.
+    seed(repositoryId: string): void { if (!drafts.has(repositoryId)) drafts.set(repositoryId, emptyDraft(defaults())); },
   };
 }
 export type DraftStore = ReturnType<typeof createDraftStore>;
