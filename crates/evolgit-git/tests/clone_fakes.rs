@@ -582,6 +582,77 @@ fn a_failed_clone_removes_what_it_left_behind() {
 }
 
 #[test]
+fn a_failed_clone_removes_the_links_it_finds_and_leaves_what_they_point_at() {
+    // Cleanup removes exactly what the clone put in the destination, for a
+    // destination this clone created and for one that existed empty.
+    for existed_before in [false, true] {
+        let temp = TempDir::new();
+        // What a link inside the destination points at: outside it, and it must
+        // survive cleanup untouched.
+        let outside = temp.path("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "keep\n").unwrap();
+        let runner = CloneRunner::new().with_program(fake_git(
+            &temp,
+            "git-link",
+            &format!(
+                "parent=''\n\
+                 prev=''\n\
+                 for arg in \"$@\"; do\n\
+                 \x20 [ \"$prev\" = \"-C\" ] && parent=$arg\n\
+                 \x20 prev=$arg\n\
+                 \x20 last=$arg\n\
+                 done\n\
+                 dest=\"$parent/$last\"\n\
+                 mkdir -p \"$dest\"\n\
+                 ln -s '{}' \"$dest/link\"\n\
+                 echo 'fatal: early EOF' >&2\n\
+                 exit 128",
+                outside.display()
+            ),
+        ));
+        let destination = temp.path("dest").join("repo");
+        if existed_before {
+            fs::create_dir_all(&destination).unwrap();
+        }
+        let plan = ClonePlan::new(
+            "https://git.example.invalid/owner/repo.git",
+            temp.path("dest"),
+            "repo",
+        )
+        .unwrap();
+
+        let outcome = runner.clone(&plan, &CancelToken::new(), |_| {}).unwrap();
+
+        assert_eq!(
+            outcome.status,
+            CloneStatus::Failed {
+                failure: CloneFailure::Other,
+                code: Some(128)
+            },
+            "existed before: {existed_before}"
+        );
+        // The link went away as a link and the folder it pointed at is intact.
+        assert_eq!(
+            fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "keep\n",
+            "existed before: {existed_before}"
+        );
+        assert!(
+            fs::symlink_metadata(destination.join("link")).is_err(),
+            "the link inside the destination was left: {existed_before}"
+        );
+        if existed_before {
+            assert_eq!(outcome.disk, DestinationAfter::EmptyDirectory);
+            assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        } else {
+            assert_eq!(outcome.disk, DestinationAfter::Nothing);
+            assert!(!destination.exists());
+        }
+    }
+}
+
+#[test]
 fn the_retained_output_is_capped() {
     let temp = TempDir::new();
     let runner = CloneRunner::new()

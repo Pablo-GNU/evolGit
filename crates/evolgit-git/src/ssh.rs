@@ -400,9 +400,11 @@ impl SshHostKeys {
     ///
     /// The key is fetched again and only a key that is presented now with
     /// exactly the accepted fingerprint can be written (the
-    /// time-of-check/time-of-use guard). A host whose key changed is refused
-    /// with [`SshError::ChangedKey`] and nothing is written: this never replaces
-    /// an existing entry. A key that is already trusted is not written again.
+    /// time-of-check/time-of-use guard). The host is then classified exactly as
+    /// [`SshHostKeys::inspect`] classifies it: a host whose key changed is
+    /// refused with [`SshError::ChangedKey`] and nothing is written, even when
+    /// the accepted key type is already trusted. A key that is already trusted
+    /// on a host that did not change is not written again.
     pub fn accept(
         &self,
         remote: &SshRemote,
@@ -432,18 +434,21 @@ impl SshHostKeys {
             self.home().as_deref(),
             self.timeout,
         )?;
-        if entries
-            .iter()
-            .any(|entry| entry.key_type == key.key_type && entry.blob == key.blob)
-        {
-            return Ok(Acceptance::AlreadyKnown);
-        }
+        // The state `inspect` reports decides the answer, so an acceptance can
+        // never disagree with the screen: a host whose known key changed is
+        // refused, even when the accepted key type is one of the known ones.
         if classify(&presented, &entries) == HostKeyState::Changed {
             return Err(SshError::ChangedKey {
                 host: config.host_name,
                 port: config.port,
                 key_type: key.key_type.clone(),
             });
+        }
+        if entries
+            .iter()
+            .any(|entry| entry.key_type == key.key_type && entry.blob == key.blob)
+        {
+            return Ok(Acceptance::AlreadyKnown);
         }
         known_hosts::append(
             &target,

@@ -52,8 +52,7 @@ impl SshRemote {
             if user.chars().any(char::is_whitespace) {
                 return Err(SshError::invalid(url, "the user contains whitespace"));
             }
-            let bad = |c: char| c.is_control() || matches!(c, '@' | ':' | '/');
-            if user.chars().any(bad) {
+            if user.chars().any(forbidden_in_user) {
                 return Err(SshError::invalid(
                     url,
                     "the user contains an invalid character",
@@ -88,20 +87,29 @@ fn validate_host(url: &str, host: &str) -> Result<(), SshError> {
     if host.chars().any(char::is_whitespace) {
         return Err(SshError::invalid(url, "the host contains whitespace"));
     }
-    let bad = |c: char| {
-        c.is_control()
-            || matches!(
-                c,
-                '@' | '/' | '\\' | '[' | ']' | '"' | '\'' | ',' | ';' | '|'
-            )
-    };
-    if host.chars().any(bad) {
+    if host.chars().any(forbidden_in_host) {
         return Err(SshError::invalid(
             url,
             "the host contains an invalid character",
         ));
     }
     Ok(())
+}
+
+/// The characters neither the host nor the user may contain: they end the
+/// field they are in, so they would break the argument, the `known_hosts` line
+/// or the tool's parsing of either.
+fn forbidden_in_host(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '@' | '/' | '\\' | '[' | ']' | '"' | '\'' | ',' | ';' | '|'
+        )
+}
+
+/// The user additionally refuses `:`, which separates the host from the path.
+fn forbidden_in_user(c: char) -> bool {
+    forbidden_in_host(c) || c == ':'
 }
 
 /// A scheme-less URL that is a local path, not a remote: an absolute or
@@ -121,17 +129,20 @@ fn looks_local(text: &str) -> bool {
         || !text.contains(':')
 }
 
+/// Parses `[user@]host:path` the way Git does: the first `:` ends the host, so
+/// an `@` before it is the user and an `@` after it belongs to the path.
 fn parse_scp_like(text: &str) -> Result<SshRemote, SshError> {
-    let (user, rest) = match text.split_once('@') {
-        Some((user, rest)) => (Some(user.to_owned()), rest),
-        None => (None, text),
-    };
-    let (host, path) = rest
-        .split_once(':')
+    let colon = text
+        .find(':')
         .ok_or_else(|| SshError::invalid(text, "missing ':' before the path"))?;
+    let (authority, path) = (&text[..colon], &text[colon + 1..]);
     if path.is_empty() {
         return Err(SshError::invalid(text, "the path is empty"));
     }
+    let (user, host) = match authority.split_once('@') {
+        Some((user, host)) => (Some(user.to_owned()), host),
+        None => (None, authority),
+    };
     SshRemote {
         host: host.to_owned(),
         port: DEFAULT_PORT,

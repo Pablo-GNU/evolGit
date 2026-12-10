@@ -255,6 +255,91 @@ fn clones_into_a_pre_existing_empty_folder() {
 }
 
 #[test]
+fn clones_through_git_daemon_when_it_is_available() {
+    // The `git://` transport end to end, as S5 names it. Nothing leaves the
+    // machine: the daemon listens on 127.0.0.1 only.
+    let temp = TempDir::new();
+    let source = source_repo(&temp.0);
+    let Some(mut daemon) = start_daemon(&temp.0) else {
+        eprintln!("git daemon is not available here: the git:// clone is not verified");
+        return;
+    };
+    let port = daemon.port;
+    let plan = ClonePlan::new(
+        format!("git://127.0.0.1:{port}/source"),
+        temp.0.join("dest"),
+        "clone",
+    )
+    .unwrap();
+
+    let outcome = CloneRunner::new()
+        .clone(&plan, &CancelToken::new(), |_| {})
+        .unwrap();
+    daemon.child.kill().ok();
+    let _ = daemon.child.wait();
+
+    assert_eq!(outcome.status, CloneStatus::Cloned, "{:?}", outcome.output);
+    assert_eq!(outcome.disk, DestinationAfter::Cloned);
+    let clone = temp.0.join("dest").join("clone");
+    assert!(
+        clone.join(".git").is_dir(),
+        "no clone at {}",
+        clone.display()
+    );
+    assert_eq!(
+        git_text(&clone, &["rev-parse", "HEAD"]),
+        git_text(&source, &["rev-parse", "HEAD"])
+    );
+}
+
+/// A `git daemon` serving `root` on a free loopback port, or `None` when this
+/// machine has none to start. It is usable once a connection is accepted.
+fn start_daemon(root: &Path) -> Option<Daemon> {
+    let port = free_port()?;
+    let mut child = Command::new("git")
+        .args([
+            "daemon",
+            "--reuseaddr",
+            "--export-all",
+            "--listen=127.0.0.1",
+        ])
+        .args([
+            &format!("--port={port}"),
+            &format!("--base-path={}", root.display()),
+        ])
+        .stdin(process::Stdio::null())
+        .stdout(process::Stdio::null())
+        .stderr(process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = SystemTime::now() + std::time::Duration::from_secs(10);
+    while std::time::SystemTime::now() < deadline {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Some(Daemon { child, port });
+        }
+        // A daemon that already exited will not start listening either.
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+struct Daemon {
+    child: process::Child,
+    port: u16,
+}
+
+/// A port the kernel just accepted a connection on, so it is free now.
+fn free_port() -> Option<u16> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    Some(listener.local_addr().ok()?.port())
+}
+
+#[test]
 fn refuses_a_destination_that_is_not_an_empty_directory() {
     let temp = TempDir::new();
     let source = source_repo(&temp.0);

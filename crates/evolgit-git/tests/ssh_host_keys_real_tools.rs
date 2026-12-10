@@ -277,6 +277,74 @@ fn parses_scp_like_urls_with_and_without_a_user() {
 }
 
 #[test]
+fn a_scp_like_path_may_contain_an_at_sign() {
+    // Git splits a scp-like URL at its first `:`, so an `@` before it is the
+    // user and an `@` after it belongs to the path: `git clone h:p@th` parses
+    // host `h` and path `p@th`.
+    assert_eq!(
+        SshRemote::parse("git.example.invalid:p@th"),
+        Ok(SshRemote {
+            host: "git.example.invalid".into(),
+            port: 22,
+            user: None,
+        })
+    );
+    assert_eq!(
+        SshRemote::parse("git@git.example.invalid:p@th"),
+        Ok(SshRemote {
+            host: "git.example.invalid".into(),
+            port: 22,
+            user: Some("git".into()),
+        })
+    );
+    // The same holds when the path keeps a `/` after its `@`.
+    assert_eq!(
+        remote("git.example.invalid:owner/p@th.git").host,
+        "git.example.invalid"
+    );
+    assert_eq!(
+        remote("git@git.example.invalid:owner/p@th.git")
+            .user
+            .as_deref(),
+        Some("git")
+    );
+    assert_eq!(
+        remote("git.example.invalid:p@th").known_hosts_name(),
+        "git.example.invalid"
+    );
+}
+
+#[test]
+fn refuses_in_the_user_the_characters_the_host_already_refuses() {
+    // The user is part of the same argument the host is, so a character the
+    // host refuses is refused in the user too (D6). `:` additionally separates
+    // the host from the path in a scp-like URL, and a `\\` makes the text a
+    // local path before it is parsed at all.
+    for user in [
+        "gi\"t", "gi't", "gi\\t", "gi[t", "gi]t", "gi,t", "gi;t", "gi|t",
+    ] {
+        let url = format!("ssh://{user}@git.example.invalid/owner/repo.git");
+        match SshRemote::parse(&url) {
+            Err(SshError::InvalidUrl { reason, .. }) => assert!(
+                reason.contains("the user contains an invalid character"),
+                "{url}: {reason:?}"
+            ),
+            other => panic!("{url}: {other:?}"),
+        }
+    }
+    for user in ["gi\"t", "gi't", "gi[t", "gi]t", "gi,t", "gi;t", "gi|t"] {
+        let url = format!("{user}@git.example.invalid:owner/repo.git");
+        match SshRemote::parse(&url) {
+            Err(SshError::InvalidUrl { reason, .. }) => assert!(
+                reason.contains("the user contains an invalid character"),
+                "{url}: {reason:?}"
+            ),
+            other => panic!("{url}: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn parses_ssh_scheme_urls_with_and_without_a_port() {
     let with_port = remote("ssh://git@git.example.invalid:2222/owner/repo.git");
     assert_eq!(with_port.host, "git.example.invalid");
@@ -385,6 +453,104 @@ fn scopes_known_hosts_names_to_the_port() {
         remote("ssh://[2001:db8::1]:2222/repo.git").known_hosts_name(),
         "[2001:db8::1]:2222"
     );
+}
+
+// ------------------------------------------------------- tool environment
+
+/// The variables the crate's rule removes from every child.
+const REMOVED: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_NAMESPACE",
+    "GIT_PAGER",
+];
+/// The variables every tool's own text is pinned with.
+const PINNED: [&str; 2] = ["LC_ALL", "LANG"];
+/// The value these variables hold in this process while the test runs.
+const MARKER: &str = "/should/not/reach/a-tool";
+
+/// Sets those variables in this process and restores them on drop, so a failing
+/// assertion does not leave them set for the other tests here.
+struct ScrubbedEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl ScrubbedEnv {
+    fn set() -> Self {
+        let names = REMOVED.into_iter().chain(PINNED);
+        let previous: Vec<(&'static str, Option<std::ffi::OsString>)> =
+            names.map(|name| (name, env::var_os(name))).collect();
+        for (name, _) in &previous {
+            env::set_var(name, MARKER);
+        }
+        Self(previous)
+    }
+}
+
+impl Drop for ScrubbedEnv {
+    fn drop(&mut self) {
+        for (name, value) in &self.0 {
+            match value {
+                Some(value) => env::set_var(name, value),
+                None => env::remove_var(name),
+            }
+        }
+    }
+}
+
+#[test]
+fn the_tools_run_with_a_scrubbed_environment_and_the_home_they_are_given() {
+    let dir = TempDir::new();
+    let keys = dir.path("keys");
+    fs::create_dir(&keys).unwrap();
+    let public = keypair(&keys, "first");
+    let known_hosts = user_known_hosts(&dir);
+    write_known_hosts(&known_hosts, &[]);
+    let config = ssh_config(
+        &dir.path("."),
+        "git.example.invalid",
+        &known_hosts,
+        &global_known_hosts(&dir).display().to_string(),
+        false,
+    );
+    // A stand-in `ssh-keyscan` that records the environment it was given and
+    // then prints the key line.
+    let recorded = dir.path("keyscan-output.txt");
+    fs::write(&recorded, presented("git.example.invalid", &public)).unwrap();
+    let dump = dir.path("env.txt");
+    write_executable(
+        &dir.bin().join("ssh-keyscan"),
+        &format!("env > '{}'\ncat '{}'", dump.display(), recorded.display()),
+    );
+    let _ssh = fake_ssh(&dir.bin(), &config);
+
+    let report = {
+        // The variables are set only around the run that must not see them.
+        let _scrubbed = ScrubbedEnv::set();
+        inspector(&dir)
+            .inspect(&remote("git@git.example.invalid:owner/repo.git"))
+            .unwrap()
+    };
+
+    assert_eq!(report.state, HostKeyState::Unknown);
+    let env = fs::read_to_string(&dump).unwrap();
+    let lines: Vec<&str> = env.lines().collect();
+    // The locale the recorded messages are read in, whatever this process has.
+    assert!(lines.contains(&"LC_ALL=C"), "{env}");
+    assert!(lines.contains(&"LANG=C"), "{env}");
+    // The home the caller gave, not the process home.
+    let home = format!("HOME={}", dir.home().display());
+    assert!(lines.contains(&home.as_str()), "{env}");
+    // Nothing that would redirect Git, and nothing of this process's values.
+    for name in REMOVED {
+        let assigned = format!("{name}=");
+        assert!(
+            !lines.iter().any(|line| line.starts_with(&assigned)),
+            "{name} reached the tool: {env}"
+        );
+    }
+    assert!(!env.contains(MARKER), "{env}");
 }
 
 // ------------------------------------------------------------ detection (T5)
@@ -530,6 +696,49 @@ fn reports_known_when_any_presented_key_is_already_trusted() {
 
     assert_eq!(report.state, HostKeyState::Known);
     assert_eq!(report.keys.len(), 2);
+}
+
+#[test]
+fn a_changed_key_of_another_type_wins_over_a_known_one() {
+    let dir = TempDir::new();
+    let keys = dir.path("keys");
+    fs::create_dir(&keys).unwrap();
+    // The environment trusts this host's ed25519 key, which the server still
+    // presents, and it holds an ecdsa key the server no longer presents.
+    let ecdsa = keypair_of(&keys, "ecdsa", "ecdsa");
+    let ed25519 = keypair_of(&keys, "ed25519", "ed25519");
+    let ecdsa_before = keypair_of(&keys, "ecdsa-before", "ecdsa");
+    let known_hosts = user_known_hosts(&dir);
+    let before = [
+        known_hosts_line("git.example.invalid", &ed25519),
+        known_hosts_line("git.example.invalid", &ecdsa_before),
+    ]
+    .concat();
+    write_known_hosts(&known_hosts, std::slice::from_ref(&before));
+    let config = ssh_config(
+        &dir.path("."),
+        "git.example.invalid",
+        &known_hosts,
+        &global_known_hosts(&dir).display().to_string(),
+        false,
+    );
+    keyscan(
+        &dir,
+        &[
+            presented("git.example.invalid", &ecdsa),
+            presented("git.example.invalid", &ed25519),
+        ],
+        0,
+    );
+    let _ssh = fake_ssh(&dir.bin(), &config);
+
+    let report = inspector(&dir)
+        .inspect(&remote("git@git.example.invalid:owner/repo.git"))
+        .unwrap();
+
+    // One key type differs: a match for another type does not soften that.
+    assert_eq!(report.state, HostKeyState::Changed);
+    assert_eq!(fs::read_to_string(&known_hosts).unwrap(), before);
 }
 
 #[test]
@@ -916,6 +1125,67 @@ fn accept_refuses_a_changed_key_and_writes_nothing() {
     assert_eq!(report.state, HostKeyState::Changed);
 
     let error = ssh.accept(&remote, &accepted(&report)).unwrap_err();
+
+    assert_eq!(
+        error,
+        SshError::ChangedKey {
+            host: "git.example.invalid".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+        }
+    );
+    assert_eq!(error.kind(), "host_key_changed");
+    assert_eq!(fs::read_to_string(&known_hosts).unwrap(), before);
+}
+
+#[test]
+fn accept_refuses_a_changed_host_even_when_the_accepted_type_is_known() {
+    let dir = TempDir::new();
+    let keys = dir.path("keys");
+    fs::create_dir(&keys).unwrap();
+    // The environment trusts the ed25519 key the server still presents, and an
+    // ecdsa key the server no longer presents: the host is changed.
+    let ecdsa = keypair_of(&keys, "ecdsa", "ecdsa");
+    let ed25519 = keypair_of(&keys, "ed25519", "ed25519");
+    let ecdsa_before = keypair_of(&keys, "ecdsa-before", "ecdsa");
+    let known_hosts = user_known_hosts(&dir);
+    let before = [
+        known_hosts_line("git.example.invalid", &ed25519),
+        known_hosts_line("git.example.invalid", &ecdsa_before),
+    ]
+    .concat();
+    write_known_hosts(&known_hosts, std::slice::from_ref(&before));
+    let config = ssh_config(
+        &dir.path("."),
+        "git.example.invalid",
+        &known_hosts,
+        &global_known_hosts(&dir).display().to_string(),
+        false,
+    );
+    keyscan(
+        &dir,
+        &[
+            presented("git.example.invalid", &ecdsa),
+            presented("git.example.invalid", &ed25519),
+        ],
+        0,
+    );
+    let _ssh = fake_ssh(&dir.bin(), &config);
+    let ssh = inspector(&dir);
+    let remote = remote("git@git.example.invalid:owner/repo.git");
+    let report = ssh.inspect(&remote).unwrap();
+    assert_eq!(report.state, HostKeyState::Changed);
+    // The user confirms the ed25519 key, which this environment already trusts.
+    let known = report
+        .keys
+        .iter()
+        .find(|key| key.key_type == "ssh-ed25519")
+        .unwrap();
+    let accepted = AcceptedKey::new(known.key_type.clone(), known.fingerprint_sha256.clone());
+
+    // A changed host is refused exactly as `inspect` classifies it, never
+    // reported as already known, and nothing is written.
+    let error = ssh.accept(&remote, &accepted).unwrap_err();
 
     assert_eq!(
         error,
