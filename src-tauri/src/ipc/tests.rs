@@ -392,14 +392,15 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
 }
 
 #[test]
-fn only_the_main_window_is_built_by_setup() {
+fn setup_builds_the_windows_tauri_does_not_create() {
     let window = |label: &str| tauri::utils::config::WindowConfig {
         label: label.into(),
+        create: label.starts_with("auto"),
         ..Default::default()
     };
-    let windows = [window("other"), window("main")];
-    assert_eq!(crate::main_window(&windows).unwrap().label, "main");
-    assert!(crate::main_window(&windows[..1]).is_none());
+    let windows = [window("main"), window("auto"), window("second")];
+    let built: Vec<_> = crate::manual_windows(&windows).map(|w| &*w.label).collect();
+    assert_eq!(built, ["main", "second"]);
 }
 
 /// WSL routing. The "distribution" is a fake launcher; one of them `exec`s the
