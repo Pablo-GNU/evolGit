@@ -301,6 +301,36 @@ fn a_failed_write_keeps_the_previous_list() {
 }
 
 #[test]
+fn opens_recorded_at_the_same_time_all_reach_the_file() {
+    let temp = TempDir::new();
+    let store = RecentStore::in_directory(temp.path());
+    // Every thread records one repository, all at once: the read and the write are one
+    // step, so no open's entry replaces another's (D4). A lost entry is a lost repository
+    // in the list.
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for number in 0..8 {
+            let (store, barrier) = (&store, &barrier);
+            scope.spawn(move || {
+                barrier.wait();
+                store
+                    .record(entry(&format!("/repo/{number}"), number))
+                    .unwrap();
+            });
+        }
+    });
+    let mut written = displays(store.list());
+    written.sort();
+    let expected: Vec<String> = (0..8).map(|number| format!("/repo/{number}")).collect();
+    assert_eq!(written, expected);
+    // And the file is still exactly the list, with no temporary file next to it.
+    assert_eq!(temp.entries(), ["recent-repositories.json"]);
+    let text = fs::read_to_string(store.path().unwrap()).unwrap();
+    let on_disk: Vec<RecentRepositoryDto> = serde_json::from_str(&text).unwrap();
+    assert_eq!(on_disk, store.list());
+}
+
+#[test]
 fn the_time_is_milliseconds_since_the_epoch() {
     let now = now_ms();
     let since_epoch = SystemTime::now()

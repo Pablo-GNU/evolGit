@@ -161,6 +161,22 @@ function currentStatus(found: Scenario, worktree: WorktreeDto): IpcResult<Worktr
 const open = new Map<string, Scenario>();
 let counter = 0;
 
+// Tests: forgets the open tabs and what a commit did to them, so that each test starts
+// from the mock's own scenarios instead of another test's last open.
+export function resetMockIpc(): void {
+  open.clear();
+  counter = 0;
+}
+
+// The identity of one repository: the environment plus the common Git directory (D2).
+function sameRepository(one: RepositoryDto, other: RepositoryDto): boolean {
+  const sameEnvironment = one.environment.kind === "native"
+    ? other.environment.kind === "native"
+    : other.environment.kind === "wsl" &&
+      one.environment.distro.toLowerCase() === other.environment.distro.toLowerCase();
+  return sameEnvironment && one.commonDir.raw === other.commonDir.raw;
+}
+
 function lookup<T>(id: string, use: (scenario: Scenario) => IpcResult<T>): IpcResult<T> {
   const found = open.get(id);
   return found ? use(found) : fail(errorFor("unknown_repository"));
@@ -227,9 +243,16 @@ export const mockIpcClient: IpcClient = {
     await delay();
     const found = scenario(path);
     if (!found.ok) return found;
+    // One repository is one handle (D2): an open of an open repository answers that tab as
+    // it was opened, and registers nothing.
+    const existing = [...open.entries()].find(([, known]) => sameRepository(known.repository, found.value.repository));
+    if (existing) {
+      const [id, known] = existing;
+      return ok({ ...known.repository, id, outcome: "alreadyOpen" });
+    }
     const id = `mock-${++counter}`;
     open.set(id, found.value);
-    return ok({ ...found.value.repository, id });
+    return ok({ ...found.value.repository, id, outcome: "opened" });
   },
   // A check opens nothing: the demo's open repositories are only read.
   async checkLocation(path) {

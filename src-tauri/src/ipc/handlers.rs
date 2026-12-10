@@ -32,8 +32,8 @@ use crate::recent::{self, RecentStore};
 use super::{
     commit::CommitState,
     dto::{
-        EnvironmentDto, LocationCheckDto, LocationCheckStateDto, PathDto, RecentRepositoryDto,
-        RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto,
+        EnvironmentDto, LocationCheckDto, LocationCheckStateDto, OpenOutcomeDto, OpenRepositoryDto,
+        PathDto, RecentRepositoryDto, RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto,
     },
     environments::{Environments, DEFAULT_SCAN_BUDGET},
     error::IpcError,
@@ -107,20 +107,60 @@ pub(super) struct WslProgram {
     pub(super) prefix: Vec<OsString>,
 }
 
-/// Who serves an open repository.
+/// One open repository: what Open answered for its tab, and who serves it. The
+/// answer is kept because an Open of the same repository again answers that tab
+/// exactly as it was opened, whatever folder named it (`D2`).
 #[derive(Clone)]
-pub(super) enum Entry {
+pub(super) struct Entry {
+    pub(super) dto: RepositoryDto,
+    pub(super) handle: Handle,
+}
+
+/// The handle an open repository is served through.
+#[derive(Clone)]
+pub(super) enum Handle {
     Native(Repository),
     /// The handle names the agent's id and the agent process that issued it.
     Wsl {
         distro: String,
         client: Arc<AgentClient>,
         remote: RepositoryHandle,
-        /// The repository's common Git directory as the agent reported it (raw
-        /// path bytes in base64): with the distribution, what makes one repository
-        /// the same one however it was opened.
-        common_dir: String,
     },
+}
+
+/// Whether two environments are the same one. Distribution names compare
+/// case-insensitively, as `route_location` and `WslAgents` do.
+fn same_environment(one: &EnvironmentDto, other: &EnvironmentDto) -> bool {
+    match (one, other) {
+        (EnvironmentDto::Native, EnvironmentDto::Native) => true,
+        (EnvironmentDto::Wsl { distro: one }, EnvironmentDto::Wsl { distro: other }) => {
+            one.eq_ignore_ascii_case(other)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `entry` is the tab of the repository that `environment` and the common
+/// Git directory name, and the app still has it: one repository is one handle (`D2`),
+/// whichever worktree its path names and however often it was opened. The common
+/// directories compare as the bytes they carry, which both sides got from the same
+/// Git. A handle of a retired agent client names no tab: `revoke` drops it, so it
+/// never answers for a repository that is opened again meanwhile.
+fn is_open_tab(
+    state: &AppState,
+    environment: &EnvironmentDto,
+    common_dir: &[u8],
+    entry: &Entry,
+) -> bool {
+    same_environment(&entry.dto.environment, environment)
+        && decode(&entry.dto.common_dir.raw).is_some_and(|bytes| bytes == common_dir)
+        && match &entry.handle {
+            Handle::Native(_) => true,
+            Handle::Wsl { distro, client, .. } => state
+                .wsl
+                .get(distro)
+                .is_some_and(|current| Arc::ptr_eq(&current, client)),
+        }
 }
 
 pub struct AppState {
@@ -243,8 +283,8 @@ impl AppState {
     /// client): a handle never outlives the client that issued it.
     pub(super) fn revoke(&self, distro: &str) -> Result<(), IpcError> {
         let current = self.wsl.get(distro);
-        self.repos()?.retain(|_, entry| match entry {
-            Entry::Wsl {
+        self.repos()?.retain(|_, entry| match &entry.handle {
+            Handle::Wsl {
                 distro: served,
                 client,
                 ..
@@ -260,12 +300,15 @@ impl AppState {
     /// WSL share of `distro`, which no native open can produce on Linux.
     #[cfg(test)]
     pub(super) fn insert_unc_for_test(&self, id: &str, distro: &str) {
-        if let Some(Entry::Native(repository)) =
-            self.repos().ok().as_mut().and_then(|r| r.get_mut(id))
-        {
-            repository.location = evolgit_core::LocationKind::WslUnc {
-                distro: distro.into(),
-            };
+        if let Some(entry) = self.repos().ok().as_mut().and_then(|r| r.get_mut(id)) {
+            if let Handle::Native(repository) = &mut entry.handle {
+                repository.location = LocationKind::WslUnc {
+                    distro: distro.into(),
+                };
+                entry.dto.location = super::dto::LocationDto::WslUnc {
+                    distro: distro.into(),
+                };
+            }
         }
     }
 
@@ -275,39 +318,19 @@ impl AppState {
             .map_err(|_| IpcError::new("internal_error", "Repository state is unavailable"))
     }
 
-    /// The id of the open repository that `environment` and the common Git
-    /// directory name, when the app has it open: one repository is one handle,
-    /// whichever worktree the path names (`D2`). T4 gives a repository this
-    /// identity; until then it is the environment plus the bytes of the common
-    /// directory, and the lowest id answers when one repository was opened twice.
-    fn open_id(
+    /// The open repository that `environment` and the common Git directory name:
+    /// one repository is one handle, whichever worktree the path names (`D2`), so
+    /// at most one entry answers. The answer is the tab as it was opened.
+    fn open_tab(
         &self,
         environment: &EnvironmentDto,
         common_dir: &[u8],
-    ) -> Result<Option<String>, IpcError> {
-        let same_repository = |entry: &Entry| match entry {
-            Entry::Native(repository) => {
-                matches!(environment, EnvironmentDto::Native)
-                    && repository.common_dir.as_bytes() == common_dir
-            }
-            Entry::Wsl {
-                distro,
-                common_dir: raw,
-                ..
-            } => {
-                matches!(
-                    environment,
-                    EnvironmentDto::Wsl { distro: checked }
-                        if checked.eq_ignore_ascii_case(distro)
-                ) && decode(raw).is_some_and(|bytes| bytes == common_dir)
-            }
-        };
+    ) -> Result<Option<RepositoryDto>, IpcError> {
         Ok(self
             .repos()?
-            .iter()
-            .filter(|(_, entry)| same_repository(entry))
-            .map(|(id, _)| id.clone())
-            .min())
+            .values()
+            .find(|entry| is_open_tab(self, environment, common_dir, entry))
+            .map(|entry| entry.dto.clone()))
     }
 
     // Do not hold the map lock while performing blocking Git operations.
@@ -319,18 +342,18 @@ impl AppState {
     }
 }
 
-pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, IpcError> {
+pub fn open_repository(state: &AppState, path: String) -> Result<OpenRepositoryDto, IpcError> {
     check_repository_path(&path)?;
     // A path that does not parse goes to the native service for its error.
     let route = match parse_input_path(&path) {
         Ok(input) => route_location_on(state.host, input.as_str(), &state.wsl.enabled())?,
         Err(_) => Route::Native { path: path.clone() },
     };
-    let (entry, mut dto) = match route {
+    let (handle, mut dto) = match route {
         Route::Native { .. } => {
             let repository = state.service.open_repository(&path)?;
             let dto = RepositoryDto::from_repository(String::new(), repository.clone());
-            (Entry::Native(repository), dto)
+            (Handle::Native(repository), dto)
         }
         Route::Wsl { distro, linux_path } => {
             let client = state
@@ -338,26 +361,27 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
                 .get(&distro)
                 .ok_or_else(|| IpcError::agent_failed("The WSL distribution is not enabled"))?;
             let opened = client.open_repository(&linux_path)?;
-            let entry = Entry::Wsl {
+            let handle = Handle::Wsl {
                 distro: distro.clone(),
                 client: Arc::clone(&client),
                 remote: opened.handle,
-                common_dir: opened.repository.common_dir.raw.clone(),
             };
             let mut dto = opened.repository;
             dto.environment = EnvironmentDto::Wsl { distro };
-            (entry, dto)
+            (handle, dto)
         }
     };
+    // The identity of the repository this open found, before it is named: the
+    // environment and the common Git directory (`D2`).
+    let common_dir = decode(&dto.common_dir.raw).unwrap_or_default();
     let mut repos = state.repos()?;
     // Disabling removes the client and then revokes under this same lock: a
     // repository opened meanwhile must not survive it.
-    if let Entry::Wsl {
+    if let Handle::Wsl {
         distro,
         client,
         remote,
-        ..
-    } = &entry
+    } = &handle
     {
         let enabled = state.wsl.get(distro);
         if !enabled.is_some_and(|current| Arc::ptr_eq(&current, client)) {
@@ -370,6 +394,21 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
             ));
         }
     }
+    // One repository is one handle (`D2`): an open that finds it already registered
+    // answers that tab and registers nothing. The lookup and the insert are one
+    // critical section, so two Opens of one repository at once cannot both register it.
+    if let Some(tab) = repos
+        .values()
+        .find(|entry| is_open_tab(state, &dto.environment, &common_dir, entry))
+    {
+        let tab = tab.dto.clone();
+        drop(repos);
+        release_unused(&handle)?;
+        return Ok(OpenRepositoryDto {
+            outcome: OpenOutcomeDto::AlreadyOpen,
+            repository: tab,
+        });
+    }
     let number = state
         .next_id
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |number| {
@@ -377,11 +416,38 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
         })
         .map_err(|_| IpcError::new("internal_error", "Repository IDs are exhausted"))?;
     let id = format!("r{number}");
-    repos.insert(id.clone(), entry);
     dto.id = id;
+    repos.insert(
+        dto.id.clone(),
+        Entry {
+            dto: dto.clone(),
+            handle,
+        },
+    );
     drop(repos);
     state.remember_recent(&dto);
-    Ok(dto)
+    Ok(dto.into())
+}
+
+/// Closes the handle of a repository the app does not keep, so that an Open that
+/// answered a tab leaves nothing behind in the distribution. A handle that cannot be
+/// closed is reported: the app would otherwise hold nothing it could close.
+fn release_unused(handle: &Handle) -> Result<(), IpcError> {
+    if let Handle::Wsl { client, remote, .. } = handle {
+        close_agent_handle(client, remote)?;
+    }
+    Ok(())
+}
+
+/// Closes one agent handle, saying so when the agent refuses: the repository would
+/// stay open there with nothing in the app naming it.
+fn close_agent_handle(client: &AgentClient, remote: &RepositoryHandle) -> Result<(), IpcError> {
+    client.close_repository(remote).map_err(|error| {
+        IpcError::agent_failed(format!(
+            "The repository could not be closed in the distribution: {}",
+            error.message
+        ))
+    })
 }
 
 /// The read-only check Open runs first (`D4`): what the app would do with this
@@ -445,10 +511,10 @@ impl Checked {
     /// `alreadyOpen` wins over the worktree and subfolder states: it is the one
     /// that sends Open to the tab instead of registering a second handle (`D2`).
     fn answer(self, state: &AppState) -> Result<LocationCheckDto, IpcError> {
-        if let Some(id) = state.open_id(&self.environment, &self.common_dir)? {
+        if let Some(tab) = state.open_tab(&self.environment, &self.common_dir)? {
             return Ok(LocationCheckDto::already_open(
                 self.environment,
-                id,
+                tab.id,
                 self.root,
                 self.warnings,
             ));
@@ -509,10 +575,11 @@ fn checked_by_the_agent(
         .wsl
         .get(distro)
         .ok_or_else(|| IpcError::agent_failed("The WSL distribution is not enabled"))?;
-    // The notes of the distribution's path, which it classifies itself when it
-    // finds a repository there; `/mnt/c` is slow either way.
+    // The notes of the distribution's own path, classified by its own filesystem and
+    // not by the host's: a distribution is Linux, so `/mnt/<drive>` is the Windows mount
+    // it sees, in every state and not only when it finds a repository there (R3-001).
     let warnings = || {
-        location_warnings(classify_location_on(state.host, linux_path))
+        location_warnings(classify_location_on(Host::Linux, linux_path))
             .into_iter()
             .map(WarningDto::from)
             .collect()
@@ -537,8 +604,10 @@ fn checked_by_the_agent(
         }
         Err(error) => return Err(error),
     };
-    // A check registers nothing, so the agent's handle of it goes away at once.
-    let _ = client.close_repository(&opened.handle);
+    // A check registers nothing, so the agent's handle of it goes away at once. If the
+    // agent refuses, the check reports it instead of a success that would hide a handle
+    // no tab of the app can ever close (R4-001).
+    close_agent_handle(&client, &opened.handle)?;
     let repository = opened.repository;
     let exact = is_the_same_folder(linux_path, &repository.root.display);
     Checked {
@@ -571,12 +640,12 @@ pub fn list_worktrees(
     state: &AppState,
     repository_id: String,
 ) -> Result<Vec<WorktreeDto>, IpcError> {
-    match state.repository(&repository_id)? {
-        Entry::Native(repository) => {
+    match state.repository(&repository_id)?.handle {
+        Handle::Native(repository) => {
             let entries = state.service.list_worktrees(&repository)?;
             Ok(entries.into_iter().map(WorktreeDto::from).collect())
         }
-        Entry::Wsl { client, remote, .. } => client.list_worktrees(&remote),
+        Handle::Wsl { client, remote, .. } => client.list_worktrees(&remote),
     }
 }
 
@@ -586,9 +655,9 @@ pub fn worktree_status(
     worktree_path_raw: String,
 ) -> Result<WorktreeStatusDto, IpcError> {
     let path = decode_worktree_path(&worktree_path_raw)?;
-    match state.repository(&repository_id)? {
-        Entry::Native(repository) => Ok(state.service.worktree_status(&repository, &path)?.into()),
-        Entry::Wsl { client, remote, .. } => client.worktree_status(&remote, &worktree_path_raw),
+    match state.repository(&repository_id)?.handle {
+        Handle::Native(repository) => Ok(state.service.worktree_status(&repository, &path)?.into()),
+        Handle::Wsl { client, remote, .. } => client.worktree_status(&remote, &worktree_path_raw),
     }
 }
 
@@ -598,7 +667,7 @@ pub fn close_repository(state: &AppState, repository_id: String) -> Result<(), I
         .remove(&repository_id)
         .ok_or_else(IpcError::unknown_repository)?;
     state.commits.forget_repository(&repository_id)?;
-    if let Entry::Wsl { client, remote, .. } = entry {
+    if let Handle::Wsl { client, remote, .. } = entry.handle {
         // Best effort: if the agent is gone, so is its handle on the repository,
         // and a handle of an earlier agent process never reaches the new one.
         let _ = client.close_repository(&remote);

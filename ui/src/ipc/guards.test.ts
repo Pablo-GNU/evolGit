@@ -14,6 +14,7 @@ import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.js
 import linked from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import locationChecks from "../../../src-tauri/tests/fixtures/ipc/location-check.json";
 import main from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import openAnswers from "../../../src-tauri/tests/fixtures/ipc/open-repository.json";
 import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import wsl from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
@@ -28,6 +29,7 @@ import {
   parseInstallAgentDto,
   parseIpcError,
   parseLocationCheckDto,
+  parseOpenRepositoryDto,
   parseRecentRepositoryDto,
   parseRecentRepositoryList,
   parseRepositoryDto,
@@ -44,6 +46,23 @@ describe("Rust IPC fixtures", () => {
   it("tells the environment that served a repository", () => {
     expect(parseRepositoryDto(main).environment).toEqual({ kind: "native" });
     expect(parseRepositoryDto(wsl).environment).toEqual({ kind: "wsl", distro: "Debian" });
+  });
+
+  it.each(openAnswers)("accepts the $outcome answer of open_repository", (fixture) => {
+    expect(parseOpenRepositoryDto(fixture)).toEqual(fixture);
+  });
+
+  it("answers an open with the repository and whether the call registered it", () => {
+    const [opened, alreadyOpen] = openAnswers;
+    if (!opened || !alreadyOpen) throw new Error("the fixture is short");
+    expect(opened.outcome).toBe("opened");
+    // The open that found the tab registers nothing, and answers that tab as it was opened.
+    expect(alreadyOpen.outcome).toBe("alreadyOpen");
+    expect(alreadyOpen.id).toBe(opened.id);
+    expect(alreadyOpen.root).toEqual(opened.root);
+    expect(alreadyOpen.commonDir).toEqual(opened.commonDir);
+    // Everything a repository has, and nothing else: the answer is the repository plus the outcome.
+    expect(Object.keys(parseOpenRepositoryDto(opened)).sort()).toEqual([...Object.keys(main), "outcome"].sort());
   });
 
   it.each(locationChecks)("accepts location check $state", (fixture) => {
@@ -195,6 +214,19 @@ describe("malformed IPC payloads", () => {
     expect(() => parseRepositoryDto({
       ...main, warnings: [{ code: "slow_windows_mount", distro: "Debian" }],
     })).toThrow();
+  });
+
+  it("rejects open answers without a known outcome or a whole repository", () => {
+    const [opened] = openAnswers;
+    if (!opened) throw new Error("the fixture is short");
+    expect(() => parseOpenRepositoryDto({ ...opened, outcome: "reopened" })).toThrow();
+    expect(() => parseOpenRepositoryDto({ ...opened, extra: true })).toThrow();
+    const { outcome: _outcome, ...withoutOutcome } = opened;
+    expect(() => parseOpenRepositoryDto(withoutOutcome)).toThrow();
+    const { root: _root, ...withoutRoot } = opened;
+    expect(() => parseOpenRepositoryDto(withoutRoot)).toThrow();
+    // Only the open answer carries the outcome; a repository read by itself does not.
+    expect(() => parseRepositoryDto(opened)).toThrow();
   });
 
   it("rejects location checks whose state and data disagree", () => {

@@ -33,7 +33,7 @@ use super::{
         CommitStartedDto, OutputRelay,
     },
     error::IpcError,
-    handlers::{AppState, Entry},
+    handlers::{AppState, Entry, Handle},
 };
 
 /// What a token stands for: the snapshot itself (native), or the token the
@@ -248,20 +248,23 @@ enum Served {
 }
 
 fn served(entry: Entry) -> Result<Served, IpcError> {
-    match entry {
-        Entry::Native(repository) if matches!(repository.location, LocationKind::WslUnc { .. }) => {
+    match entry.handle {
+        Handle::Native(repository)
+            if matches!(repository.location, LocationKind::WslUnc { .. }) =>
+        {
             Err(IpcError::wsl_commit_unavailable())
         }
-        Entry::Native(repository) => Ok(Served::Native(repository)),
-        Entry::Wsl {
+        Handle::Native(repository) => Ok(Served::Native(repository)),
+        // The identity is the distribution and the common Git directory the agent
+        // reported, which Git has already made absolute.
+        Handle::Wsl {
             distro,
             client,
             remote,
-            common_dir,
         } => Ok(Served::Wsl {
             client,
             remote,
-            identity: wsl_identity(&distro, &common_dir),
+            identity: wsl_identity(&distro, &entry.dto.common_dir.raw),
         }),
     }
 }

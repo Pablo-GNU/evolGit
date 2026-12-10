@@ -36,6 +36,15 @@ export interface RepositoryDto {
   git: GitDto;
 }
 
+// Whether open_repository registered the repository, or Open only goes to a tab that already has it.
+// One repository is one handle (D2): its identity is the environment plus the common Git directory.
+export type OpenOutcomeDto = "opened" | "alreadyOpen";
+
+// The answer of open_repository (src-tauri/tests/fixtures/ipc/open-repository.json): the repository with
+// `outcome` beside its fields. "alreadyOpen" means the call registered nothing and `id` is the tab to show,
+// answered as it was opened, whichever folder named the repository.
+export type OpenRepositoryDto = RepositoryDto & { outcome: OpenOutcomeDto };
+
 // The read-only check Open runs before it opens anything (src-tauri/tests/fixtures/ipc/location-check.json):
 // one state for an environment and a path, and nothing registered, so typing a path never changes what is open.
 // `root` is the resolved repository root and is present exactly for "ready", "alreadyOpen", "worktree" and

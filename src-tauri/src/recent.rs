@@ -5,7 +5,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, PoisonError,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -13,6 +16,9 @@ use evolgit_wire::recent::{RecentRepositoryDto, MAX_RECENT_REPOSITORIES};
 
 /// The file inside the app data directory.
 const FILE_NAME: &str = "recent-repositories.json";
+
+/// Held while one write reads, changes and replaces the file.
+static WRITING: Mutex<()> = Mutex::new(());
 
 /// Where the Recent list lives.
 #[derive(Debug, Default)]
@@ -49,10 +55,14 @@ impl RecentStore {
     /// Puts `entry` first, replacing an older entry for the same environment and
     /// path, and keeps at most ten. The file is replaced atomically: a temporary
     /// file in the same directory, then a rename. `Err` leaves the file as it was.
+    /// Reading, changing and writing the list is one step across the process: the
+    /// app is the only writer, and two Opens at once must not drop one entry (`D4`).
     pub fn record(&self, entry: RecentRepositoryDto) -> io::Result<()> {
         let Some(file) = self.file.as_deref() else {
             return Ok(());
         };
+        // Poisoning cannot leave the list half-written: the file is replaced as a whole.
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut entries = self.list();
         entries.retain(|existing| !existing.same_repository(&entry));
         entries.insert(0, entry);

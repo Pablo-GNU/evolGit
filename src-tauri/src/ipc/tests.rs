@@ -14,7 +14,7 @@ use evolgit_wire::environments::EnvironmentDto;
 
 use super::{
     base64,
-    dto::{BranchHeadDto, LocationCheckStateDto, LocationDto, WarningDto},
+    dto::{BranchHeadDto, LocationCheckStateDto, LocationDto, OpenOutcomeDto, WarningDto},
     error::IpcError,
     handlers::{
         check_location, close_repository, list_worktrees, open_repository, recent_repositories,
@@ -144,25 +144,33 @@ fn opens_lists_reports_status_and_closes_by_opaque_id() {
     fs::write(topic.join("new file.txt"), "untracked\n").unwrap();
 
     let state = AppState::default();
-    let first = open_repository(&state, path_string(&main)).unwrap();
-    let second = open_repository(&state, path_string(&topic)).unwrap();
-    assert_eq!((&*first.id, &*second.id), ("r1", "r2"));
+    let first = open_repository(&state, path_string(&main))
+        .unwrap()
+        .repository;
+    // A linked worktree is the same repository (T4): its folder answers the same tab,
+    // and the worktree is the listing's, not another handle.
+    let via_worktree = open_repository(&state, path_string(&topic)).unwrap();
+    assert_eq!(via_worktree.outcome, OpenOutcomeDto::AlreadyOpen);
+    assert_eq!(via_worktree.repository.id, first.id);
+    assert_eq!(&*first.id, "r1");
     assert_eq!(first.kind, "normal");
     assert!(!first.is_linked_worktree);
-    assert!(second.is_linked_worktree);
-    assert_eq!(second.common_dir, first.common_dir);
     assert!(matches!(first.location, LocationDto::Native));
     assert!(first.warnings.is_empty());
     assert!(first.git.version.starts_with("git version "));
     assert!(first.git.supports_path_format_absolute && first.git.supports_worktree_list_z);
 
-    let entries = list_worktrees(&state, second.id.clone()).unwrap();
+    let entries = list_worktrees(&state, first.id.clone()).unwrap();
     assert_eq!(entries.len(), 3);
     let main_entry = entries.iter().find(|entry| entry.kind == "main").unwrap();
     assert_eq!(main_entry.path, first.root);
-    assert!(!main_entry.is_selected_root);
-    let selected = entries.iter().find(|entry| entry.is_selected_root).unwrap();
-    assert_eq!(selected.path, second.root);
+    assert!(main_entry.is_selected_root);
+    let selected = entries
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some("refs/heads/topic"))
+        .unwrap();
+    assert_eq!(selected.path.display, path_string(&topic));
+    assert!(!selected.is_selected_root);
     assert_eq!(selected.kind, "linked");
     assert_eq!(selected.branch.as_deref(), Some("refs/heads/topic"));
     assert!(selected.exists_on_disk && selected.head.is_some());
@@ -173,7 +181,7 @@ fn opens_lists_reports_status_and_closes_by_opaque_id() {
         Some("fixture lock")
     );
     let detached_status =
-        worktree_status(&state, second.id.clone(), detached.path.raw.clone()).unwrap();
+        worktree_status(&state, first.id.clone(), detached.path.raw.clone()).unwrap();
     assert!(matches!(
         detached_status.branch.head,
         BranchHeadDto::Detached
@@ -183,7 +191,7 @@ fn opens_lists_reports_status_and_closes_by_opaque_id() {
         detached_status.groups.staged.is_empty() && detached_status.groups.conflicted.is_empty()
     );
 
-    let status = worktree_status(&state, second.id.clone(), selected.path.raw.clone()).unwrap();
+    let status = worktree_status(&state, first.id.clone(), selected.path.raw.clone()).unwrap();
     assert_eq!(&status.worktree, selected);
     assert_eq!(status.branch.oid, selected.head);
     assert!(matches!(status.branch.head, BranchHeadDto::Named { name } if name == "topic"));
@@ -217,26 +225,155 @@ fn opens_lists_reports_status_and_closes_by_opaque_id() {
     git(&main, &["worktree", "unlock", "../removed repo"]);
     fs::remove_dir_all(&removed).unwrap();
     assert_code(
-        worktree_status(&state, second.id.clone(), detached.path.raw.clone()),
+        worktree_status(&state, first.id.clone(), detached.path.raw.clone()),
         "worktree_missing",
     );
-    let updated = list_worktrees(&state, second.id.clone()).unwrap();
+    let updated = list_worktrees(&state, first.id.clone()).unwrap();
     let missing = updated
         .iter()
         .find(|entry| entry.path == detached.path)
         .unwrap();
     assert!(!missing.exists_on_disk && missing.prunable.is_some());
 
+    // A repository that is not this one is a tab of its own, and closing one handle
+    // leaves the other tab alone.
+    git(
+        &temp.0,
+        &["init", "--template=", "-b", "main", "other repo"],
+    );
+    let other = open_repository(&state, path_string(&temp.0.join("other repo"))).unwrap();
+    assert_eq!((&*first.id, &*other.repository.id), ("r1", "r2"));
     close_repository(&state, first.id.clone()).unwrap();
     assert_code(
         list_worktrees(&state, first.id.clone()),
         "unknown_repository",
     );
     assert_code(close_repository(&state, first.id), "unknown_repository");
-    assert!(list_worktrees(&state, second.id).is_ok());
+    assert!(list_worktrees(&state, other.repository.id).is_ok());
     assert_eq!(
-        open_repository(&state, path_string(&main)).unwrap().id,
+        open_repository(&state, path_string(&main))
+            .unwrap()
+            .repository
+            .id,
         "r3"
+    );
+}
+
+#[test]
+fn a_repository_that_is_open_answers_its_tab_instead_of_a_second_handle() {
+    let temp = TempDir::new();
+    let data = TempDir::new();
+    let main = temp.committed_repo();
+    let nested = main.join("nested dir");
+    fs::create_dir(&nested).unwrap();
+    let topic = temp.0.join("topic repo");
+    git(&main, &["worktree", "add", "-b", "topic", "../topic repo"]);
+    let state = AppState::default().with_recent(RecentStore::in_directory(&data.0));
+
+    let opened = open_repository(&state, path_string(&main)).unwrap();
+    assert_eq!(opened.outcome, OpenOutcomeDto::Opened);
+    assert_eq!(&*opened.repository.id, "r1");
+
+    // The same repository whichever folder names it: its own root, a folder below it,
+    // or a linked worktree of it. The second open registers nothing and answers the
+    // tab it is, as the tab was opened (`D2`).
+    for path in [&main, &nested, &topic] {
+        let again = open_repository(&state, path_string(path)).unwrap();
+        assert_eq!(
+            again.outcome,
+            OpenOutcomeDto::AlreadyOpen,
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            again.repository.id,
+            opened.repository.id,
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            again.repository.root,
+            opened.repository.root,
+            "{}",
+            path.display()
+        );
+        assert!(!again.repository.is_linked_worktree, "{}", path.display());
+    }
+    // Nothing else was registered, and the Recent list holds the open, not each attempt.
+    assert_eq!(
+        list_worktrees(&state, opened.repository.id.clone())
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(recent_repositories(&state).len(), 1);
+
+    // A repository that is not that one is a tab of its own, with the next id.
+    git(
+        &temp.0,
+        &["init", "--template=", "-b", "main", "other repo"],
+    );
+    let other = open_repository(&state, path_string(&temp.0.join("other repo"))).unwrap();
+    assert_eq!(other.outcome, OpenOutcomeDto::Opened);
+    assert_eq!(
+        (&*other.repository.id, &*opened.repository.id),
+        ("r2", "r1")
+    );
+    assert_eq!(recent_repositories(&state).len(), 2);
+
+    // Closing releases the one handle: no second one is left behind, and the other tab is untouched.
+    close_repository(&state, opened.repository.id.clone()).unwrap();
+    assert_code(
+        list_worktrees(&state, opened.repository.id.clone()),
+        "unknown_repository",
+    );
+    assert!(list_worktrees(&state, other.repository.id.clone()).is_ok());
+    let reopened = open_repository(&state, path_string(&main)).unwrap();
+    assert_eq!(reopened.outcome, OpenOutcomeDto::Opened);
+    assert_ne!(reopened.repository.id, opened.repository.id);
+}
+
+/// Opens of one repository that overlap: the registration and the identity check are
+/// one step, so a repository is one handle however many Opens reach it at once.
+#[test]
+fn concurrent_opens_of_one_repository_register_it_once() {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let state = AppState::default();
+    let path = path_string(&main);
+    let barrier = std::sync::Barrier::new(8);
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    open_repository(&state, path.clone()).unwrap()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    let opened: Vec<&str> = answers
+        .iter()
+        .filter(|answer| answer.outcome == OpenOutcomeDto::Opened)
+        .map(|answer| &*answer.repository.id)
+        .collect();
+    let ids: Vec<&str> = answers
+        .iter()
+        .map(|answer| &*answer.repository.id)
+        .collect();
+    assert_eq!(opened.len(), 1, "{ids:?}");
+    assert_eq!(
+        ids.iter().filter(|id| **id == opened[0]).count(),
+        8,
+        "{ids:?}"
+    );
+    assert_eq!(
+        list_worktrees(&state, opened[0].to_owned()).unwrap().len(),
+        1
     );
 }
 
@@ -255,7 +392,9 @@ fn opening_a_repository_records_it_in_the_recent_list() {
     // Nothing opened yet: an empty list, never an error.
     assert!(recent_repositories(&state).is_empty());
 
-    let opened = open_repository(&state, path_string(&main)).unwrap();
+    let opened = open_repository(&state, path_string(&main))
+        .unwrap()
+        .repository;
     let list = recent_repositories(&state);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].name, "main repo");
@@ -264,12 +403,15 @@ fn opening_a_repository_records_it_in_the_recent_list() {
     assert!(list[0].last_opened_at > 0);
     assert!(data.0.join("recent-repositories.json").is_file());
 
-    // Opening it again moves it to the top instead of adding an entry.
-    open_repository(&state, path_string(&main)).unwrap();
+    // Opening it again is the same tab, and moves it to the top instead of adding an entry.
+    let again = open_repository(&state, path_string(&main)).unwrap();
+    assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
     assert_eq!(recent_repositories(&state).len(), 1);
 
     // The most recent open comes first, and closing a tab changes nothing.
-    let closed = open_repository(&state, path_string(&other)).unwrap();
+    let closed = open_repository(&state, path_string(&other))
+        .unwrap()
+        .repository;
     let list = recent_repositories(&state);
     assert_eq!(
         list.iter()
@@ -289,7 +431,7 @@ fn a_recent_list_that_cannot_be_written_never_fails_an_open() {
     let blocked = temp.0.join("app data");
     fs::write(&blocked, "not a directory").unwrap();
     let state = AppState::default().with_recent(RecentStore::in_directory(&blocked));
-    open_repository(&state, path_string(&main)).unwrap();
+    let _ = open_repository(&state, path_string(&main)).unwrap();
     assert!(recent_repositories(&state).is_empty());
     assert_eq!(fs::read_to_string(&blocked).unwrap(), "not a directory");
 }
@@ -323,7 +465,7 @@ fn maps_validation_and_core_errors() {
         open_repository(&state, format!(" {at_limit}")),
         "invalid_path",
     );
-    let bare = open_repository(&state, at_limit).unwrap();
+    let bare = open_repository(&state, at_limit).unwrap().repository;
     assert_eq!(bare.kind, "bare");
     let entries = list_worktrees(&state, bare.id.clone()).unwrap();
     let [entry] = entries.as_slice() else {
@@ -416,7 +558,9 @@ fn a_location_check_answers_every_native_state_without_opening_anything() {
 
     // Once a repository is open, its folders answer `alreadyOpen` with that id:
     // one repository is one handle, whichever worktree the path names (D2).
-    let opened = open_repository(&state, path_string(&main)).unwrap();
+    let opened = open_repository(&state, path_string(&main))
+        .unwrap()
+        .repository;
     assert_eq!(ready.root.as_ref(), Some(&opened.root));
     for (path, expected) in [
         (path_string(&main), &ready),
@@ -475,7 +619,9 @@ fn non_utf8_worktree_path_round_trips_through_ipc() {
         String::from_utf8_lossy(&output.stderr)
     );
     let state = AppState::default();
-    let repo = open_repository(&state, path_string(&main)).unwrap();
+    let repo = open_repository(&state, path_string(&main))
+        .unwrap()
+        .repository;
     let entries = list_worktrees(&state, repo.id.clone()).unwrap();
     let entry = entries.iter().find(|entry| entry.detached).unwrap();
     assert_eq!(entry.path.display, path.to_string_lossy());
@@ -647,8 +793,12 @@ pub(super) mod wsl {
         fs::write(main.join("tracked.txt"), "dirty\n").unwrap();
         let state = debian(real_agent());
 
-        let native = open_repository(&state, path_string(&main)).unwrap();
-        let via_agent = open_repository(&state, unc("wsl.localhost", "Debian", &main)).unwrap();
+        let native = open_repository(&state, path_string(&main))
+            .unwrap()
+            .repository;
+        let via_agent = open_repository(&state, unc("wsl.localhost", "Debian", &main))
+            .unwrap()
+            .repository;
         // Ids are the app's own, not the agent's (which would also be "r1").
         assert_eq!((&*native.id, &*via_agent.id), ("r1", "r2"));
         assert_eq!(via_agent.root, native.root);
@@ -661,7 +811,7 @@ pub(super) mod wsl {
         let agent_entries = list_worktrees(&state, via_agent.id.clone()).unwrap();
         assert_eq!(agent_entries, native_entries);
         let raw = agent_entries[0].path.raw.clone();
-        let native_status = worktree_status(&state, native.id, raw.clone()).unwrap();
+        let native_status = worktree_status(&state, native.id.clone(), raw.clone()).unwrap();
         let agent_status = worktree_status(&state, via_agent.id.clone(), raw).unwrap();
         assert_eq!(
             serde_json::to_value(&agent_status).unwrap(),
@@ -669,9 +819,12 @@ pub(super) mod wsl {
         );
         assert_eq!(agent_status.groups.unstaged.len(), 1);
 
-        // The distribution name matches case-insensitively, `\\wsl$` too.
+        // The same repository through the same distribution is the same tab, whatever
+        // the spelling of the share and of the distribution: the second open answers it
+        // and registers no handle, so the native tab and this one stay open together (T4).
         let again = open_repository(&state, unc("wsl$", "debian", &main)).unwrap();
-        assert_eq!(again.id, "r3");
+        assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
+        assert_eq!(again.repository.id, via_agent.id);
 
         close_repository(&state, via_agent.id.clone()).unwrap();
         assert_code(
@@ -679,7 +832,8 @@ pub(super) mod wsl {
             "unknown_repository",
         );
         assert_code(close_repository(&state, via_agent.id), "unknown_repository");
-        assert!(list_worktrees(&state, again.id).is_ok());
+        // Closing the distribution's tab left the native one alone.
+        assert!(list_worktrees(&state, native.id).is_ok());
     }
 
     #[test]
@@ -707,7 +861,7 @@ pub(super) mod wsl {
         let expected = open_repository(&AppState::default(), path.clone()).unwrap_err();
         assert_eq!(open_repository(&state, path).unwrap_err(), expected);
         // Native paths do not touch the agent either.
-        open_repository(&state, path_string(&main)).unwrap();
+        let _ = open_repository(&state, path_string(&main)).unwrap();
         assert!(!launched.exists(), "the agent was launched");
     }
 
@@ -733,7 +887,9 @@ pub(super) mod wsl {
         .with_backoff(Duration::from_millis(20), Duration::from_millis(100));
         let state = debian(agent);
 
-        let first = open_repository(&state, unc("wsl.localhost", "Debian", &alpha)).unwrap();
+        let first = open_repository(&state, unc("wsl.localhost", "Debian", &alpha))
+            .unwrap()
+            .repository;
         assert!(list_worktrees(&state, first.id.clone()).is_ok());
         let status = Command::new("kill")
             .arg("-9")
@@ -750,7 +906,9 @@ pub(super) mod wsl {
         std::thread::sleep(Duration::from_millis(200));
 
         // The new agent numbers its repositories from r1 again, like the old one.
-        let second = open_repository(&state, unc("wsl.localhost", "Debian", &beta)).unwrap();
+        let second = open_repository(&state, unc("wsl.localhost", "Debian", &beta))
+            .unwrap()
+            .repository;
         assert_ne!(second.id, first.id);
         assert_code(
             list_worktrees(&state, first.id.clone()),
@@ -811,7 +969,9 @@ pub(super) mod wsl {
         let launched = temp.0.join("launched");
         let state = debian(script(&temp, &format!("touch '{}'\n", launched.display())))
             .with_host(Host::Linux);
-        let opened = open_repository(&state, path_string(&main)).unwrap();
+        let opened = open_repository(&state, path_string(&main))
+            .unwrap()
+            .repository;
         assert_eq!(opened.root.display, path_string(&main));
         assert_code(
             open_repository(&state, "/evolgit-no-such-directory".into()),
@@ -845,7 +1005,8 @@ pub(super) mod wsl {
             &state,
             r"\\wsl.localhost\Debian\mnt\c\Users\user\evolGit".into(),
         )
-        .unwrap();
+        .unwrap()
+        .repository;
         let request: serde_json::Value =
             serde_json::from_str(fs::read_to_string(&log).unwrap().trim()).unwrap();
         assert_eq!(request["method"], "open_repository");
@@ -879,9 +1040,31 @@ pub(super) mod wsl {
         let temp = TempDir::new();
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ipc/repository-wsl.json");
-        // The agent hands out distinct handles (r1, r2), answers only for the
-        // handles it opened, and refuses a status whose reply would not fit in
-        // a line, as the real agent does.
+        // Two repositories (their common directories differ), so the agent hands out two
+        // handles and the app keeps two tabs.
+        let open_result = |name: &str, id: &str, common: &str, raw: &str| {
+            let mut dto: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&fixture).unwrap()).unwrap();
+            dto["id"] = serde_json::json!(id);
+            dto["commonDir"] = serde_json::json!({ "display": common, "raw": raw });
+            let path = temp.0.join(name);
+            fs::write(&path, dto.to_string()).unwrap();
+            path
+        };
+        let first_result = open_result(
+            "first.json",
+            "r1",
+            "/home/u/repo/main/.git",
+            "L2hvbWUvdS9yZXBvL21haW4vLmdpdA==",
+        );
+        let second_result = open_result(
+            "second.json",
+            "r2",
+            "/home/u/repo/other/.git",
+            "L2hvbWUvdS9yZXBvL290aGVyLy5naXQ=",
+        );
+        // The agent answers only for the handles it opened, and refuses a status whose
+        // reply would not fit in a line, as the real agent does.
         let script_body = format!(
             r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
@@ -892,7 +1075,8 @@ while read -r line; do
     *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":3}}' ;;
     *open_repository*)
       n=$((n + 1))
-      reply "$id" "$(tr -d '\n' < '{}' | sed "s/\"id\": \"r3\"/\"id\": \"r$n\"/")" ;;
+      if [ "$n" = 1 ]; then reply "$id" "$(tr -d '\n' < '{first}')"; else reply "$id" "$(tr -d '\n' < '{second}')"; fi ;;
+    *close_repository*) reply "$id" 'null' ;;
     *'"repositoryId":"r1"'*|*'"repositoryId":"r2"'*)
       case "$line" in
         *worktree_status*) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"The response is larger than the 33554432 byte limit of one line","data":{{"code":"response_too_large"}}}}}}\n' "$id" ;;
@@ -902,12 +1086,19 @@ while read -r line; do
   esac
 done
 "#,
-            fixture.display()
+            first = first_result.display(),
+            second = second_result.display(),
         );
         let state = debian(script(&temp, &script_body));
-        let first = open_repository(&state, unc("wsl.localhost", "Debian", &temp.0)).unwrap();
-        let second = open_repository(&state, unc("wsl.localhost", "Debian", &temp.0)).unwrap();
+        let main = temp.committed_repo();
+        let first = open_repository(&state, unc("wsl.localhost", "Debian", &main))
+            .unwrap()
+            .repository;
+        let second = open_repository(&state, unc("wsl.localhost", "Debian", &temp.0))
+            .unwrap()
+            .repository;
         assert_ne!(first.id, second.id);
+        assert_ne!(first.common_dir, second.common_dir);
 
         assert_code(
             worktree_status(&state, first.id.clone(), first.root.raw.clone()),
@@ -969,7 +1160,7 @@ done
 
         // The checks registered nothing: the first Open gets the first id, and a
         // check of the open repository goes to it.
-        let opened = open_repository(&state, of(&main)).unwrap();
+        let opened = open_repository(&state, of(&main)).unwrap().repository;
         assert_eq!(&*opened.id, "r1");
         assert_eq!(ready.root.as_ref(), Some(&opened.root));
         let again = check_location(&state, of(&nested)).unwrap();
@@ -1047,5 +1238,180 @@ done
             assert_code(check_location(&state, path.into()), "linux_path_on_windows");
         }
         assert!(!launched.exists(), "the script was run");
+    }
+
+    /// Every request the fake agent was sent, with the repository it named.
+    fn requests(log: &Path) -> Vec<(String, Option<String>)> {
+        fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let request: serde_json::Value = serde_json::from_str(line).unwrap();
+                (
+                    request["method"].as_str().unwrap().into(),
+                    request["params"]["repositoryId"]
+                        .as_str()
+                        .map(str::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_duplicate_open_through_the_agent_answers_its_tab_and_closes_the_handle_it_opened() {
+        let temp = TempDir::new();
+        let log = temp.0.join("requests.log");
+        let result = temp.0.join("result.json");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ipc/repository-wsl.json");
+        fs::copy(fixture, &result).unwrap();
+        // The agent numbers the handles it hands out (r1, r2...), as the real one does.
+        let body = format!(
+            r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
+reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
+n=0
+read -r line
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":3}}'
+while read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  case "$line" in
+    *open_repository*)
+      n=$((n + 1))
+      reply "$(rid "$line")" "$(tr -d '\n' < '{result}' | sed "s/\"id\": \"r3\"/\"id\": \"r$n\"/")" ;;
+    *close_repository*) reply "$(rid "$line")" 'null' ;;
+    *list_worktrees*) reply "$(rid "$line")" '[]' ;;
+    *) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32601,"message":"method not found"}}}}\n' "$(rid "$line")" ;;
+  esac
+done
+"#,
+            log = log.display(),
+            result = result.display(),
+        );
+        let state = debian(script(&temp, &body));
+        let path = unc("wsl.localhost", "Debian", Path::new("/home/u/repo/main"));
+
+        let opened = open_repository(&state, path.clone()).unwrap();
+        assert_eq!(opened.outcome, OpenOutcomeDto::Opened);
+        assert_eq!(&*opened.repository.id, "r1");
+        assert!(list_worktrees(&state, opened.repository.id.clone()).is_ok());
+
+        // The second open is the tab, and the handle the agent opened for it is closed
+        // again: a duplicate open never leaves an agent handle behind (T4).
+        let again = open_repository(&state, path).unwrap();
+        assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
+        assert_eq!(again.repository.id, opened.repository.id);
+        assert_eq!(
+            requests(&log),
+            [
+                ("open_repository".to_owned(), None),
+                ("list_worktrees".to_owned(), Some("r1".to_owned())),
+                ("open_repository".to_owned(), None),
+                ("close_repository".to_owned(), Some("r2".to_owned())),
+            ]
+        );
+        // The tab is still served by the handle it was opened with.
+        assert!(list_worktrees(&state, opened.repository.id.clone()).is_ok());
+
+        // Closing the tab closes that handle, once.
+        close_repository(&state, opened.repository.id.clone()).unwrap();
+        assert_eq!(
+            requests(&log).last(),
+            Some(&("close_repository".to_owned(), Some("r1".to_owned())))
+        );
+    }
+
+    // The slow `/mnt/c` note belongs to the distribution's path, whose filesystem is
+    // Linux's: the host OS does not decide it (R3-001).
+    #[test]
+    fn a_windows_mount_checked_through_the_agent_carries_the_note_in_every_state() {
+        let temp = TempDir::new();
+        let result = temp.0.join("result.json");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ipc/repository-wsl.json");
+        fs::copy(fixture, &result).unwrap();
+        // A folder that is not a repository, and one that is not there; nothing else.
+        let body = r#"rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
+error() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"refused","data":{"code":%s}}}\n' "$1" "$2"; }
+read -r line
+printf '{"jsonrpc":"2.0","id":%s,"result":{"agentVersion":"0.0.0","protocolVersion":3}}\n' "$(rid "$line")"
+while read -r line; do
+  case "$line" in
+    *open_repository*gone*) error "$(rid "$line")" '"invalid_path"' ;;
+    *open_repository*) error "$(rid "$line")" '"not_a_repository"' ;;
+    *) error "$(rid "$line")" '"internal_error"' ;;
+  esac
+done
+"#;
+        let state = windows(script(&temp, body));
+        for (path, state_expected) in [
+            (
+                r"\\wsl.localhost\Debian\mnt\c\Users\user\evolgit",
+                LocationCheckStateDto::NotARepository,
+            ),
+            (
+                r"\\wsl.localhost\Debian\mnt\c\Users\user\gone",
+                LocationCheckStateDto::MissingFolder,
+            ),
+            (
+                r"\\wsl.localhost\Debian\home\u\repo",
+                LocationCheckStateDto::NotARepository,
+            ),
+        ] {
+            let checked = check_location(&state, path.into()).unwrap();
+            assert_eq!(checked.state, state_expected, "{path}");
+            assert_eq!(
+                checked.environment,
+                EnvironmentDto::Wsl {
+                    distro: "Debian".into()
+                },
+                "{path}"
+            );
+            let slow = matches!(checked.warnings.as_slice(), [WarningDto::SlowWindowsMount]);
+            assert_eq!(slow, path.contains("\\mnt\\c\\"), "{path}: {checked:?}");
+        }
+    }
+
+    // A check registers nothing, so it must never answer a success that leaves the
+    // agent's handle of the repository behind (R4-001).
+    #[test]
+    fn a_check_that_cannot_release_the_agents_handle_reports_it() {
+        let temp = TempDir::new();
+        let log = temp.0.join("requests.log");
+        let result = temp.0.join("result.json");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ipc/repository-wsl.json");
+        fs::copy(fixture, &result).unwrap();
+        // The open works and the close is refused: the handle would stay behind.
+        let body = format!(
+            r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
+reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
+read -r line
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":3}}'
+while read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  case "$line" in
+    *open_repository*) reply "$(rid "$line")" "$(tr -d '\n' < '{result}')" ;;
+    *) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"The repository could not be closed","data":{{"code":"internal_error"}}}}}}\n' "$(rid "$line")" ;;
+  esac
+done
+"#,
+            log = log.display(),
+            result = result.display(),
+        );
+        let state = debian(script(&temp, &body));
+        let checked = check_location(
+            &state,
+            unc("wsl.localhost", "Debian", Path::new("/home/u/repo/main")),
+        );
+        let error = checked.unwrap_err();
+        assert_eq!(error.code, "agent_failed");
+        assert!(error.message.contains("closed"), "{}", error.message);
+        // It tried, and it never registered anything in the app either.
+        let methods: Vec<String> = requests(&log)
+            .into_iter()
+            .map(|(method, _)| method)
+            .collect();
+        assert_eq!(methods, ["open_repository", "close_repository"]);
+        assert_code(list_worktrees(&state, "r1".into()), "unknown_repository");
     }
 }

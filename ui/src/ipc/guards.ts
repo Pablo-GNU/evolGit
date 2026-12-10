@@ -32,6 +32,7 @@ import {
   type IpcError,
   type LocationCheckDto,
   type LocationDto,
+  type OpenRepositoryDto,
   type PathDto,
   type ReasonDto,
   type RecentRepositoryDto,
@@ -124,7 +125,7 @@ const isGit = object<GitDto>({
   supportsWorktreeListZ: boolean,
 });
 
-const isRepository = object<RepositoryDto>({
+const repositoryShape = {
   id: string,
   root: isPath,
   commonDir: isPath,
@@ -134,6 +135,13 @@ const isRepository = object<RepositoryDto>({
   environment: isEnvironment,
   warnings: arrayOf(isWarning),
   git: isGit,
+} satisfies Shape<RepositoryDto>;
+
+const isRepository = object<RepositoryDto>(repositoryShape);
+// The answer of open_repository: the repository's own fields with `outcome` beside them.
+const isOpenRepository = object<OpenRepositoryDto>({
+  ...repositoryShape,
+  outcome: oneOf("opened", "alreadyOpen"),
 });
 
 const isLocationCheckShape = object<LocationCheckDto>({
@@ -355,6 +363,8 @@ export const parseCommitEventDto = (value: unknown): CommitEventDto =>
   parse(value, isCommitEvent, "CommitEventDto");
 export const parseRepositoryDto = (value: unknown): RepositoryDto =>
   parse(value, isRepository, "RepositoryDto");
+export const parseOpenRepositoryDto = (value: unknown): OpenRepositoryDto =>
+  parse(value, isOpenRepository, "OpenRepositoryDto");
 export const parseLocationCheckDto = (value: unknown): LocationCheckDto =>
   parse(value, isLocationCheck, "LocationCheckDto");
 export const parseRecentRepositoryDto = (value: unknown): RecentRepositoryDto =>

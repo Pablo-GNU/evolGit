@@ -30,7 +30,7 @@ impl From<GitPath> for PathDto {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryDto {
     pub id: String,
@@ -44,7 +44,38 @@ pub struct RepositoryDto {
     pub git: GitDto,
 }
 
+/// Whether `open_repository` registered the repository, or Open only goes to a tab
+/// that already has it: one repository is one handle (`D2`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenOutcomeDto {
+    /// This call registered it, and its id is new.
+    Opened,
+    /// The app already had it open: this call registered nothing, and `repository`
+    /// is the tab Open goes to.
+    AlreadyOpen,
+}
+
+/// The answer of `open_repository`. The repository keeps the shape the UI already
+/// reads; `outcome` says whether the call registered it or found its tab (`D2`).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRepositoryDto {
+    pub outcome: OpenOutcomeDto,
+    #[serde(flatten)]
+    pub repository: RepositoryDto,
+}
+
+impl From<RepositoryDto> for OpenRepositoryDto {
+    fn from(repository: RepositoryDto) -> Self {
+        Self {
+            outcome: OpenOutcomeDto::Opened,
+            repository,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LocationDto {
     Native,

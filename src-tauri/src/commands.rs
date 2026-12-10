@@ -7,7 +7,7 @@ use crate::ipc::{
     dto::{
         CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto,
         EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, LocationCheckDto,
-        RecentRepositoryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+        OpenRepositoryDto, RecentRepositoryDto, WorktreeDto, WorktreeStatusDto,
     },
     environments,
     error::IpcError,
@@ -26,7 +26,7 @@ async fn blocking<T: Send + 'static>(
 pub(crate) async fn open_repository(
     state: State<'_, Arc<AppState>>,
     path: String,
-) -> Result<RepositoryDto, IpcError> {
+) -> Result<OpenRepositoryDto, IpcError> {
     let state = Arc::clone(state.inner());
     blocking(move || handlers::open_repository(&state, path)).await
 }

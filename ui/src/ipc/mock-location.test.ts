@@ -1,5 +1,8 @@
-import { expect, it } from "vitest";
-import { mockIpcClient as mock } from "./mock";
+import { beforeEach, expect, it } from "vitest";
+import { mockIpcClient as mock, resetMockIpc } from "./mock";
+
+// Each test opens its own tabs: a repository keeps the tab of its first open.
+beforeEach(resetMockIpc);
 
 // The read-only check behind Open: the mock answers every state the app can answer, without opening anything.
 it("answers the mock's location states without opening a repository", async () => {
@@ -30,6 +33,13 @@ it("keeps the slow path note beside the state", async () => {
 it("answers already open with the id of the tab that has the repository", async () => {
   const opened = await mock.openRepository("/demo/main");
   if (!opened.ok) throw new Error(opened.error.code);
+  expect(opened.value.outcome).toBe("opened");
+  // Opening it again is that tab, as it was opened, and registers nothing.
+  const again = await mock.openRepository("/demo/main");
+  expect(again).toMatchObject({
+    ok: true, value: { outcome: "alreadyOpen", id: opened.value.id, root: opened.value.root },
+  });
+  expect(await mock.listWorktrees(opened.value.id)).toMatchObject({ ok: true });
   expect(await mock.checkLocation("/demo/main")).toMatchObject({
     ok: true, value: { state: "alreadyOpen", repositoryId: opened.value.id, root: opened.value.root },
   });

@@ -706,7 +706,9 @@ fn confirming_installs_the_agent_starts_it_and_serves_the_distribution() {
         Some(AgentStatusDto::NotChecked)
     );
 
-    let opened = open_repository(&state, unc("Debian", &main)).unwrap();
+    let opened = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     assert_eq!(
         opened.environment,
         EnvironmentDto::Wsl {
@@ -768,8 +770,12 @@ fn disabling_revokes_open_repositories_and_leaves_the_agent_installed() {
     let state = fake.app();
     enable(&state, "Debian");
     enable(&state, "Ubuntu-24.04");
-    let via_agent = open_repository(&state, unc("Debian", &main)).unwrap();
-    let elsewhere = open_repository(&state, unc("Ubuntu-24.04", &main)).unwrap();
+    let via_agent = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+    let elsewhere = open_repository(&state, unc("Ubuntu-24.04", &main))
+        .unwrap()
+        .repository;
     assert!(list_worktrees(&state, via_agent.id.clone()).is_ok());
 
     disable_environment(&state, "DEBIAN".into()).unwrap();
@@ -813,13 +819,17 @@ fn enabling_again_replaces_the_client_and_revokes_the_handles_of_the_old_one() {
     let main = temp.committed_repo();
     let state = fake.app();
     enable(&state, "Debian");
-    let old = open_repository(&state, unc("Debian", &main)).unwrap();
+    let old = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
 
     let again = enable(&state, "Debian");
 
     assert_eq!(again.agent, Some(AgentStatusDto::Ready));
     assert_code(list_worktrees(&state, old.id), "unknown_repository");
-    let fresh = open_repository(&state, unc("Debian", &main)).unwrap();
+    let fresh = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     assert!(list_worktrees(&state, fresh.id).is_ok());
 }
 
@@ -1198,10 +1208,14 @@ fn replacing_a_client_revokes_only_the_handles_of_the_retired_one() {
     let main = temp.committed_repo();
     let state = fake.app();
     enable(&state, "Debian");
-    let old = open_repository(&state, unc("Debian", &main)).unwrap();
+    let old = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     let new_client = AgentClient::new(Launcher::new(agent_binary(), ["--stdio"]));
     state.wsl.enable("Debian", new_client);
-    let new = open_repository(&state, unc("Debian", &main)).unwrap();
+    let new = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     state.revoke("Debian").unwrap();
     assert_code(list_worktrees(&state, old.id), "unknown_repository");
     assert!(list_worktrees(&state, new.id).is_ok());
@@ -1420,7 +1434,9 @@ fn installing_on_an_enabled_distribution_leaves_it_enabled_and_its_client_alone(
     let main = temp.committed_repo();
     let state = fake.app();
     enable(&state, "Debian");
-    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
 
     let reinstalled = install(&state, "Debian");
 
@@ -1454,7 +1470,9 @@ fn installing_on_an_enabled_distribution_whose_agent_was_missing_leaves_it_ready
     let entries = list_environments(&state, false).unwrap();
     assert_eq!(entry(&entries, "Debian").agent, Some(AgentStatusDto::Ready));
     assert_eq!(state.wsl.enabled(), ["Debian"]);
-    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     assert!(list_worktrees(&state, open.id).is_ok());
     // Other distributions are not enabled by it.
     assert!(state.wsl.get("Ubuntu-24.04").is_none());
@@ -2160,7 +2178,9 @@ fn enabling_again_keeps_the_working_client_when_the_replacement_fails_its_handsh
     let state = fake.app();
     enable(&state, "Debian");
     let old = state.wsl.get("Debian").unwrap();
-    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     // The installer's own probe of the agent passes; the new client's launch fails.
     fs::write(fake.state().join("fail-launch-after"), "1").unwrap();
 

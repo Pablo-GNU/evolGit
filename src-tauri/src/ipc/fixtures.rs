@@ -25,9 +25,9 @@ use super::{
         AgentStatusDto, BranchDto, BranchHeadDto, CommitContextDto, CommitEventDto, CommitFinalDto,
         CommitModeDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto,
         EnvironmentDto, EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto,
-        InstallAgentDto, LocationCheckDto, OutputRelay, OutputStreamDto, PathDto,
-        RecentRepositoryDto, RepositoryDto, SigningDto, WarningDto, WorktreeDto, WorktreeStatusDto,
-        WslProblemDto,
+        InstallAgentDto, LocationCheckDto, OpenOutcomeDto, OpenRepositoryDto, OutputRelay,
+        OutputStreamDto, PathDto, RecentRepositoryDto, RepositoryDto, SigningDto, WarningDto,
+        WorktreeDto, WorktreeStatusDto, WslProblemDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -107,11 +107,27 @@ fn repository_fixtures() {
     assert_fixture("repository-wsl.json", wsl);
     assert_fixture(
         "repository-main.json",
-        RepositoryDto::from_repository("r1".into(), main),
+        RepositoryDto::from_repository("r1".into(), main.clone()),
     );
     assert_fixture(
         "repository-linked.json",
         RepositoryDto::from_repository("r2".into(), linked),
+    );
+    // The answer of open_repository: the tab it registered, and the same tab when the
+    // repository was already open and this call registered nothing (`D2`).
+    let tab = RepositoryDto::from_repository("r1".into(), main.clone());
+    assert_fixture(
+        "open-repository.json",
+        [
+            OpenRepositoryDto {
+                outcome: OpenOutcomeDto::Opened,
+                repository: tab.clone(),
+            },
+            OpenRepositoryDto {
+                outcome: OpenOutcomeDto::AlreadyOpen,
+                repository: tab,
+            },
+        ],
     );
 }
 

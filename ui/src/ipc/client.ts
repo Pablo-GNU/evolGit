@@ -1,11 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseLocationCheckDto, parseRecentRepositoryList, parseRepositoryDto, parseWorktreeDto,
+  parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseLocationCheckDto, parseOpenRepositoryDto, parseRecentRepositoryList, parseWorktreeDto,
   parseWorktreeStatusDto,
 } from "./guards";
 import type {
-  CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, LocationCheckDto, RecentRepositoryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+  CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, LocationCheckDto, OpenRepositoryDto, RecentRepositoryDto, WorktreeDto, WorktreeStatusDto,
 } from "./types";
 
 // Command failures are data, not rejected promises. The picker returns null on
@@ -13,7 +13,9 @@ import type {
 export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: IpcError };
 
 export interface IpcClient {
-  openRepository(path: string): Promise<IpcResult<RepositoryDto>>;
+  // One repository is one handle (D2): the answer says whether this call registered it, or whether it is the
+  // tab that already has it, whose `id` Open switches to.
+  openRepository(path: string): Promise<IpcResult<OpenRepositoryDto>>;
   // The read-only check Open runs before it opens anything: one state for an environment and a path, and no
   // registered repository, so typing a path never changes what is open.
   checkLocation(path: string): Promise<IpcResult<LocationCheckDto>>;
@@ -85,7 +87,7 @@ const unreadableEvent: CommitEventDto = {
 };
 
 export const tauriIpcClient: IpcClient = {
-  openRepository: (path) => command("open_repository", { path }, parseRepositoryDto),
+  openRepository: (path) => command("open_repository", { path }, parseOpenRepositoryDto),
   checkLocation: (path) => command("check_location", { path }, parseLocationCheckDto),
   listWorktrees: (repositoryId) => command("list_worktrees", { repositoryId }, (value) => {
     if (!Array.isArray(value)) throw new TypeError("Invalid IPC worktree list");

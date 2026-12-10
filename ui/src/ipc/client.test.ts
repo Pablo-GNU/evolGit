@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, expect, it, vi } from "vitest";
 import repository from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import openAnswers from "../../../src-tauri/tests/fixtures/ipc/open-repository.json";
 import commitContexts from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
 import commitEvents from "../../../src-tauri/tests/fixtures/ipc/commit-events.json";
 import commitPlans from "../../../src-tauri/tests/fixtures/ipc/commit-plan.json";
@@ -36,17 +37,22 @@ beforeEach(() => {
 it("validates all command results and forwards Tauri's camelCase arguments", async () => {
   const repositoryId = repository.id;
   const worktreePathRaw = status.worktree.path.raw;
+  const [opened, alreadyOpen] = openAnswers;
   vi.mocked(invoke)
-    .mockResolvedValueOnce(repository)
+    .mockResolvedValueOnce(opened)
+    .mockResolvedValueOnce(alreadyOpen)
     .mockResolvedValueOnce(worktrees)
     .mockResolvedValueOnce(status)
     .mockResolvedValueOnce(null);
 
-  expect(await client.openRepository(repository.root.display)).toEqual({ ok: true, value: repository });
+  expect(await client.openRepository(repository.root.display)).toEqual({ ok: true, value: opened });
+  // Opening a repository that is already open answers its tab instead of a second handle.
+  expect(await client.openRepository(repository.root.display)).toEqual({ ok: true, value: alreadyOpen });
   expect(await client.listWorktrees(repositoryId)).toEqual({ ok: true, value: worktrees });
   expect(await client.worktreeStatus(repositoryId, worktreePathRaw)).toEqual({ ok: true, value: status });
   expect(await client.closeRepository(repositoryId)).toEqual({ ok: true, value: undefined });
   expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["open_repository", { path: repository.root.display }],
     ["open_repository", { path: repository.root.display }],
     ["list_worktrees", { repositoryId }],
     ["worktree_status", { repositoryId, worktreePathRaw }],

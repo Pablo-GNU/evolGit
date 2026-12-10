@@ -79,7 +79,7 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
         commit::{
             CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto,
         },
-        dto::{LocationCheckDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
+        dto::{LocationCheckDto, OpenRepositoryDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
         environments::{EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto},
     };
     use serde::{de::DeserializeOwned, Serialize};
@@ -99,6 +99,7 @@ fn dtos_round_trip_through_the_ipc_fixtures() {
     round_trip::<RepositoryDto>("repository-main.json");
     round_trip::<RepositoryDto>("repository-linked.json");
     round_trip::<RepositoryDto>("repository-wsl.json");
+    round_trip::<Vec<OpenRepositoryDto>>("open-repository.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments-tool-owned.json");
     round_trip::<Vec<EnvironmentEntryDto>>("environments-checked.json");
