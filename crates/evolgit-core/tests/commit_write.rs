@@ -303,19 +303,68 @@ fn the_preview_shows_the_final_message_with_co_authors_and_no_trailer_arguments(
 }
 
 #[test]
-fn the_preview_quotes_a_worktree_path_with_spaces_and_runs_no_process() {
+fn the_preview_quotes_a_worktree_path_with_spaces_and_an_apostrophe_and_runs_no_commit() {
     isolate_git_config();
-    let missing = PathBuf::from("/nonexistent/evolgit-no-git");
-    let service = RepositoryService::with_runner(GitRunner::new().with_program(missing));
-    let root = GitPath::from("/work/my repo's tree");
-    let repository = fake_repository(root.clone());
-    let preview = service
-        .commit_preview(&repository, &root, &plan("subject"))
+    let temp = TempDir::new();
+    git(
+        temp.path(),
+        &["init", "--template=", "-b", "main", "my repo's tree"],
+    );
+    let service = RepositoryService::new();
+    let repository = service
+        .open_repository(text(&temp.path().join("my repo's tree")))
         .unwrap();
+    let preview = service
+        .commit_preview(&repository, &repository.root, &plan("subject"))
+        .unwrap();
+    let path = temp.path().join("my repo's tree");
     assert_eq!(
         preview.command,
-        "git -c color.ui=false --no-pager -C '/work/my repo'\\''s tree' commit -F -"
+        format!(
+            "git -c color.ui=false --no-pager -C '{}' commit -F -",
+            text(&path).replace('\'', "'\\''")
+        )
     );
+}
+
+#[test]
+fn the_preview_refuses_a_path_of_another_repository_like_the_commit_and_runs_no_commit() {
+    let fixture = Fixture::new();
+    let other = fixture._temp.path().join("other repo");
+    git(
+        fixture._temp.path(),
+        &["init", "--template=", "-b", "main", "other repo"],
+    );
+    let foreign = GitPath::from(text(&other));
+    let error = fixture
+        .service
+        .commit_preview(&fixture.repository, &foreign, &plan("subject"))
+        .unwrap_err();
+    assert_eq!(error, CoreError::PathOutsideRepository);
+    assert_eq!(error.code(), "path_outside_repository");
+    // A relative path is refused the same way the commit refuses it.
+    assert_eq!(
+        fixture
+            .service
+            .commit_preview(&fixture.repository, &GitPath::from("relative"), &plan("s"))
+            .unwrap_err(),
+        CoreError::PathOutsideRepository
+    );
+    fixture.stage("a.txt", "a\n");
+    let snapshot = fixture.snapshot();
+    let refused = fixture
+        .service
+        .commit(
+            &fixture.repository,
+            &foreign,
+            &plan("subject"),
+            &snapshot,
+            &CancelToken::new(),
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(refused, error);
+    assert!(!fixture.argv_log.exists(), "no commit process ran");
 }
 
 #[test]
@@ -339,10 +388,6 @@ fn the_preview_refuses_an_invalid_plan_and_a_bare_repository_without_running_any
             .unwrap_err(),
         CoreError::InvalidCommitPlan(PlanError::ResetAuthorWithoutAmend)
     );
-    assert!(matches!(
-        service.commit_preview(&repository, &GitPath::from("relative"), &plan("subject")),
-        Err(CoreError::InvalidPath { .. })
-    ));
 }
 
 fn fake_repository(root: GitPath) -> Repository {

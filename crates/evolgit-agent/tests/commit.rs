@@ -580,6 +580,24 @@ fn requests_that_cannot_run_are_refused_before_anything_starts() {
 }
 
 #[test]
+fn the_preview_refuses_the_worktree_of_another_repository() {
+    let repo = Repo::new(true);
+    let other = Repo::new(true);
+    let mut agent = Agent::spawn();
+    let (id, _) = agent.open(&repo);
+    let (_, foreign_raw) = agent.open(&other);
+    let before = repo.head();
+    assert_stable_error(
+        &agent.error(
+            "commit_preview",
+            json!({"repositoryId": id, "worktreePathRaw": foreign_raw, "plan": plan("m")}),
+        ),
+        "path_outside_repository",
+    );
+    assert_eq!(repo.head(), before);
+}
+
+#[test]
 fn a_newer_read_of_a_worktree_invalidates_the_older_token() {
     let repo = Repo::new(true);
     let mut agent = Agent::spawn();

@@ -12,7 +12,7 @@ use evolgit_git::{
     CancelToken, CommitError, CommitPlan, CommitStatus, OutputChunk, RetainedOutput, RevParseQuery,
 };
 
-use super::{native_git_path, normalize_git_path, Repository, RepositoryKind, RepositoryService};
+use super::{native_git_path, Repository, RepositoryKind, RepositoryService};
 use crate::{
     write_guard::{wait_for_index_lock_with, LockWait, WriteSnapshot, INDEX_LOCK_BACKOFF},
     CoreError,
@@ -89,7 +89,8 @@ pub struct CommitReport {
 
 impl RepositoryService {
     /// The command `commit` would run for `plan` in `worktree_path`. Runs no
-    /// process and touches no file; the path is validated again when committing.
+    /// commit and touches no file; the path is checked as `commit` checks it
+    /// (a read-only `git worktree list`).
     pub fn commit_preview(
         &self,
         repo: &Repository,
@@ -99,7 +100,9 @@ impl RepositoryService {
         if repo.kind == RepositoryKind::Bare {
             return Err(CoreError::BareRepositoryHasNoWorkTree);
         }
-        let dir = native_git_path(&normalize_git_path(worktree_path.as_bytes()))?;
+        plan.validate().map_err(CoreError::InvalidCommitPlan)?;
+        let entry = self.resolve_worktree(repo, worktree_path)?;
+        let dir = native_git_path(&entry.worktree.path)?;
         let argv = self
             .commit_runner
             .argv(&dir, plan)
