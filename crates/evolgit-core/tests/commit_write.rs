@@ -303,7 +303,7 @@ fn the_preview_shows_the_final_message_with_co_authors_and_no_trailer_arguments(
 }
 
 #[test]
-fn the_preview_quotes_a_worktree_path_with_spaces_and_an_apostrophe_and_runs_no_commit() {
+fn the_preview_quotes_a_worktree_path_with_spaces_and_an_apostrophe() {
     isolate_git_config();
     let temp = TempDir::new();
     git(
@@ -325,6 +325,41 @@ fn the_preview_quotes_a_worktree_path_with_spaces_and_an_apostrophe_and_runs_no_
             text(&path).replace('\'', "'\\''")
         )
     );
+}
+
+#[test]
+fn a_successful_preview_with_staged_changes_runs_no_commit() {
+    let fixture = Fixture::new();
+    fixture.stage("staged.txt", "staged\n");
+    let head = fixture.head();
+    fixture
+        .service
+        .commit_preview(&fixture.repository, &fixture.root, &plan("subject"))
+        .unwrap();
+    assert!(!fixture.argv_log.exists(), "no commit process ran");
+    assert_eq!(fixture.head(), head);
+}
+
+#[test]
+fn the_preview_of_a_registered_linked_worktree_targets_it_not_the_primary_worktree() {
+    let fixture = Fixture::new();
+    let topic = linked(&fixture.repo, "topic");
+    let topic_path = GitPath::from(text(&fs::canonicalize(&topic).unwrap()));
+    let preview = fixture
+        .service
+        .commit_preview(&fixture.repository, &topic_path, &plan("subject"))
+        .unwrap();
+    let target = OsString::from(text(&fs::canonicalize(&topic).unwrap()));
+    let dir_flag = preview.argv.iter().position(|arg| arg == "-C").unwrap();
+    assert_eq!(preview.argv[dir_flag + 1], target);
+    assert_ne!(
+        preview.argv[dir_flag + 1],
+        OsString::from(text(&fs::canonicalize(&fixture.repo).unwrap()))
+    );
+    assert!(preview
+        .command
+        .contains(&format!("-C '{}'", text(Path::new(&target)))));
+    assert!(!fixture.argv_log.exists(), "no commit process ran");
 }
 
 #[test]
