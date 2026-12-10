@@ -1,23 +1,33 @@
 import {
+  cloneFailureCodes,
   conflictKinds,
   fileChangeKinds,
   ipcErrorCodes,
+  type AcceptHostKeyDto,
   type AgentStatusDto,
   type AheadBehindDto,
   type BranchDto,
   type BranchHeadDto,
+  type CloneEventDto,
+  type CloneFinalDto,
+  type CloneInputsDto,
+  type ClonePlanDto,
+  type CloneStartedDto,
   type CommitContextDto,
   type CommitEventDto,
   type CommitFinalDto,
   type CommitPreviewDto,
   type CommitStartedDto,
+  type DestinationAfterDto,
   type GpgFormatDto,
   type HeadDto,
   type HeadSnapshotDto,
+  type HostKeyReportDto,
   type IdentityDto,
   type OutputTailDto,
   type SigningConfigDto,
   type SnapshotDriftDto,
+  type SshKeyDto,
   type StagedCountsDto,
   type StagedSummaryDto,
   type TipCommitDto,
@@ -379,6 +389,91 @@ export const parseWorktreeStatusDto = (value: unknown): WorktreeStatusDto =>
   parse(value, isStatus, "WorktreeStatusDto");
 export const parseIpcError = (value: unknown): IpcError =>
   parse(value, isError, "IpcError");
+
+const isClonePlan = object<ClonePlanDto>({ parent: string, folder: string, url: string });
+const isCloneStarted = object<CloneStartedDto>({ operationId: string });
+
+const isPartialDestination = object<Extract<DestinationAfterDto, { state: "partial" }>>({
+  state: oneOf("partial"), entries: count, cleanupError: string,
+});
+const isOtherDestination = object<Exclude<DestinationAfterDto, { state: "partial" }>>({
+  state: oneOf("nothing", "emptyDirectory", "cloned"),
+});
+const isDestination: Guard<DestinationAfterDto> = (value): value is DestinationAfterDto =>
+  isPartialDestination(value) || isOtherDestination(value);
+
+const isSshKey = object<SshKeyDto>({ keyType: string, fingerprintSha256: string });
+// A port as the URL named it: 1 to 65535, never 0.
+const port: Guard<number> = (value): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffff;
+
+const isHostKeyReport = object<HostKeyReportDto>({
+  host: string,
+  port,
+  user: { optional: string },
+  state: oneOf("known", "unknown", "changed"),
+  keys: arrayOf(isSshKey),
+  environment: isEnvironment,
+  knownHosts: { optional: isPath },
+});
+
+const cloneInputsShape = { plan: isClonePlan, destination: isPath, disk: isDestination } satisfies Shape<CloneInputsDto>;
+
+// The state decides what comes with it: only a finished clone has a repository, and a failure keeps
+// every input of the retry.
+const isCloneFinal: Guard<CloneFinalDto> = (value): value is CloneFinalDto =>
+  object<Extract<CloneFinalDto, { outcome: "cloned" }>>({
+    outcome: oneOf("cloned"), repository: isRepository, destination: isPath,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "hostKeyRequired" | "hostKeyChanged" }>>({
+    outcome: oneOf("hostKeyRequired", "hostKeyChanged"), report: isHostKeyReport,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "failed" }>>({
+    outcome: oneOf("failed"),
+    code: oneOf(...cloneFailureCodes),
+    exitCode: { optional: i32 },
+    output: isOutputTail,
+    ...cloneInputsShape,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "cancelled" | "cancelIncomplete" }>>({
+    outcome: oneOf("cancelled", "cancelIncomplete"),
+    ...cloneInputsShape,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "error" }>>({
+    outcome: oneOf("error"), code: oneOf(...ipcErrorCodes), message: string,
+  })(value);
+
+const isCloneEvent: Guard<CloneEventDto> = (value): value is CloneEventDto =>
+  object<Extract<CloneEventDto, { event: "output" }>>({
+    event: oneOf("output"), seq: count, stream: oneOf("stdout", "stderr"), text: string,
+  })(value) ||
+  object<Extract<CloneEventDto, { event: "outputCapped" }>>({ event: oneOf("outputCapped"), limitBytes: count })(value) ||
+  object<Extract<CloneEventDto, { event: "phase" }>>({
+    event: oneOf("phase"),
+    phase: oneOf("counting", "compressing", "receiving", "resolvingDeltas", "updatingFiles"),
+    percent: u8,
+    done: { optional: count },
+    total: { optional: count },
+  })(value) ||
+  object<Extract<CloneEventDto, { event: "finished" }>>({ event: oneOf("finished"), result: isCloneFinal })(value);
+
+const isAcceptHostKey: Guard<AcceptHostKeyDto> = (value): value is AcceptHostKeyDto =>
+  object<Extract<AcceptHostKeyDto, { outcome: "written" }>>({ outcome: oneOf("written"), path: isPath })(value) ||
+  object<Extract<AcceptHostKeyDto, { outcome: "alreadyKnown" }>>({ outcome: oneOf("alreadyKnown") })(value) ||
+  object<Extract<AcceptHostKeyDto, { outcome: "refused" }>>({
+    outcome: oneOf("refused"), code: oneOf(...ipcErrorCodes), message: string,
+  })(value);
+
+export const parseClonePlanDto = (value: unknown): ClonePlanDto =>
+  parse(value, isClonePlan, "ClonePlanDto");
+export const parseCloneStartedDto = (value: unknown): CloneStartedDto =>
+  parse(value, isCloneStarted, "CloneStartedDto");
+export const parseCloneEventDto = (value: unknown): CloneEventDto =>
+  parse(value, isCloneEvent, "CloneEventDto");
+export const parseHostKeyReportDto = (value: unknown): HostKeyReportDto =>
+  parse(value, isHostKeyReport, "HostKeyReportDto");
+export const parseAcceptHostKeyDto = (value: unknown): AcceptHostKeyDto =>
+  parse(value, isAcceptHostKey, "AcceptHostKeyDto");
 export const parseEnvironmentEntryDto = (value: unknown): EnvironmentEntryDto =>
   parse(value, isEnvironmentEntry, "EnvironmentEntryDto");
 export const parseEnableEnvironmentDto = (value: unknown): EnableEnvironmentDto =>

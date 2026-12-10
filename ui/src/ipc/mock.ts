@@ -26,6 +26,7 @@ import wslFixture from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.jso
 import statusFixture from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktreeFixtures from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import type { IpcClient, IpcResult } from "./client";
+import { cancelMockClone, mockAcceptHostKey, resetMockClone, startMockClone, type MockCloneTools } from "./mock-clone";
 import { cancelMockCommit, newCommitState, startMockCommit, type CommitKind, type CommitState } from "./mock-commit";
 import { createMockEnvironments, type MockEnvironments } from "./mock-environments";
 import { parseCommitContextDto, parseIpcError, parseRecentRepositoryDto, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
@@ -166,7 +167,24 @@ let counter = 0;
 export function resetMockIpc(): void {
   open.clear();
   counter = 0;
+  resetMockClone();
 }
+
+// A clone the mock finishes opens a tab of its own: the repository at the destination, with the
+// fixture's worktrees moved to it, so the dialog's success can be followed to a real tab.
+function clonedRepository(root: string): RepositoryDto {
+  const repository: RepositoryDto = {
+    ...parseRepositoryDto(repositoryFixture), id: `mock-${++counter}`, root: pathDto(root),
+    commonDir: pathDto(`${root}/.git`),
+  };
+  const worktrees = Array.from(worktreeFixtures, parseWorktreeDto).slice(0, 2).map((worktree, index) =>
+    index === 0 ? { ...worktree, path: pathDto(root) } : worktree);
+  open.set(repository.id, { repository, worktrees, status: mainStatus, commit: newCommitState("ok") });
+  return repository;
+}
+
+// What the mock's clone scenarios need from this file: its paths, its pinned errors and its registry.
+const cloneTools: MockCloneTools = { path: pathDto, errorFor, openCloned: clonedRepository };
 
 // The identity of one repository: the environment plus the common Git directory (D2).
 function sameRepository(one: RepositoryDto, other: RepositoryDto): boolean {
@@ -337,6 +355,20 @@ export const mockIpcClient: IpcClient = {
   async cancelCommit(operationId) {
     await delay();
     return cancelMockCommit(operationId) ? ok(undefined) : fail(errorFor("unknown_operation"));
+  },
+  // The clone's scenarios are chosen by the source URL (see mock-clone.ts), and a finished clone
+  // registers the tab it opened.
+  async clone(plan, onEvent) {
+    await delay();
+    return ok(startMockClone(plan, cloneTools, onEvent));
+  },
+  async cancelClone(operationId) {
+    await delay();
+    return cancelMockClone(operationId) ? ok(undefined) : fail(errorFor("unknown_operation"));
+  },
+  async acceptHostKey(request) {
+    await delay();
+    return ok(mockAcceptHostKey(request, cloneTools));
   },
   async pickFolder() {
     await delay();

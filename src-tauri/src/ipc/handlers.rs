@@ -22,6 +22,7 @@ use evolgit_core::{
     classify_location_on, parse_input_path, route_location_on, warnings as location_warnings, Host,
     LocationCheck, LocationKind, Repository, RepositoryService, Route,
 };
+use evolgit_git::{CloneRunner, SshHostKeys};
 use evolgit_wire::{
     base64::decode,
     input::{check_repository_path, decode_worktree_path},
@@ -30,6 +31,7 @@ use evolgit_wire::{
 use crate::recent::{self, RecentStore};
 
 use super::{
+    clone::CloneState,
     commit::CommitState,
     dto::{
         EnvironmentDto, LocationCheckDto, LocationCheckStateDto, OpenOutcomeDto, OpenRepositoryDto,
@@ -167,6 +169,11 @@ pub struct AppState {
     pub(super) service: RepositoryService,
     /// Reviewed snapshots and running commits.
     pub(super) commits: CommitState,
+    /// The clones that are running, one per destination.
+    pub(super) clones: CloneState,
+    /// The Git a clone runs and the OpenSSH tools a host-key check and acceptance use.
+    pub(super) clone_runner: CloneRunner,
+    pub(super) host_keys: SshHostKeys,
     pub(super) wsl: WslAgents,
     pub(super) host: Host,
     pub(super) wsl_program: WslProgram,
@@ -200,6 +207,9 @@ impl AppState {
         Self {
             service,
             commits: CommitState::default(),
+            clones: CloneState::default(),
+            clone_runner: CloneRunner::new(),
+            host_keys: SshHostKeys::new(),
             wsl: WslAgents::default(),
             host: Host::current(),
             wsl_program: WslProgram {
@@ -257,6 +267,22 @@ impl AppState {
     /// The agent binary that enabling a distribution installs.
     pub fn with_agent_bundle(mut self, path: impl Into<PathBuf>) -> Self {
         self.agent_bundle = Some(path.into());
+        self
+    }
+
+    /// Tests: the Git a clone runs. A stand-in program keeps a case from depending
+    /// on this machine's Git, and lets a test hold a clone open.
+    #[cfg(test)]
+    pub(super) fn with_clone_runner(mut self, runner: CloneRunner) -> Self {
+        self.clone_runner = runner;
+        self
+    }
+
+    /// Tests: the OpenSSH tools and the HOME whose `known_hosts` an acceptance
+    /// writes, so that no test ever reads the real one.
+    #[cfg(test)]
+    pub(super) fn with_host_keys(mut self, host_keys: SshHostKeys) -> Self {
+        self.host_keys = host_keys;
         self
     }
 

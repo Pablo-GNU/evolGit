@@ -1,0 +1,150 @@
+[
+  {
+    "destination": {
+      "display": "/home/user/dev/parser",
+      "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2Vy"
+    },
+    "outcome": "cloned",
+    "repository": {
+      "commonDir": {
+        "display": "/home/user/dev/parser/.git",
+        "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2VyLy5naXQ="
+      },
+      "environment": {
+        "kind": "native"
+      },
+      "git": {
+        "supportsPathFormatAbsolute": true,
+        "supportsWorktreeListZ": true,
+        "version": "git version 2.53.0"
+      },
+      "id": "r4",
+      "isLinkedWorktree": false,
+      "kind": "normal",
+      "location": {
+        "kind": "native"
+      },
+      "root": {
+        "display": "/home/user/dev/parser",
+        "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2Vy"
+      },
+      "warnings": []
+    }
+  },
+  {
+    "outcome": "hostKeyRequired",
+    "report": {
+      "environment": {
+        "kind": "native"
+      },
+      "host": "git.example.invalid",
+      "keys": [
+        {
+          "fingerprintSha256": "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+          "keyType": "ssh-ed25519"
+        },
+        {
+          "fingerprintSha256": "SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x",
+          "keyType": "ssh-rsa"
+        }
+      ],
+      "knownHosts": {
+        "display": "/home/user/.ssh/known_hosts",
+        "raw": "L2hvbWUvdXNlci8uc3NoL2tub3duX2hvc3Rz"
+      },
+      "port": 2222,
+      "state": "unknown",
+      "user": "git"
+    }
+  },
+  {
+    "outcome": "hostKeyChanged",
+    "report": {
+      "environment": {
+        "kind": "native"
+      },
+      "host": "git.example.invalid",
+      "keys": [
+        {
+          "fingerprintSha256": "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+          "keyType": "ssh-ed25519"
+        },
+        {
+          "fingerprintSha256": "SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x",
+          "keyType": "ssh-rsa"
+        }
+      ],
+      "knownHosts": {
+        "display": "/home/user/.ssh/known_hosts",
+        "raw": "L2hvbWUvdXNlci8uc3NoL2tub3duX2hvc3Rz"
+      },
+      "port": 2222,
+      "state": "changed",
+      "user": "git"
+    }
+  },
+  {
+    "code": "clone_authentication_failed",
+    "destination": {
+      "display": "/home/user/dev/parser",
+      "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2Vy"
+    },
+    "disk": {
+      "cleanupError": "Permission denied (os error 13)",
+      "entries": 1,
+      "state": "partial"
+    },
+    "exitCode": 128,
+    "outcome": "failed",
+    "output": {
+      "stderr": "remote: Invalid username or password.\nfatal: Authentication failed\n",
+      "stdout": "",
+      "truncated": false
+    },
+    "plan": {
+      "folder": "parser",
+      "parent": "/home/user/dev",
+      "url": "https://git.example.invalid/owner/parser.git"
+    }
+  },
+  {
+    "destination": {
+      "display": "/home/user/dev/parser",
+      "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2Vy"
+    },
+    "disk": {
+      "state": "emptyDirectory"
+    },
+    "outcome": "cancelled",
+    "plan": {
+      "folder": "parser",
+      "parent": "/home/user/dev",
+      "url": "https://git.example.invalid/owner/parser.git"
+    }
+  },
+  {
+    "destination": {
+      "display": "/home/user/dev/parser",
+      "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2Vy"
+    },
+    "disk": {
+      "state": "nothing"
+    },
+    "outcome": "cancelIncomplete",
+    "plan": {
+      "folder": "parser",
+      "parent": "/home/user/dev",
+      "url": "https://git.example.invalid/owner/parser.git"
+    }
+  },
+  {
+    "code": "clone_in_distribution_unavailable",
+    "message": "Cloning inside a WSL distribution is not available yet; choose a destination on the host",
+    "outcome": "error"
+  },
+  {
+    "code": "clone_busy",
+    "message": "Another clone into this destination is still running",
+    "outcome": "error"
+  }
+]

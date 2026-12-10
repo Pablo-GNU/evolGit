@@ -660,6 +660,9 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-commit-preview",
             "allow-commit",
             "allow-cancel-commit",
+            "allow-clone",
+            "allow-cancel-clone",
+            "allow-accept-host-key",
             "dialog:allow-open",
         ])
     );
@@ -1413,5 +1416,48 @@ done
             .collect();
         assert_eq!(methods, ["open_repository", "close_repository"]);
         assert_code(list_worktrees(&state, "r1".into()), "unknown_repository");
+    }
+}
+
+/// Stand-in tools for the tests: `/bin/sh` scripts. Unix only, because writing an
+/// executable script is.
+#[cfg(unix)]
+pub(super) mod scripts {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        process::Command,
+        thread,
+        time::Duration,
+    };
+
+    /// Writes an executable `/bin/sh` script that is safe to run at once while other
+    /// tests fork. A script written in place can be inherited, still open for
+    /// writing, by a child another thread forks, and exec then fails with ETXTBSY
+    /// until that child execs. So: write `<name>.staging`, chmod, close, rename it
+    /// into place, then run it with `EVOLGIT_WARMUP` set (the script exits at once
+    /// then) until the exec succeeds, which proves no writer is left. Nothing opens
+    /// it for writing afterwards; a rewrite goes through a new staging file.
+    pub(crate) fn write_executable(path: &Path, body: &str) {
+        let mut staging = path.as_os_str().to_owned();
+        staging.push(".staging");
+        let staging = PathBuf::from(staging);
+        let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
+        fs::write(&staging, script).unwrap();
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&staging, path).unwrap();
+        for _ in 0..400 {
+            let mut command = Command::new(path);
+            Command::env(&mut command, "EVOLGIT_WARMUP", "1");
+            match command.status() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Ok(_) => return,
+                Err(error) => panic!("run {path:?}: {error}"),
+            }
+        }
+        panic!("{path:?} is still busy for writing after 10 s");
     }
 }

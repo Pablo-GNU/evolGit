@@ -4,11 +4,13 @@
 //! contract.
 
 pub mod base64;
+pub mod clone;
 pub mod commit;
 pub mod dto;
 pub mod environments;
 pub mod error;
 pub mod input;
+pub mod output;
 pub mod recent;
 
 #[cfg(test)]

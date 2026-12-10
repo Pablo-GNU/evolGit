@@ -1,3 +1,4 @@
+pub mod clone;
 pub mod commit;
 pub mod dto;
 pub mod environments;
@@ -7,6 +8,8 @@ pub mod handlers;
 #[cfg(test)]
 mod base64;
 
+#[cfg(all(test, unix))]
+mod clone_tests;
 #[cfg(all(test, unix))]
 mod commit_tests;
 #[cfg(all(test, unix))]

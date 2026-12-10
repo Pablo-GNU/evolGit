@@ -268,6 +268,26 @@ export const ipcErrorCodes = [
   "wsl_commit_unavailable",
   // cancel_commit named a commit that is not running (finished, or never started).
   "unknown_operation",
+  // The clone and its host key (src-tauri/tests/fixtures/ipc/errors.json). The destination path decides the
+  // environment: one clone per destination at a time, and a distribution destination needs T8's agent.
+  "invalid_clone_plan",
+  "clone_busy",
+  "clone_in_distribution_unavailable",
+  // The stable code of each way a clone can fail; a failed outcome carries one of them.
+  "clone_authentication_failed",
+  "clone_network_unreachable",
+  "clone_repository_not_found",
+  "clone_destination_not_empty",
+  "clone_failed",
+  // The code of a clone that Stop ended: nothing is left at the destination.
+  "clone_cancelled",
+  // Host keys: the key Git saw is not trusted, the known key changed, the check could not run,
+  // the accepted fingerprint is not presented now, or known_hosts could not be written.
+  "clone_host_key_unknown",
+  "clone_host_key_changed",
+  "clone_host_key_check_failed",
+  "clone_host_key_fingerprint_mismatch",
+  "clone_host_key_write_failed",
 ] as const;
 
 export type IpcErrorCode = (typeof ipcErrorCodes)[number];
@@ -405,3 +425,105 @@ export type CommitEventDto =
   // followed by the index_locked refusal; EvolGit never removes the file.
   | { event: "waitingForLock"; attempt: number; max: number; path: string }
   | { event: "finished"; result: CommitFinalDto };
+
+// Clone and its host key (src-tauri/tests/fixtures/ipc/clone-*.json, host-key-report.json,
+// accept-host-key.json). Optional fields are absent, never null.
+
+// The phases Git prints, in the order it runs them.
+export type ClonePhaseDto = "counting" | "compressing" | "receiving" | "resolvingDeltas" | "updatingFiles";
+
+export interface ClonePlanDto {
+  // The folder Git runs in and creates the clone inside.
+  parent: string;
+  // One plain folder name: never a path.
+  folder: string;
+  // The URL Git receives, exactly as typed; its form decides whether a host key is checked.
+  url: string;
+}
+
+export interface CloneStartedDto {
+  operationId: string;
+}
+
+// What is at the destination once the clone ended.
+export type DestinationAfterDto =
+  | { state: "nothing" | "emptyDirectory" | "cloned" }
+  // The folder is left at the destination because removing what the clone created failed.
+  | { state: "partial"; entries: number; cleanupError: string };
+
+// The stable codes of a failure, as the IPC layer spells the kinds Git's output was classified into.
+export const cloneFailureCodes = [
+  "clone_authentication_failed",
+  "clone_network_unreachable",
+  "clone_repository_not_found",
+  "clone_destination_not_empty",
+  "clone_host_key_unknown",
+  "clone_failed",
+] as const;
+
+export type CloneFailureCode = (typeof cloneFailureCodes)[number];
+
+// The inputs a clone ran with and what it left at the destination: a failure or a stop never loses
+// the URL or the folder the user chose.
+export interface CloneInputsDto {
+  plan: ClonePlanDto;
+  destination: PathDto;
+  disk: DestinationAfterDto;
+}
+
+export type CloneFinalDto =
+  // Git finished and the app opened the repository it wrote; it is in the Recent list now.
+  | { outcome: "cloned"; repository: RepositoryDto; destination: PathDto }
+  // Nothing ran: the destination environment does not know the host key of the SSH source, or knows a
+  // different one, which is never acceptable.
+  | { outcome: "hostKeyRequired" | "hostKeyChanged"; report: HostKeyReportDto }
+  // Git ran and refused or failed; the destination was left as it was. `exitCode` is absent when a
+  // signal ended Git.
+  | ({ outcome: "failed"; code: CloneFailureCode; exitCode?: number; output: OutputTailDto } & CloneInputsDto)
+  // Stop ended the process tree; cancelIncomplete means part of it may still run, so what is on disk
+  // can still change.
+  | ({ outcome: "cancelled" | "cancelIncomplete" } & CloneInputsDto)
+  // Refused before anything ran, or finished without a usable repository; `code` is a stable IPC code.
+  | { outcome: "error"; code: IpcErrorCode; message: string };
+
+// Sent in order while a clone runs; "finished" is always the last, and it is sent once.
+export type CloneEventDto =
+  | { event: "output"; seq: number; stream: "stdout" | "stderr"; text: string }
+  // Streaming stopped after limitBytes; a failed clone still carries the tail of the output.
+  | { event: "outputCapped"; limitBytes: number }
+  // A phase of Git's own progress advanced; the counts are absent when Git printed none.
+  | { event: "phase"; phase: ClonePhaseDto; percent: number; done?: number; total?: number }
+  | { event: "finished"; result: CloneFinalDto };
+
+// One key the server presented, as the screen shows it. The key material never reaches the UI: an
+// acceptance carries the fingerprint the user saw.
+export interface SshKeyDto {
+  // As OpenSSH names it, for example "ssh-ed25519".
+  keyType: string;
+  // "SHA256:…" as `ssh-keygen -lf -` prints it.
+  fingerprintSha256: string;
+}
+
+export type HostKeyStateDto = "known" | "unknown" | "changed";
+
+// What the host-key confirmation shows, and the file an acceptance would write.
+export interface HostKeyReportDto {
+  // The host `ssh` uses for known_hosts, after its own configuration.
+  host: string;
+  port: number;
+  // The user in the clone URL, when it has one.
+  user?: string;
+  state: HostKeyStateDto;
+  keys: SshKeyDto[];
+  // The environment whose known_hosts an acceptance writes.
+  environment: EnvironmentDto;
+  // That known_hosts, absent when the environment names none.
+  knownHosts?: PathDto;
+}
+
+// What accepting one host key did: written, already trusted, or why nothing was written.
+export type AcceptHostKeyDto =
+  | { outcome: "written"; path: PathDto }
+  | { outcome: "alreadyKnown" }
+  // `code` is a stable IPC error code; nothing was written.
+  | { outcome: "refused"; code: IpcErrorCode; message: string };

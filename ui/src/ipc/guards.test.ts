@@ -8,6 +8,12 @@ import commitContexts from "../../../src-tauri/tests/fixtures/ipc/commit-context
 import commitEvents from "../../../src-tauri/tests/fixtures/ipc/commit-events.json";
 import commitPreview from "../../../src-tauri/tests/fixtures/ipc/commit-preview.json";
 import commitStarted from "../../../src-tauri/tests/fixtures/ipc/commit-started.json";
+import acceptHostKey from "../../../src-tauri/tests/fixtures/ipc/accept-host-key.json";
+import cloneEvents from "../../../src-tauri/tests/fixtures/ipc/clone-events.json";
+import cloneOutcomes from "../../../src-tauri/tests/fixtures/ipc/clone-outcomes.json";
+import clonePlans from "../../../src-tauri/tests/fixtures/ipc/clone-plan.json";
+import cloneStarted from "../../../src-tauri/tests/fixtures/ipc/clone-started.json";
+import hostKeyReports from "../../../src-tauri/tests/fixtures/ipc/host-key-report.json";
 import environmentsWslUnavailable from "../../../src-tauri/tests/fixtures/ipc/environments-wsl-unavailable.json";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
@@ -20,6 +26,11 @@ import wsl from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import {
+  parseAcceptHostKeyDto,
+  parseCloneEventDto,
+  parseClonePlanDto,
+  parseCloneStartedDto,
+  parseHostKeyReportDto,
   parseCommitContextDto,
   parseCommitEventDto,
   parseCommitPreviewDto,
@@ -409,5 +420,102 @@ describe("commit editor IPC fixtures", () => {
     })).toThrow();
     expect(() => parseCommitStartedDto({ operationId: 1 })).toThrow();
     expect(() => parseCommitPreviewDto({ command: "git" })).toThrow();
+  });
+});
+
+describe("clone and host-key IPC fixtures", () => {
+  it.each(clonePlans)("accepts the plan of $url", (fixture) => {
+    expect(parseClonePlanDto(fixture)).toEqual(fixture);
+  });
+
+  it("accepts the started answer and the events of a running clone", () => {
+    expect(parseCloneStartedDto(cloneStarted)).toEqual(cloneStarted);
+    for (const event of cloneEvents) expect(parseCloneEventDto(event)).toEqual(event);
+  });
+
+  it("covers the phases, the capped output and exactly one terminal event", () => {
+    const phases = cloneEvents.flatMap((event) => event.event === "phase" ? [event.phase] : []);
+    expect(phases).toEqual(["counting", "receiving", "resolvingDeltas", "updatingFiles"]);
+    expect(cloneEvents.find((event) => event.event === "outputCapped")).toMatchObject({ limitBytes: 72 });
+    expect(cloneEvents.filter((event) => event.event === "finished")).toHaveLength(1);
+    // A phase Git printed without counts carries none.
+    expect(cloneEvents.find((event) => event.event === "phase" && event.phase === "resolvingDeltas"))
+      .toEqual({ event: "phase", phase: "resolvingDeltas", percent: 0 });
+  });
+
+  it.each(cloneOutcomes.map((outcome, index) => [index, outcome.outcome, outcome] as const))(
+    "accepts outcome %i (%s)", (_index, _kind, fixture) => {
+      const event = { event: "finished", result: fixture };
+      expect(parseCloneEventDto(event)).toEqual(event);
+    });
+
+  it("covers every way a clone can end, with the inputs a retry needs", () => {
+    expect(new Set(cloneOutcomes.map((outcome) => outcome.outcome))).toEqual(new Set([
+      "cloned", "hostKeyRequired", "hostKeyChanged", "failed", "cancelled", "cancelIncomplete", "error",
+    ]));
+    const cloned = cloneOutcomes.find((outcome) => outcome.outcome === "cloned");
+    expect(cloned).toMatchObject({ repository: { id: "r4", kind: "normal" } });
+    const failed = cloneOutcomes.find((outcome) => outcome.outcome === "failed");
+    expect(failed).toMatchObject({
+      code: "clone_authentication_failed", exitCode: 128, plan: { folder: "parser" }, disk: { state: "partial" },
+    });
+    const cancelled = cloneOutcomes.find((outcome) => outcome.outcome === "cancelled");
+    expect(cancelled).toMatchObject({ plan: { url: "https://git.example.invalid/owner/parser.git" } });
+    const changed = cloneOutcomes.find((outcome) => outcome.outcome === "hostKeyChanged");
+    expect(changed).toMatchObject({ report: { state: "changed", port: 2222 } });
+  });
+
+  it.each(hostKeyReports.map((report, index) => [index, report.state, report] as const))(
+    "accepts host-key report %i (%s)", (_index, _state, fixture) => {
+      expect(parseHostKeyReportDto(fixture)).toEqual(fixture);
+    });
+
+  it("keeps the key material out of the report and names the file an acceptance writes", () => {
+    const unknown = hostKeyReports[0];
+    if (!unknown) throw new Error("fixture is short");
+    expect(unknown.keys[0]).toEqual({
+      keyType: "ssh-ed25519",
+      fingerprintSha256: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+    });
+    expect(unknown.knownHosts?.display).toBe("/home/user/.ssh/known_hosts");
+    expect(unknown.environment).toEqual({ kind: "native" });
+  });
+
+  it.each(acceptHostKey.map((answer, index) => [index, answer.outcome, answer] as const))(
+    "accepts the host-key answer %i (%s)", (_index, _kind, fixture) => {
+      expect(parseAcceptHostKeyDto(fixture)).toEqual(fixture);
+    });
+
+  it("rejects malformed plans, events, outcomes and answers", () => {
+    const plan = clonePlans[0];
+    const output = cloneEvents.find((event) => event.event === "output");
+    const phase = cloneEvents.find((event) => event.event === "phase");
+    const cloned = cloneOutcomes.find((outcome) => outcome.outcome === "cloned");
+    const failed = cloneOutcomes.find((outcome) => outcome.outcome === "failed");
+    const written = acceptHostKey.find((answer) => answer.outcome === "written");
+    const report = hostKeyReports[0];
+    if (!plan || !output || !phase || !cloned || !failed || !written || !report) throw new Error("fixture is short");
+    expect(() => parseClonePlanDto({ ...plan, extra: 1 })).toThrow();
+    expect(() => parseClonePlanDto({ ...plan, folder: 1 })).toThrow();
+    expect(() => parseCloneEventDto({ ...output, seq: -1 })).toThrow();
+    expect(() => parseCloneEventDto({ ...output, stream: "stdin" })).toThrow();
+    expect(() => parseCloneEventDto({ ...phase, percent: 300 })).toThrow();
+    expect(() => parseCloneEventDto({ ...phase, done: "42" })).toThrow();
+    expect(() => parseCloneEventDto({ event: "finished" })).toThrow();
+    expect(() => parseCloneEventDto({ event: "finished", result: { outcome: "squashed" } })).toThrow();
+    expect(() => parseCloneEventDto({ event: "finished", result: { ...failed, code: "clone_unknown_failure" } }))
+      .toThrow();
+    expect(() => parseCloneEventDto({ event: "finished", result: { ...failed, code: "1" } })).toThrow();
+    expect(() => parseCloneEventDto({
+      event: "finished", result: { outcome: "cancelled", plan, destination: { display: "/d", raw: "L2Q=" } },
+    })).toThrow();
+    expect(() => parseCloneEventDto({ event: "finished", result: { ...cloned, repository: { id: "r4" } } })).toThrow();
+    expect(() => parseHostKeyReportDto({ ...report, port: 70000 })).toThrow();
+    expect(() => parseHostKeyReportDto({ ...report, keys: [{ keyType: "ssh-ed25519" }] })).toThrow();
+    expect(() => parseHostKeyReportDto({ ...report, extra: true })).toThrow();
+    expect(() => parseAcceptHostKeyDto({ outcome: "written" })).toThrow();
+    expect(() => parseAcceptHostKeyDto({ outcome: "refused", code: "not_stable", message: "m" })).toThrow();
+    expect(() => parseCloneStartedDto({ operationId: "" })).not.toThrow();
+    expect(() => parseCloneStartedDto({})).toThrow();
   });
 });

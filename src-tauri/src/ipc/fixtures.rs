@@ -16,18 +16,23 @@ use evolgit_git::{
         StatusGroups, StatusReport,
     },
     worktree::{Lock, Prunable, Worktree, WorktreeKind, WorktreeParseError},
-    GitCapabilities, GitVersion, PlanError, RetainedOutput,
+    Acceptance, CloneError, CloneFailure, CloneOutcome, ClonePlan, ClonePlanError, CloneStatus,
+    DestinationAfter, GitCapabilities, GitVersion, HostKeyReport, HostKeyState, PhaseUpdate,
+    PlanError, RetainedOutput, SshError, SshKey,
 };
+use evolgit_wire::clone::failure_code;
 use serde::Serialize;
 
 use super::{
     dto::{
-        AgentStatusDto, BranchDto, BranchHeadDto, CommitContextDto, CommitEventDto, CommitFinalDto,
-        CommitModeDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto,
-        EnvironmentDto, EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto,
-        InstallAgentDto, LocationCheckDto, OpenOutcomeDto, OpenRepositoryDto, OutputRelay,
-        OutputStreamDto, PathDto, RecentRepositoryDto, RepositoryDto, SigningDto, WarningDto,
-        WorktreeDto, WorktreeStatusDto, WslProblemDto,
+        AcceptHostKeyDto, AgentStatusDto, BranchDto, BranchHeadDto, CloneEventDto, CloneEventRelay,
+        CloneFinalDto, ClonePhaseDto, ClonePlanDto, CloneStartedDto, CommitContextDto,
+        CommitEventDto, CommitFinalDto, CommitModeDto, CommitPlanDto, CommitPreviewDto,
+        CommitStartedDto, EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto,
+        EnvironmentKindDto, EnvironmentStateDto, GitDto, HostKeyReportDto, InstallAgentDto,
+        LocationCheckDto, OpenOutcomeDto, OpenRepositoryDto, OutputRelay, OutputStreamDto, PathDto,
+        RecentRepositoryDto, RepositoryDto, SigningDto, WarningDto, WorktreeDto, WorktreeStatusDto,
+        WslProblemDto,
     },
     error::IpcError,
     handlers::{close_repository, AppState},
@@ -64,6 +69,23 @@ fn git_version() -> GitVersion {
 
 fn path(bytes: &[u8]) -> GitPath {
     GitPath::from(bytes.to_vec())
+}
+
+/// A repository at `root`, as the clone's own open reports it.
+fn repository_on(root: &str) -> Repository {
+    Repository {
+        root: GitPath::from(root),
+        common_dir: GitPath::from(format!("{root}/.git").as_str()),
+        kind: RepositoryKind::Normal,
+        is_linked_worktree: false,
+        location: LocationKind::Native,
+        warnings: vec![],
+        git: GitCapabilities {
+            version: git_version(),
+            supports_path_format_absolute: true,
+            supports_worktree_list_z: true,
+        },
+    }
 }
 
 #[test]
@@ -302,6 +324,59 @@ fn error_fixture() {
         IpcError::wsl_commit_unavailable(),
         IpcError::unknown_operation(),
     ]);
+    // The clone and its host key. The codes a failed clone carries are pinned with the
+    // sentence the dialog shows above Git's own output; the rest are what the core and
+    // the refusal paths answer with.
+    errors.extend([
+        IpcError::from(CloneError::Plan(ClonePlanError::EmptySource)),
+        IpcError::clone_busy(),
+        IpcError::clone_in_distribution_unavailable(),
+        IpcError::new(
+            failure_code(CloneFailure::Authentication),
+            "Git could not authenticate to the source. Nothing was cloned.",
+        ),
+        IpcError::new(
+            failure_code(CloneFailure::Network),
+            "The source could not be reached. Nothing was cloned.",
+        ),
+        IpcError::new(
+            failure_code(CloneFailure::NotFound),
+            "The source has no such repository. Nothing was cloned.",
+        ),
+        IpcError::from(CloneError::Plan(ClonePlanError::DestinationExists {
+            path: "/home/user/dev/parser".into(),
+        })),
+        IpcError::from(CloneError::Destination {
+            path: "/home/user/dev/parser".into(),
+            kind: std::io::ErrorKind::PermissionDenied,
+            message: "Permission denied".into(),
+        }),
+        IpcError::new(
+            "clone_cancelled",
+            "The clone was stopped and the destination was left as it was.",
+        ),
+        IpcError::new(
+            failure_code(CloneFailure::HostKey),
+            "Git does not trust this host's key. Nothing was cloned.",
+        ),
+        IpcError::from(SshError::ChangedKey {
+            host: "git.example.invalid".into(),
+            port: 2222,
+            key_type: "ssh-ed25519".into(),
+        }),
+        IpcError::from(SshError::ToolMissing {
+            tool: "ssh-keyscan".into(),
+        }),
+        IpcError::from(SshError::FingerprintMismatch {
+            accepted: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n".into(),
+            presented: vec!["SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x".into()],
+        }),
+        IpcError::from(SshError::KnownHostsWrite {
+            path: "/home/user/.ssh/known_hosts".into(),
+            kind: std::io::ErrorKind::PermissionDenied,
+            message: "Permission denied".into(),
+        }),
+    ]);
     assert_fixture("errors.json", errors);
 }
 
@@ -523,6 +598,259 @@ fn environment_fixtures() {
             EnableEnvironmentDto::Enabled {
                 environment: debian(),
             },
+        ],
+    );
+}
+
+fn clone_plan(parent: &str, folder: &str, url: &str) -> ClonePlanDto {
+    ClonePlanDto {
+        parent: parent.into(),
+        folder: folder.into(),
+        url: url.into(),
+    }
+}
+
+fn clone_outcome(plan: &ClonePlan, status: CloneStatus) -> CloneOutcome {
+    CloneOutcome {
+        plan: plan.clone(),
+        status,
+        destination: plan.destination(),
+        disk: DestinationAfter::Nothing,
+        phases: Vec::new(),
+        output: RetainedOutput::default(),
+        cancel_incomplete: false,
+    }
+}
+
+fn host_key_report(state: HostKeyState) -> HostKeyReport {
+    let key = |key_type: &str, fingerprint: &str| SshKey {
+        key_type: key_type.into(),
+        fingerprint_sha256: fingerprint.into(),
+        public_key: format!("{key_type} AAAAC3NzaC1lZDI1NTE5AAAAI{key_type}"),
+    };
+    HostKeyReport {
+        host: "git.example.invalid".into(),
+        port: 2222,
+        user: Some("git".into()),
+        state,
+        keys: vec![
+            key(
+                "ssh-ed25519",
+                "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+            ),
+            key(
+                "ssh-rsa",
+                "SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x",
+            ),
+        ],
+        user_known_hosts: Some("/home/user/.ssh/known_hosts".into()),
+    }
+}
+
+fn cloned_repository() -> RepositoryDto {
+    RepositoryDto::from_repository("r4".into(), repository_on("/home/user/dev/parser"))
+}
+
+#[test]
+fn clone_plan_and_started_fixtures() {
+    assert_fixture(
+        "clone-plan.json",
+        [
+            clone_plan(
+                "/home/user/dev",
+                "parser",
+                "https://git.example.invalid/owner/parser.git",
+            ),
+            clone_plan(
+                r"C:\dev",
+                "parser",
+                "git@git.example.invalid:owner/parser.git",
+            ),
+        ],
+    );
+    assert_fixture(
+        "clone-started.json",
+        CloneStartedDto {
+            operation_id: "op1".into(),
+        },
+    );
+}
+
+/// Every event of a running clone: the capped output, the phases and the one
+/// terminal event.
+#[test]
+fn clone_event_fixture() {
+    let mut relay = CloneEventRelay::with_cap(72);
+    let chunk = |stream, text: &str| {
+        evolgit_git::CloneEvent::Output(evolgit_git::OutputChunk {
+            stream,
+            bytes: text.as_bytes().to_vec(),
+        })
+    };
+    let mut events = relay.event(chunk(
+        evolgit_git::OutputStream::Stdout,
+        "Cloning into 'parser'...\n",
+    ));
+    for update in [
+        PhaseUpdate {
+            phase: evolgit_git::ClonePhase::Counting,
+            percent: 100,
+            items: Some((120, 120)),
+        },
+        PhaseUpdate {
+            phase: evolgit_git::ClonePhase::Receiving,
+            percent: 42,
+            items: Some((42, 100)),
+        },
+        PhaseUpdate {
+            phase: evolgit_git::ClonePhase::ResolvingDeltas,
+            percent: 0,
+            items: None,
+        },
+        PhaseUpdate {
+            phase: evolgit_git::ClonePhase::UpdatingFiles,
+            percent: 100,
+            items: Some((9, 9)),
+        },
+    ] {
+        events.extend(relay.event(evolgit_git::CloneEvent::Phase(update)));
+    }
+    events.extend(relay.event(chunk(
+        evolgit_git::OutputStream::Stderr,
+        "remote: Enumerating objects: more than the cap shows\n",
+    )));
+    events.extend(relay.finish());
+    events.push(CloneEventDto::Finished {
+        result: Box::new(CloneFinalDto::cloned(
+            cloned_repository(),
+            PathDto::from(GitPath::from("/home/user/dev/parser")),
+        )),
+    });
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, CloneEventDto::OutputCapped { .. })));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CloneEventDto::Phase {
+            phase: ClonePhaseDto::Receiving,
+            percent: 42,
+            done: Some(42),
+            total: Some(100),
+        }
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, CloneEventDto::Finished { .. }))
+            .count(),
+        1
+    );
+    assert_fixture("clone-events.json", events);
+}
+
+/// Every way a clone can end.
+#[test]
+fn clone_outcome_fixture() {
+    let plan = clone_plan(
+        "/home/user/dev",
+        "parser",
+        "https://git.example.invalid/owner/parser.git",
+    );
+    let typed = plan.to_plan().unwrap();
+    let mut cancelled = clone_outcome(&typed, CloneStatus::Cancelled);
+    cancelled.disk = DestinationAfter::EmptyDirectory;
+    let mut failed = clone_outcome(
+        &typed,
+        CloneStatus::Failed {
+            failure: CloneFailure::Authentication,
+            code: Some(128),
+        },
+    );
+    failed.disk = DestinationAfter::Partial {
+        entries: 1,
+        cleanup_error: "Permission denied (os error 13)".into(),
+    };
+    failed.output = RetainedOutput {
+        stdout: Vec::new(),
+        stderr: b"remote: Invalid username or password.\nfatal: Authentication failed\n".to_vec(),
+        truncated: false,
+    };
+    let mut incomplete = clone_outcome(&typed, CloneStatus::CancelIncomplete);
+    incomplete.cancel_incomplete = true;
+    let outcomes = vec![
+        CloneFinalDto::cloned(
+            cloned_repository(),
+            PathDto::from(GitPath::from("/home/user/dev/parser")),
+        ),
+        CloneFinalDto::of_outcome(
+            &clone_outcome(
+                &typed,
+                CloneStatus::HostKeyRequired {
+                    report: host_key_report(HostKeyState::Unknown),
+                },
+            ),
+            EnvironmentDto::Native,
+        ),
+        CloneFinalDto::of_outcome(
+            &clone_outcome(
+                &typed,
+                CloneStatus::HostKeyChanged {
+                    report: host_key_report(HostKeyState::Changed),
+                },
+            ),
+            EnvironmentDto::Native,
+        ),
+        CloneFinalDto::of_outcome(&failed, EnvironmentDto::Native),
+        CloneFinalDto::of_outcome(&cancelled, EnvironmentDto::Native),
+        CloneFinalDto::of_outcome(&incomplete, EnvironmentDto::Native),
+        CloneFinalDto::error_of(IpcError::clone_in_distribution_unavailable()),
+        CloneFinalDto::error_of(IpcError::clone_busy()),
+    ];
+    assert!(outcomes
+        .iter()
+        .any(|outcome| matches!(outcome, CloneFinalDto::Failed { code, .. } if code == "clone_authentication_failed")));
+    assert_fixture("clone-outcomes.json", outcomes);
+}
+
+#[test]
+fn host_key_report_fixture() {
+    assert_fixture(
+        "host-key-report.json",
+        [
+            HostKeyReportDto::of(
+                &host_key_report(HostKeyState::Unknown),
+                EnvironmentDto::Native,
+            ),
+            HostKeyReportDto::of(
+                &host_key_report(HostKeyState::Changed),
+                EnvironmentDto::Wsl {
+                    distro: "Debian".into(),
+                },
+            ),
+        ],
+    );
+    assert!(host_key_report(HostKeyState::Unknown).keys.len() == 2);
+}
+
+/// The answer of accepting one host key: written, already known, or refused.
+#[test]
+fn accept_host_key_fixture() {
+    assert_fixture(
+        "accept-host-key.json",
+        [
+            AcceptHostKeyDto::of(Ok(Acceptance::Written {
+                path: "/home/user/.ssh/known_hosts".into(),
+            })),
+            AcceptHostKeyDto::of(Ok(Acceptance::AlreadyKnown)),
+            AcceptHostKeyDto::of(Err(SshError::FingerprintMismatch {
+                accepted: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n".into(),
+                presented: vec!["SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x".into()],
+            })),
+            AcceptHostKeyDto::of(Err(SshError::ChangedKey {
+                host: "git.example.invalid".into(),
+                port: 2222,
+                key_type: "ssh-ed25519".into(),
+            })),
         ],
     );
 }

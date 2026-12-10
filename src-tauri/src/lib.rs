@@ -63,7 +63,10 @@ pub fn run() -> tauri::Result<()> {
             commands::commit_context,
             commands::commit_preview,
             commands::commit,
-            commands::cancel_commit
+            commands::cancel_commit,
+            commands::clone,
+            commands::cancel_clone,
+            commands::accept_host_key
         ])
         .run(tauri::generate_context!())
 }

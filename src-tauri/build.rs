@@ -34,6 +34,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "commit_preview",
         "commit",
         "cancel_commit",
+        "clone",
+        "cancel_clone",
+        "accept_host_key",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

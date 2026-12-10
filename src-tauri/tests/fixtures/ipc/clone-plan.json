@@ -1,0 +1,12 @@
+[
+  {
+    "folder": "parser",
+    "parent": "/home/user/dev",
+    "url": "https://git.example.invalid/owner/parser.git"
+  },
+  {
+    "folder": "parser",
+    "parent": "C:\\dev",
+    "url": "git@git.example.invalid:owner/parser.git"
+  }
+]

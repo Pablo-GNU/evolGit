@@ -10,6 +10,10 @@ pub const MAX_RAW_BYTES: usize = 16 * 1024;
 pub const MAX_COMMIT_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_CO_AUTHORS: usize = 64;
 pub const MAX_CO_AUTHOR_BYTES: usize = 512;
+/// Limits of a clone plan arriving over IPC (the plan is validated again in Rust).
+pub const MAX_CLONE_PARENT_BYTES: usize = MAX_PATH_BYTES;
+pub const MAX_CLONE_SOURCE_BYTES: usize = 4096;
+pub const MAX_CLONE_FOLDER_BYTES: usize = 255;
 /// Longest response line (terminator excluded) the agent writes and the client
 /// accepts. The agent answers `response_too_large` instead of exceeding it, so
 /// a line over it is a protocol violation.

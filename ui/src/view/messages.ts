@@ -125,6 +125,64 @@ const messages: Record<string, Entry> = {
     title: "This distribution belongs to another tool",
     hint: "Docker Desktop and Rancher Desktop keep their distributions for themselves, so EvolGit cannot use them. Enable one of your own distributions instead.",
   }),
+  // The clone and its host key. A failed clone's own output stays the detail; these say what it means
+  // and what to do, and a clone never trusts a host key on its own (D11).
+  invalid_clone_plan: () => ({
+    title: "The clone cannot be made as written",
+    hint: "Check the source URL and the destination folder name, then clone again. Nothing was run and nothing was written.",
+  }),
+  clone_busy: () => ({
+    title: "A clone into this folder is already running",
+    hint: "Wait for it to finish, or stop it, before starting another clone into the same destination.",
+  }),
+  clone_in_distribution_unavailable: () => ({
+    title: "Cloning inside a WSL distribution is not available yet",
+    hint: "Choose a destination on the host for now. Cloning into a distribution needs its agent, which a later version adds.",
+  }),
+  clone_authentication_failed: () => ({
+    title: "Git could not sign in to the source",
+    hint: "The credentials of this environment were refused or missing, and EvolGit cannot ask for them. Nothing was cloned: fix the credentials (or use an SSH URL whose key this environment has) and try again.",
+  }),
+  clone_network_unreachable: () => ({
+    title: "The source could not be reached",
+    hint: "Check the network, the host name and any proxy, then try again. Nothing was cloned.",
+  }),
+  clone_repository_not_found: () => ({
+    title: "The source has no such repository",
+    hint: "Check the owner, the repository name and the URL's spelling. Nothing was cloned.",
+  }),
+  clone_destination_not_empty: () => ({
+    title: "The folder already has something in it",
+    hint: "EvolGit never overwrites or merges into an existing folder. Choose a folder name that does not exist yet, or empty that one yourself.",
+  }),
+  clone_failed: () => ({
+    title: "The clone could not be made",
+    hint: "Git refused; the output says why. The destination was left as it was, so trying again is safe.",
+  }),
+  clone_cancelled: () => ({
+    title: "The clone was stopped",
+    hint: "What the clone had written was removed and the destination is as it was, so trying again is safe.",
+  }),
+  clone_host_key_unknown: () => ({
+    title: "Git does not trust this host key",
+    hint: "This environment has never confirmed this host's key. Clone again to see its fingerprint and decide, or check the server's key out of band first.",
+  }),
+  clone_host_key_changed: () => ({
+    title: "The host key changed",
+    hint: "This environment knows a different key for that host, which can mean the server was replaced or that someone is intercepting the connection. EvolGit never replaces it: nothing was written and nothing was cloned.",
+  }),
+  clone_host_key_check_failed: () => ({
+    title: "The host key could not be checked",
+    hint: "EvolGit could not read the presented key with this environment's own OpenSSH tools. Check that ssh and ssh-keyscan are installed there and that the host is reachable; nothing was cloned.",
+  }),
+  clone_host_key_fingerprint_mismatch: () => ({
+    title: "The host key is not the one you saw",
+    hint: "The key this environment presents now differs from the fingerprint you accepted, so nothing was written. Check the server, then clone again and confirm the key you are shown.",
+  }),
+  clone_host_key_write_failed: () => ({
+    title: "The host key could not be saved",
+    hint: "known_hosts in this environment could not be written, so the key is not trusted and nothing was cloned. Check the file's permissions, then accept the key again.",
+  }),
 };
 
 export function errorMessage(error: IpcError, path?: string): ErrorMessage {

@@ -21,6 +21,19 @@ pub struct PathDto {
     pub raw: String,
 }
 
+impl PathDto {
+    /// A path this side produced (a destination the user typed, a `known_hosts` the
+    /// environment named). A path Git printed keeps its exact bytes: use
+    /// [`PathDto::from`] for it.
+    pub fn of_path(path: &std::path::Path) -> Self {
+        let display = path.to_string_lossy().into_owned();
+        Self {
+            raw: base64::encode(display.as_bytes()),
+            display,
+        }
+    }
+}
+
 impl From<GitPath> for PathDto {
     fn from(path: GitPath) -> Self {
         Self {

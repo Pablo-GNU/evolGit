@@ -60,7 +60,7 @@ it("prefixes UNC paths with %(prefix)/ in single quotes, as Git itself instructs
 it("gives distinct titles and actionable hints for the remaining codes", () => {
   const titles = new Set(ipcErrorCodes.map((code) => errorMessage({ code, message: "m" }).title));
   expect(titles.size).toBe(ipcErrorCodes.length);
-  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path", "wsl_unavailable", "distro_not_found", "agent_not_installed", "agent_failed", "protocol_mismatch", "linux_path_on_windows", "tool_owned_distribution", "wsl_list_failed", "response_too_large", "identity_unset", "invalid_commit_plan", "stale_snapshot", "index_locked", "commit_busy", "wsl_commit_unavailable", "unknown_operation"] as const) {
+  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path", "wsl_unavailable", "distro_not_found", "agent_not_installed", "agent_failed", "protocol_mismatch", "linux_path_on_windows", "tool_owned_distribution", "wsl_list_failed", "response_too_large", "identity_unset", "invalid_commit_plan", "stale_snapshot", "index_locked", "commit_busy", "wsl_commit_unavailable", "unknown_operation", "invalid_clone_plan", "clone_busy", "clone_in_distribution_unavailable", "clone_authentication_failed", "clone_network_unreachable", "clone_repository_not_found", "clone_destination_not_empty", "clone_failed", "clone_cancelled", "clone_host_key_unknown", "clone_host_key_changed", "clone_host_key_check_failed", "clone_host_key_fingerprint_mismatch", "clone_host_key_write_failed"] as const) {
     expect(errorMessage({ code, message: "m" }).hint, code).toBeTruthy();
   }
 });
@@ -75,6 +75,31 @@ it("explains each WSL agent transport failure with its own title and next step",
     tool_owned_distribution: ["This distribution belongs to another tool", /docker desktop.*rancher desktop.*own distribution/i],
     wsl_list_failed: ["WSL could not list your distributions", /wsl --list --verbose.*rescan/i],
     response_too_large: ["The result is too large to show", /too much data.*other repositories.*still/i],
+  } as const;
+  for (const [code, [title, hint]] of Object.entries(expected)) {
+    const message = errorMessage(forCode(code as IpcError["code"]));
+    expect(message.title).toBe(title);
+    expect(message.hint, code).toMatch(hint);
+    expect(message.detail, code).toBe(forCode(code as IpcError["code"]).message);
+  }
+});
+
+it("explains each clone error with its own title and next step", () => {
+  const expected = {
+    invalid_clone_plan: ["The clone cannot be made as written", /check the source url.*folder name|nothing was run/i],
+    clone_busy: ["A clone into this folder is already running", /wait.*stop|same destination/i],
+    clone_in_distribution_unavailable: ["Cloning inside a WSL distribution is not available yet", /destination on the host/i],
+    clone_authentication_failed: ["Git could not sign in to the source", /nothing was cloned.*credentials|credentials.*try again/i],
+    clone_network_unreachable: ["The source could not be reached", /network.*try again.*nothing was cloned/i],
+    clone_repository_not_found: ["The source has no such repository", /owner.*repository name|nothing was cloned/i],
+    clone_destination_not_empty: ["The folder already has something in it", /never overwrites.*existing folder/i],
+    clone_failed: ["The clone could not be made", /output says why.*left as it was/i],
+    clone_cancelled: ["The clone was stopped", /removed.*destination is as it was|trying again is safe/i],
+    clone_host_key_unknown: ["Git does not trust this host key", /fingerprint|confirmed this host's key/i],
+    clone_host_key_changed: ["The host key changed", /never replaces it.*nothing was written/i],
+    clone_host_key_check_failed: ["The host key could not be checked", /ssh-keyscan.*nothing was cloned|openssh tools/i],
+    clone_host_key_fingerprint_mismatch: ["The host key is not the one you saw", /differs from the fingerprint you accepted.*nothing was written/i],
+    clone_host_key_write_failed: ["The host key could not be saved", /known_hosts.*permissions.*accept the key again/i],
   } as const;
   for (const [code, [title, hint]] of Object.entries(expected)) {
     const message = errorMessage(forCode(code as IpcError["code"]));

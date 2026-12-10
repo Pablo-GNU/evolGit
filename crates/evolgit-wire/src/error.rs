@@ -47,12 +47,40 @@ impl IpcError {
         Self::new("unknown_operation", "No commit with this id is running")
     }
 
+    /// `cancel_clone` named a clone that is not running (finished, or never started).
+    pub fn unknown_clone_operation() -> Self {
+        Self::new("unknown_operation", "No clone with this id is running")
+    }
+
     /// The snapshot token is unknown, forged, for another repository or
     /// worktree, or replaced by a newer one: review the staged changes again.
     pub fn unknown_snapshot() -> Self {
         Self::new(
             "stale_snapshot",
             "The staged changes were not reviewed in this session or have been replaced; review them again before committing",
+        )
+    }
+
+    /// The clone's plan is not one Git can run (an unusable URL or folder name);
+    /// nothing ran and nothing was written.
+    pub fn clone_invalid_plan(message: impl Into<String>) -> Self {
+        Self::new("invalid_clone_plan", message)
+    }
+
+    /// Another clone into this destination is still running.
+    pub fn clone_busy() -> Self {
+        Self::new(
+            "clone_busy",
+            "Another clone into this destination is still running",
+        )
+    }
+
+    /// Cloning inside a WSL distribution needs that distribution's agent (`T8`);
+    /// Windows Git is never run on a WSL path instead.
+    pub fn clone_in_distribution_unavailable() -> Self {
+        Self::new(
+            "clone_in_distribution_unavailable",
+            "Cloning inside a WSL distribution is not available yet; choose a destination on the host",
         )
     }
 
