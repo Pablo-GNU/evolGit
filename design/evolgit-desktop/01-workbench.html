@@ -4127,7 +4127,7 @@
     function freshComposer() {
       return { message: emptyMessage(), draft: null, target: null, reword: false, resetAuthor: false,
         skip: false, skipConfirmed: false, confirming: '', signoff: false, signing: 'follow',
-        allowEmpty: false, options: false, hookRun: null, hook: null };
+        allowEmpty: false, options: false, hookRun: null, hook: null, seeded: false };
     }
     const composer = $('commit-composer');
     const commitForm = $('commit-form');
@@ -4139,7 +4139,11 @@
     const commitOpen = $('commit-open');
     const headCommit = (data) => data.revisions.find((item) => item.sha && item.sha === branchTip(data).sha);
     const commitLocked = (data) => Boolean(data.state.commit.hookRun || data.state.external.writeNotice?.operation);
-    const confirmBeforeSkipping = true;
+    // The Settings "Commits" group (02-settings.html) with its defaults. The prototype keeps them on the board and the Demo events
+    // "Settings: …" change them; sign-off and signing only seed a draft the first time its editor opens.
+    const commitDefaults = { confirmSkip: true, hookOutput: 'failure', warnAmend: true, signoff: false, signing: 'follow' };
+    const commitSettings = { ...commitDefaults };
+    const showsHookOutput = (hook) => commitSettings.hookOutput === 'always' || commitSettings.hookOutput === 'failure' && Boolean(hook?.failed);
     const commitCheckboxes = {
       'commit-reset-author': 'resetAuthor', 'commit-signoff': 'signoff', 'commit-allow-empty': 'allowEmpty',
     };
@@ -4164,7 +4168,7 @@
       const commit = data.state.commit;
       if (enabled && !data.hooks?.length) return;
       if (!recover) commit.skip = enabled;
-      commit.confirming = recover ? 'commit' : enabled && confirmBeforeSkipping && !commit.skipConfirmed ? 'skip' : '';
+      commit.confirming = recover ? 'commit' : enabled && commitSettings.confirmSkip && !commit.skipConfirmed ? 'skip' : '';
       syncComposer();
       if (commit.confirming) {
         guard.arm($('commit-confirm'), () => $('commit-confirm'));
@@ -4254,12 +4258,13 @@
       if (amend) {
         const upstream = branchTip(data).upstream;
         const published = upstreamCommits(data).has(commit.target.sha);
+        const warned = published && commitSettings.warnAmend;
         updateChildren($('commit-replaces'), [node('span', { class: 'acquire-live' }, 'Replaces '),
           node('span', { class: 'commit-target-verb', 'aria-hidden': 'true' }), node('code', {}, commit.target.sha),
           node('span', { class: 'acquire-live' }, ' · '),
           node('span', { class: 'commit-target-title', title: commit.target.title }, commit.target.title)]);
-        updateChildren($('commit-upstream'), [icon(published ? 'alert' : 'info'), document.createTextNode(published
-          ? 'This commit is already on ' + upstream + '. Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking.'
+        updateChildren($('commit-upstream'), [icon(warned ? 'alert' : 'info'), document.createTextNode(published
+          ? 'This commit is already on ' + upstream + '.' + (warned ? ' Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking.' : '')
           : upstream ? 'Not on ' + upstream : 'No upstream configured')]);
       }
       $('commit-confirm').hidden = !commit.confirming;
@@ -4297,7 +4302,7 @@
       $('commit-preview').title = $('commit-command').textContent = commitCommand(data);
       $('commit-hook-status').hidden = !hook;
       updateChildren($('commit-hook-status'), hook ? [icon(hook.icon), document.createTextNode(hook.status)] : []);
-      $('commit-hooks').hidden = !hook?.lines.length;
+      $('commit-hooks').hidden = !hook?.lines.length || !showsHookOutput(hook);
       const log = $('commit-hook-log');
       const hookOutput = hook?.lines.join('\n') || '';
       if (log.textContent !== hookOutput) log.textContent = hookOutput;
@@ -4318,6 +4323,7 @@
       if (!local()) inspectRef('');
       else syncStash();
       const commit = data.state.commit;
+      if (!commit.seeded) Object.assign(commit, { seeded: true, signoff: commitSettings.signoff, signing: commitSettings.signing });
       if (mode === 'amend' || mode === 'reword') {
         changeAmend(data, true);
         commit.reword = mode === 'reword';
@@ -5016,6 +5022,19 @@
         [label, (data) => {
           data.state.nextSigning = outcome;
           announce(data, 'Demo: ' + label + ' on the next signed commit.', 'info');
+        }]),
+      ...[['Settings: Confirm before skipping hooks · Off', 'Confirm before skipping hooks', 'Off', { confirmSkip: false }],
+        ['Settings: Show hook output · Always', 'Show hook output', 'Always', { hookOutput: 'always' }],
+        ['Settings: Show hook output · Never', 'Show hook output', 'Never', { hookOutput: 'never' }],
+        ['Settings: Warn before amending · Off', 'Warn before amending a commit that is already on the remote', 'Off', { warnAmend: false }],
+        ['Settings: Add Signed-off-by by default · On', 'Add Signed-off-by to commits by default', 'On', { signoff: true }],
+        ['Settings: Sign commits · Always', 'Sign commits', 'Always', { signing: 'on' }],
+        ['Settings: Sign commits · Never', 'Sign commits', 'Never', { signing: 'off' }],
+        ['Settings: Commits · Defaults', 'Commits', 'back to the defaults', commitDefaults]].map(([label, title, value, change]) =>
+        [label, (data) => {
+          Object.assign(commitSettings, change);
+          syncComposer();
+          announce(data, 'Demo: ' + title + ': ' + value + '.', 'info');
         }]),
       ['Stash pop conflicts', (data) => {
         data.state.stash.nextConflict = true;
