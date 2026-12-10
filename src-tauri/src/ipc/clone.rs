@@ -137,8 +137,14 @@ impl Drop for Running {
 /// `.../dev` and `.../dev/.` are one destination, and a clone into one of them
 /// never meets a half-written folder of the other. Names are compared the way the
 /// destination's own filesystem compares them: a Windows host's own paths ignore
-/// case, a distribution's and a Linux host's do not (`D1`).
+/// case, a distribution's and a Linux host's do not (`D1`). A destination inside a
+/// distribution cannot be canonicalised from here at all, so it is compared as the
+/// distribution's own Linux path ([`distribution_identity`]).
 pub(super) fn destination_identity(host: Host, plan: &ClonePlan) -> PathBuf {
+    let parent = plan.parent.to_string_lossy();
+    if let LocationKind::WslUnc { distro } = classify_location_on(host, &parent) {
+        return distribution_identity(&distro, &parent, &plan.folder);
+    }
     let identity = match fs::canonicalize(&plan.parent) {
         Ok(parent) => parent.join(&plan.folder),
         Err(_) => plan.destination(),
@@ -148,6 +154,42 @@ pub(super) fn destination_identity(host: Host, plan: &ClonePlan) -> PathBuf {
     } else {
         identity
     }
+}
+
+/// The identity of a destination inside a distribution: its name as the distribution
+/// list compares names, plus the Linux-side path of the folder, compared exactly
+/// because that filesystem is case-sensitive (`D1`). Both UNC host forms
+/// (`\\wsl.localhost\`, `\\wsl$\`), the case of the distribution's name, `.` and
+/// `..` components and trailing separators therefore name one destination. The
+/// identity is a relative path of plain components, so it can never be mistaken for
+/// a native absolute one.
+fn distribution_identity(distro: &str, unc_parent: &str, folder: &str) -> PathBuf {
+    PathBuf::from("wsl")
+        .join(distro.to_ascii_lowercase())
+        .join(linux_side_path(unc_parent))
+        .join(folder)
+}
+
+/// The distribution's own path of a `\\wsl.localhost\<distro>\…` path, normalised
+/// lexically: `/` separators, no empty, `.` or `..` component and no trailing
+/// separator. Nothing on its filesystem is consulted, because the folder may not
+/// exist yet.
+fn linux_side_path(unc: &str) -> String {
+    let rest = unc
+        .strip_prefix(r"\\")
+        .or_else(|| unc.strip_prefix("//"))
+        .unwrap_or(unc);
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in rest.split(['\\', '/']).skip(2) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            name => segments.push(name),
+        }
+    }
+    segments.join("/")
 }
 
 /// Whether the filesystem this destination is on ignores case in names: a Windows

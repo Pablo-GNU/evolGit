@@ -16,8 +16,12 @@ use std::{
 
 use support::Fixture;
 
-const REQUEST: Duration = Duration::from_millis(300);
-const START: Duration = Duration::from_millis(1500);
+// The deadlines are comfortably above the cost of starting `/bin/sh` and one command
+// on a cold, heavily loaded machine (a few milliseconds idle, but the tail grows with
+// the load) and far below the 600 s the stand-in commands hang for, so a hung command
+// is still detected, still at its own deadline, and still stopped.
+const REQUEST: Duration = Duration::from_millis(1500);
+const START: Duration = Duration::from_millis(5000);
 
 fn threads() -> usize {
     fs::read_dir("/proc/self/task").unwrap().count()

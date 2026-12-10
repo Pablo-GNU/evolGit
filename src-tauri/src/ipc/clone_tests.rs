@@ -596,6 +596,62 @@ fn one_destination_is_compared_the_way_its_own_filesystem_compares_names() {
     );
 }
 
+/// A destination inside a distribution is one destination however the same folder is
+/// spelled: either UNC host form, either case of the distribution's name, `.` and `..`
+/// components and a trailing separator all name it, while its own path keeps its case
+/// and another distribution is another destination (`D1`).
+#[test]
+fn a_distribution_destination_is_one_identity_however_it_is_spelled() {
+    let identity = |host: Host, parent: &str, folder: &str| {
+        let plan = ClonePlan::new(
+            "https://git.example.invalid/owner/repo.git",
+            PathBuf::from(parent),
+            folder,
+        )
+        .unwrap();
+        destination_identity(host, &plan)
+    };
+    let canonical = r"\\wsl.localhost\Debian\home\u\dev";
+    for host in [Host::Windows, Host::Linux] {
+        let one = identity(host, canonical, "repo");
+        let mut spellings: Vec<&str> = vec![
+            r"\\wsl$\Debian\home\u\dev",
+            r"\\wsl.localhost\debian\home\u\dev",
+            r"\\wsl$\debian\home\u\dev",
+            r"\\wsl.localhost\Debian\home\u\dev\",
+            r"\\wsl.localhost\Debian\home\u\dev/",
+            r"\\wsl.localhost\Debian\home\u\.\dev",
+            r"\\wsl.localhost\Debian\home\other\..\u\dev",
+            r"\\wsl.localhost\Debian\home\u\\dev",
+        ];
+        if host == Host::Windows {
+            // `//host/share` is a UNC path only on Windows.
+            spellings.push("//wsl.localhost/Debian/home/u/dev");
+            spellings.push("//wsl$/debian/home/./u/other/../dev/");
+        }
+        for spelling in spellings {
+            assert_eq!(
+                one,
+                identity(host, spelling, "repo"),
+                "{host:?}: {spelling}"
+            );
+        }
+        // The distribution's filesystem is case-sensitive, and another folder or
+        // another distribution is another destination.
+        assert_ne!(one, identity(host, canonical, "Repo"), "{host:?}");
+        assert_ne!(
+            one,
+            identity(host, r"\\wsl.localhost\Debian\home\u\other", "repo"),
+            "{host:?}"
+        );
+        assert_ne!(
+            one,
+            identity(host, r"\\wsl.localhost\Ubuntu\home\u\dev", "repo"),
+            "{host:?}"
+        );
+    }
+}
+
 #[test]
 fn a_destination_that_is_not_empty_is_refused_and_nothing_is_overwritten() {
     let fixture = Fixture::new();
@@ -1150,6 +1206,71 @@ mod distribution {
             cancel_clone(&state, started.operation_id),
             "unknown_operation",
         );
+    }
+
+    /// One clone at a time per destination, and a folder inside a distribution is one
+    /// destination however it is spelled: the other UNC host form, the case of the
+    /// distribution's name, a trailing separator and a `..` component all name the
+    /// running clone, so no second Git ever writes in it (`D1`).
+    #[test]
+    fn a_second_clone_into_a_distribution_folder_by_another_spelling_is_busy() {
+        let fixture = Fixture::new();
+        let pid_file = fixture.temp.0.join("git.pid");
+        let slow = slow_git(&fixture, &pid_file);
+        // The agent runs the stand-in Git first on its `PATH`: the clone never leaves
+        // the machine and stays running until Stop.
+        write_executable(
+            &fixture.temp.0.join("git"),
+            &format!(
+                "for arg in \"$@\"; do\n\
+                 \x20 case \"$arg\" in --version|version) echo 'git version 2.47.3'; exit 0;; esac\n\
+                 done\n\
+                 exec '{}' \"$@\"",
+                slow.display()
+            ),
+        );
+        let tools = tools_path(&fixture);
+        let state =
+            fixture.distribution_state(fixture.agent("agent.sh", None, Some(Path::new(&tools))));
+        let plan = fixture.distribution_plan("https://git.example.invalid/owner/repo.git", "repo");
+        let (started, receiver) = fixture.start(&state, plan).unwrap();
+        // Running once the agent streamed Git's first progress line.
+        loop {
+            match receiver.recv_timeout(TIMEOUT).unwrap() {
+                CloneEventDto::Phase { .. } => break,
+                CloneEventDto::Output { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        for parent in [
+            // A `..` component, the other host form and a trailing separator all name
+            // the folder the running clone writes in.
+            format!(
+                "{}\\up\\..",
+                wsl::unc("wsl.localhost", "Debian", &fixture.parent)
+            ),
+            wsl::unc("wsl$", "debian", &fixture.parent),
+            format!("{}\\", wsl::unc("wsl$", "Debian", &fixture.parent)),
+        ] {
+            assert_code(
+                fixture.start(
+                    &state,
+                    ClonePlanDto {
+                        parent,
+                        ..fixture
+                            .distribution_plan("https://git.example.invalid/owner/repo.git", "repo")
+                    },
+                ),
+                "clone_busy",
+            );
+        }
+        // One clone ran there, and Stop left nothing of it behind.
+        cancel_clone(&state, started.operation_id).unwrap();
+        assert!(matches!(
+            finish(&receiver).1,
+            CloneFinalDto::Cancelled { .. }
+        ));
+        assert!(!fixture.parent.join("repo").exists());
     }
 
     /// The `git` the agent finds first is the disposable one, and the real
