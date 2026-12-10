@@ -364,6 +364,12 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
     let config: serde_json::Value =
         serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     assert_eq!(config["app"]["withGlobalTauri"], false);
+    // The WebView is not a browser: its own accelerator keys (print, find, reload...) are off at the native level
+    // (WebView2 AreBrowserAcceleratorKeysEnabled); the UI cancels the same keys again in `ui/src/browser-keys.ts`.
+    assert_eq!(
+        config["app"]["windows"][0]["browserAcceleratorKeys"], false,
+        "the main window must disable the WebView's browser accelerator keys"
+    );
     assert!(config.get("plugins").is_none());
     let csp = config["app"]["security"]["csp"].as_str().unwrap();
     for required in [
