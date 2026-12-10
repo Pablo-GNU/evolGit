@@ -10,7 +10,6 @@ use evolgit_git::{
 };
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{self, Command, Output},
     sync::Once,
@@ -399,9 +398,12 @@ fn author_and_committer_sections_alone_are_enough() {
     );
 }
 
+#[cfg(unix)]
 /// Writes an executable script and returns once the kernel accepts exec'ing it
 /// (a fork in another test thread can hold the write fd open: ETXTBSY).
 fn write_executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
     let mut staging = path.as_os_str().to_owned();
     staging.push(".staging");
     let staging = PathBuf::from(staging);
@@ -423,6 +425,7 @@ fn write_executable(path: &Path, body: &str) {
     panic!("{path:?} is still busy for writing after 10 s");
 }
 
+#[cfg(unix)]
 #[test]
 fn effective_identity_honours_the_identity_environment_variables() {
     let temp = TempDir::new();

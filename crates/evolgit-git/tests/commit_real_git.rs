@@ -4,7 +4,7 @@
 
 use evolgit_git::{
     CancelToken, CoAuthor, CommitError, CommitMode, CommitOutcome, CommitPlan, CommitRunner,
-    CommitStatus, GitError, PlanError, Signing,
+    CommitStatus, GitError, PlanError,
 };
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
@@ -543,6 +543,7 @@ fn missing_git_and_empty_directory_are_typed_errors() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use evolgit_git::Signing;
     use std::os::unix::fs::PermissionsExt;
 
     pub fn hook(repo: &Path, name: &str, body: &str) {
