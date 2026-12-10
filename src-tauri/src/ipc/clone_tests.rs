@@ -718,6 +718,79 @@ fn a_missing_native_parent_is_one_identity_however_it_is_spelled() {
     );
 }
 
+/// A Windows spelling of a missing parent is one destination only on a Windows host:
+/// there `\` is a separator and a drive is a root, so `C:\dev` and `C:/dev` are one
+/// folder however its name is cased. On a Linux host they are two folders, and a clone
+/// into one must not answer `clone_busy` for the other (`T7`, `T8`).
+#[test]
+fn a_windows_spelling_of_a_missing_parent_is_folded_only_on_windows() {
+    let identity = |host: Host, parent: &str| {
+        let plan = ClonePlan::new(
+            "https://git.example.invalid/owner/repo.git",
+            PathBuf::from(parent),
+            "repo",
+        )
+        .unwrap();
+        destination_identity(host, &plan)
+    };
+    // Windows: both separators, the drive's case and the name's case name one
+    // destination.
+    assert_eq!(
+        identity(Host::Windows, r"C:\evolgit-probe\missing"),
+        identity(Host::Windows, "C:/evolgit-probe/missing")
+    );
+    assert_eq!(
+        identity(Host::Windows, r"c:\evolgit-probe\missing"),
+        identity(Host::Windows, "C:/evolgit-probe/missing")
+    );
+    // Linux: a backslash is part of a name, so those are two folders and neither
+    // blocks the other.
+    assert_ne!(
+        identity(Host::Linux, r"C:\evolgit-probe\missing"),
+        identity(Host::Linux, "C:/evolgit-probe/missing")
+    );
+    assert_ne!(
+        identity(Host::Linux, r"c:\evolgit-probe\missing"),
+        identity(Host::Linux, "C:/evolgit-probe/missing")
+    );
+    // The missing-parent normalisation of each host's own rules is unchanged.
+    assert_eq!(
+        identity(Host::Linux, "/missing/x/.."),
+        identity(Host::Linux, "/missing")
+    );
+    assert_eq!(
+        identity(Host::Windows, r"C:\missing\x\.."),
+        identity(Host::Windows, r"C:\missing")
+    );
+}
+
+/// A destination whose parent is missing is still one destination however it is
+/// spelled: a `..` in the middle of the typed name names the running clone, so no
+/// second Git writes into it (`T7`, `T8`).
+#[test]
+fn a_missing_parent_spelled_with_a_dot_dot_is_the_running_destination() {
+    let fixture = Fixture::new();
+    let pid_file = fixture.temp.0.join("git.pid");
+    let state = fixture.state(&slow_git(&fixture, &pid_file));
+    let missing = fixture.parent.join("missing");
+    let plan = |parent: &Path| ClonePlanDto {
+        parent: path_string(parent),
+        ..fixture.plan("https://git.example.invalid/owner/repo.git", "repo")
+    };
+    let (first, receiver) = fixture.start(&state, plan(&missing)).unwrap();
+    receiver.recv_timeout(TIMEOUT).unwrap();
+    assert_code(
+        fixture.start(&state, plan(&missing.join("x").join(".."))),
+        "clone_busy",
+    );
+    cancel_clone(&state, first.operation_id).unwrap();
+    while let Ok(event) = receiver.recv_timeout(TIMEOUT) {
+        if matches!(event, CloneEventDto::Finished { .. }) {
+            break;
+        }
+    }
+}
+
 #[test]
 fn a_destination_that_is_not_empty_is_refused_and_nothing_is_overwritten() {
     let fixture = Fixture::new();
@@ -1012,6 +1085,38 @@ fn a_plan_git_cannot_run_starts_nothing() {
         assert_code(fixture.start(&state, plan), expected);
     }
     assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 0);
+}
+
+/// A plain UNC parent keeps the strict rule of slice 1: a repeated separator before
+/// the share's name is not an absolute path, so the clone is refused in the same
+/// words as before and Git never runs. Only the WSL hosts tolerate the doubled
+/// separator (`T7`, `T8`).
+#[test]
+fn a_plain_unc_parent_with_a_doubled_separator_is_refused_before_git_runs() {
+    let fixture = Fixture::new();
+    let (program, marker) = marker_git(&fixture);
+    let state = fixture.state(&program);
+    for parent in [
+        r"\\server\\share\missing",
+        r"\\server\\share",
+        r"\\server\\\share\missing",
+    ] {
+        let refused = fixture
+            .start(
+                &state,
+                ClonePlanDto {
+                    parent: parent.into(),
+                    ..fixture.plan("https://git.example.invalid/owner/repo.git", "repo")
+                },
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "invalid_clone_plan", "{parent:?}");
+        assert_eq!(
+            refused.message, "The destination parent must be an absolute path",
+            "{parent:?}"
+        );
+    }
+    assert!(!marker.exists());
 }
 
 #[test]

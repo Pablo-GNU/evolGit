@@ -451,6 +451,26 @@ fn a_recent_list_that_cannot_be_written_never_fails_an_open() {
     assert_eq!(fs::read_to_string(&blocked).unwrap(), "not a directory");
 }
 
+/// A plain UNC share keeps slice 1's strict rule: a repeated separator before the
+/// share's name is not an absolute path, so Open refuses it in the same words as
+/// before and never reads it natively (`T7`, `T8`).
+#[test]
+fn opening_a_plain_unc_path_with_a_doubled_separator_is_refused_as_before() {
+    let state = AppState::default();
+    for path in [
+        r"\\server\\share\repo",
+        r"\\server\\share",
+        r"\\server\\\share\repo",
+    ] {
+        let refused = open_repository(&state, path.into()).unwrap_err();
+        assert_eq!(refused.code, "invalid_path", "{path:?}");
+        assert_eq!(
+            refused.message, "Invalid path: expected an absolute Unix, drive, or UNC path",
+            "{path:?}"
+        );
+    }
+}
+
 #[test]
 fn maps_validation_and_core_errors() {
     let temp = TempDir::new();

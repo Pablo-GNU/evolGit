@@ -47,7 +47,7 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
         if is_drive_absolute(drive) {
             return Ok(InputPath(drive.into()));
         }
-    } else if path.starts_with('/') || is_drive_absolute(path) || unc_share(path).is_some() {
+    } else if path.starts_with('/') || is_drive_absolute(path) || is_unc(path) {
         return Ok(InputPath(path.into()));
     }
 
@@ -116,7 +116,7 @@ pub fn route_location_on(
     path: &str,
     enabled_distros: &[String],
 ) -> Result<Route, CoreError> {
-    if host == Host::Windows && path.starts_with('/') && unc_share(path).is_none() {
+    if host == Host::Windows && path.starts_with('/') && !is_unc(path) {
         return Err(CoreError::LinuxPathOnWindows { path: path.into() });
     }
     Ok(route(host, path, enabled_distros))
@@ -164,9 +164,25 @@ fn is_drive_absolute(path: &str) -> bool {
     )
 }
 
+/// Whether `path` names a UNC share: a host and a share after its leading `\\` or
+/// `//`. It is a share only where both are there, so `\\server\\share` (an empty
+/// share) is not one, as in slice 1. A repeated separator after the host is tolerated
+/// only where it names the same path — the WSL hosts
+/// ([`wsl_unc_parts`], `T7`, `T8`).
+fn is_unc(path: &str) -> bool {
+    unc_share(path).is_some() || wsl_unc_parts(path).is_some()
+}
+
+/// A UNC path's host and share, as typed: `\\host\share` and `//host/share`. An empty
+/// field is not filled by the next one, so a repeated separator before the share's
+/// name is not that share.
 fn unc_share(path: &str) -> Option<(&str, &str)> {
-    let mut fields = unc_fields(path)?;
-    Some((fields.next()?, fields.next()?))
+    let prefix = path
+        .strip_prefix(r"\\")
+        .or_else(|| path.strip_prefix("//"))?;
+    let mut fields = prefix.split(['\\', '/']);
+    let (host, share) = (fields.next()?, fields.next()?);
+    (!host.is_empty() && !share.is_empty()).then_some((host, share))
 }
 
 /// A WSL UNC path's distribution and the segments of its path inside that

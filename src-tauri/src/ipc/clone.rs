@@ -149,7 +149,7 @@ pub(super) fn destination_identity(host: Host, plan: &ClonePlan) -> PathBuf {
     }
     let identity = match fs::canonicalize(&plan.parent) {
         Ok(parent) => parent.join(&plan.folder),
-        Err(_) => lexical_identity(&plan.destination()),
+        Err(_) => lexical_identity(host, &plan.destination()),
     };
     if names_ignore_case(host, &identity) {
         PathBuf::from(identity.to_string_lossy().to_lowercase())
@@ -208,18 +208,26 @@ fn is_drive_path(text: &str) -> bool {
 }
 
 /// The lexical identity of a native destination whose parent cannot be
-/// canonicalised: [`linux_side_path`]'s rules — `/` separators, no empty, `.` or
-/// `..` component and no trailing separator — with the path's root kept (a drive, a
-/// UNC share, or the leading separator), so `/dev` and `C:/dev` never become one
-/// destination. Nothing on the filesystem is consulted, because the destination may
-/// not exist yet, so `…/missing` and `…/missing/x/..` are one identity.
-fn lexical_identity(path: &Path) -> PathBuf {
+/// canonicalised: [`linux_side_path`]'s rules — no empty, `.` or `..` component and no
+/// trailing separator — with the path's root kept (a drive, a UNC share, or the
+/// leading separator), so `/dev` and `C:/dev` never become one destination. Nothing on
+/// the filesystem is consulted, because the destination may not exist yet, so
+/// `…/missing` and `…/missing/x/..` are one identity. Each host's own path rules decide
+/// what a separator is and what a root is: only a Windows host reads `\` as a
+/// separator and a drive or a `\\host\share` as a root, so `C:\dev` and `C:/dev` are
+/// one Windows folder and two Linux ones (`T7`, `T8`).
+fn lexical_identity(host: Host, path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
+    let separators: &[char] = if host == Host::Windows {
+        &['\\', '/']
+    } else {
+        &['/']
+    };
     let fields: Vec<&str> = text
-        .split(['\\', '/'])
+        .split(separators)
         .filter(|field| !field.is_empty())
         .collect();
-    let (root, root_fields) = lexical_root(&text, &fields);
+    let (root, root_fields) = lexical_root(host, &text, &fields);
     let mut segments: Vec<&str> = Vec::new();
     for segment in &fields[root_fields..] {
         match *segment {
@@ -242,7 +250,18 @@ fn lexical_identity(path: &Path) -> PathBuf {
 
 /// The root of a native path and how many of its leading components belong to it: a
 /// `..` never removes them, so two drives or two shares never become one destination.
-fn lexical_root(text: &str, fields: &[&str]) -> (String, usize) {
+fn lexical_root(host: Host, text: &str, fields: &[&str]) -> (String, usize) {
+    if host != Host::Windows {
+        // One filesystem, one root: a leading `/`, and nothing a Windows path adds.
+        return (
+            if text.starts_with('/') {
+                "/".to_string()
+            } else {
+                String::new()
+            },
+            0,
+        );
+    }
     match fields.first() {
         Some(drive) if is_drive_path(text) => (drive.to_string(), 1),
         _ if (text.starts_with(r"\\") || text.starts_with("//")) && fields.len() >= 2 => {

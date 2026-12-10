@@ -41,6 +41,38 @@ fn rejects_empty_relative_and_nul_paths() {
     }
 }
 
+/// A plain UNC share keeps the strict rule of slice 1: a repeated separator before
+/// the share's name is not the path it spells, and the refusal says the same words
+/// as before. Only the WSL hosts tolerate it
+/// (`a_doubled_separator_after_a_wsl_host_is_still_a_wsl_unc_path`, `T7`, `T8`).
+#[test]
+fn a_plain_unc_share_does_not_tolerate_a_doubled_separator() {
+    for path in [
+        r"\\server\\share\repo",
+        r"\\server\\share",
+        r"\\server\\\share\repo",
+        r"\\server/\share\repo",
+    ] {
+        let error = parse_input_path(path).expect_err(path);
+        assert!(
+            error
+                .to_string()
+                .contains("expected an absolute Unix, drive, or UNC path"),
+            "{path:?}: {error}"
+        );
+        // What it is has not changed: still a plain UNC path, never a distribution's.
+        assert_eq!(
+            classify_location_on(Host::Windows, path),
+            LocationKind::OtherUnc,
+            "{path:?}"
+        );
+    }
+    // The share itself is still accepted in every spelling that has one.
+    for path in [r"\\server\share\repo", r"\\server\share"] {
+        assert_eq!(parse_input_path(path).unwrap().as_str(), path);
+    }
+}
+
 #[test]
 fn classifies_native_unc_wsl_and_windows_mounts() {
     for path in [
@@ -100,6 +132,30 @@ fn classifies_native_unc_wsl_and_windows_mounts() {
             LocationKind::WindowsMountedInWsl,
             "{path:?}"
         );
+    }
+}
+
+/// A server that only looks like the WSL ones, and a path with no distribution
+/// name, stay plain UNC paths: the two exact host names and a following component
+/// decide, never a prefix (`T7`, `T8`).
+#[test]
+fn a_host_that_only_looks_like_wsl_is_not_a_distribution() {
+    for host in [Host::Windows, Host::Linux] {
+        for path in [
+            r"\\wsl.localhostX\Debian\home",
+            r"\\server\wsl.localhost\Debian\home",
+            r"\\wsl.localhost\",
+            r"\\wsl.localhost",
+            r"\\wsl$",
+        ] {
+            assert!(
+                !matches!(
+                    classify_location_on(host, path),
+                    LocationKind::WslUnc { .. }
+                ),
+                "{host:?} {path:?}"
+            );
+        }
     }
 }
 
