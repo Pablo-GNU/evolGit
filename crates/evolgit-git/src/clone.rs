@@ -5,7 +5,7 @@
 //! described from the filesystem, never from Git's word. The whole invocation
 //! is one argument array ([`CloneRunner::argv`]):
 //!
-//! `git -c color.ui=false --no-pager -C <parent> clone --progress -- <url> <folder>`
+//! `git -c color.ui=false -c credential.interactive=never --no-pager -C <parent> clone --progress -- <url> <folder>`
 //!
 //! Nothing is ever passed through a shell, and `--` ends the options so neither
 //! the URL nor the folder name can be read as an option.
@@ -35,33 +35,24 @@
 //!
 //! - `GIT_TERMINAL_PROMPT=0`: a missing credential fails at once instead of
 //!   waiting for a terminal nobody can answer ([`CloneFailure::Authentication`]).
+//!   `credential.interactive=never` and `GCM_INTERACTIVE=never` keep credential
+//!   helpers from opening a window, without disabling stored credentials.
 //! - `LC_ALL=C`, `LANG=C`: the progress lines and the failure texts are parsed,
 //!   so Git must print the English text. This is the one place where the crate
 //!   overrides the caller's locale (the commit path keeps it, because nothing
 //!   there reads Git's text).
 //! - The variables that would point Git at another repository, index or pager
 //!   are removed ([`crate::runner`]).
-//! - SSH: `ssh` asks for a passphrase or a password on the terminal it inherits,
-//!   and a desktop app that was started from a terminal has one, so an ssh
-//!   clone would hang. `GIT_SSH_COMMAND=ssh -o BatchMode=yes` stops that; it is
-//!   set only when the environment does not set `GIT_SSH_COMMAND` or `GIT_SSH`
-//!   itself, because the user's own ssh command is never replaced. The trade-off
-//!   is written down here: Git runs that string through a shell, so the string is
-//!   a constant of ours with no user text in it; the user's `ssh_config` (host
-//!   blocks, `IdentityFile`, `ProxyCommand`, ports) still applies because the
-//!   program is the environment's own `ssh`; and Git's precedence means a
-//!   `core.sshCommand` from configuration is superseded by it. Validating the
-//!   host key before the clone starts ([`CloneStatus::HostKeyRequired`]) is what
-//!   keeps that from weakening trust.
 //!
 //! ## Host keys
 //!
-//! An SSH source is checked with the [`crate::ssh`] module before Git is
-//! started: an unknown host key ([`CloneStatus::HostKeyRequired`]) or one that
-//! changed ([`CloneStatus::HostKeyChanged`]) ends the operation with the report
-//! the screen needs, and `git clone` never runs. A known key proceeds. A
-//! failure to inspect is [`CloneError::Ssh`]: it is reported, never ignored,
-//! because a clone that cannot be checked must not silently proceed.
+//! Managed SSH clones use one resolved OpenSSH executable for their config probe
+//! and for Git. Unknown keys require review; changed keys are never accepted.
+//! If GIT_SSH_COMMAND, GIT_SSH or core.sshCommand is configured, only the user's
+//! SSH command can decide trust. EvolGit does not inspect or write a different
+//! store; trust must be established outside the app if that command rejects it.
+//! Conditional Git includes are also treated as user-managed: Git can evaluate
+//! them differently once the new repository exists.
 //!
 //! ## Progress and Stop
 //!
@@ -87,17 +78,23 @@
 mod progress;
 #[cfg(test)]
 mod tests;
+mod trust;
 
 use crate::{
-    runner::{remove_repository_environment, GitError},
-    ssh::{HostKeyReport, HostKeyState, SshError, SshHostKeys, SshRemote},
+    runner::{self, remove_repository_environment, GitError},
+    ssh::{
+        self, Acceptance, AcceptedKey, HostKeyReport, HostKeyState, SshError, SshHostKeys,
+        SshRemote,
+    },
     stream::{self, CancelToken, Exit, OutputChunk, OutputStream, RetainedOutput},
 };
 use std::{
     ffi::OsString,
     fmt, fs, io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
 };
 
 /// How a clone source is reached.
@@ -374,6 +371,8 @@ pub enum CloneFailure {
     DestinationExists,
     /// The host key is unknown or differs, as Git sees it.
     HostKey,
+    /// The user's SSH command refused the host key; only it manages trust.
+    ExternalHostTrust,
     /// Git failed for another reason; its output is in the outcome.
     Other,
 }
@@ -387,6 +386,7 @@ impl CloneFailure {
             Self::NotFound => "not_found",
             Self::DestinationExists => "destination_exists",
             Self::HostKey => "host_key",
+            Self::ExternalHostTrust => "external_host_trust",
             Self::Other => "other",
         }
     }
@@ -507,10 +507,6 @@ enum Before {
     Empty,
 }
 
-/// `GIT_SSH_COMMAND` value that stops ssh from prompting. A constant: Git runs
-/// it through a shell, so no user text may ever be part of it.
-const SSH_BATCH_MODE: &str = "ssh -o BatchMode=yes";
-
 /// Runs `git clone` for a [`ClonePlan`].
 #[derive(Clone, Debug)]
 pub struct CloneRunner {
@@ -518,6 +514,7 @@ pub struct CloneRunner {
     retained_limit: usize,
     kill_program: PathBuf,
     host_keys: SshHostKeys,
+    trust: Arc<trust::Reviews>,
 }
 
 impl Default for CloneRunner {
@@ -532,6 +529,7 @@ impl Default for CloneRunner {
             })
             .into(),
             host_keys: SshHostKeys::new(),
+            trust: Arc::default(),
         }
     }
 }
@@ -565,14 +563,22 @@ impl CloneRunner {
     /// through IPC.
     pub fn with_host_keys(mut self, host_keys: SshHostKeys) -> Self {
         self.host_keys = host_keys;
+        self.trust = Arc::default();
         self
     }
 
     /// The full argument array, without the program.
     pub fn argv(&self, plan: &ClonePlan) -> Vec<OsString> {
-        let mut argv: Vec<OsString> = ["-c", "color.ui=false", "--no-pager", "-C"]
-            .map(OsString::from)
-            .into();
+        let mut argv: Vec<OsString> = [
+            "-c",
+            "color.ui=false",
+            "-c",
+            "credential.interactive=never",
+            "--no-pager",
+            "-C",
+        ]
+        .map(OsString::from)
+        .into();
         argv.push(plan.parent.clone().into());
         argv.extend(["clone", "--progress", "--"].map(OsString::from));
         argv.push(plan.source.url.clone().into());
@@ -580,21 +586,99 @@ impl CloneRunner {
         argv
     }
 
-    /// The child to run: the argv, the locale its own text is parsed in, no
-    /// credential prompts, and no inherited repository variables. The child has
-    /// no TTY: stdin is a pipe that is closed at once.
-    fn command(&self, plan: &ClonePlan) -> Command {
+    /// The environment is shared by the clone and the probe of Git's SSH settings.
+    fn git(&self) -> Command {
         let mut command = Command::new(&self.program);
         command
-            .args(self.argv(plan))
             .env("LC_ALL", "C")
             .env("LANG", "C")
-            .env("GIT_TERMINAL_PROMPT", "0");
-        if plan.source.transport == Transport::Ssh && ssh_prompting_is_allowed() {
-            command.env("GIT_SSH_COMMAND", SSH_BATCH_MODE);
-        }
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never");
         remove_repository_environment(&mut command);
         command
+    }
+
+    fn has_custom_ssh(&self, destination: &Path, parent: &Path) -> Result<bool, CloneError> {
+        if custom_ssh_environment() {
+            return Ok(true);
+        }
+        // Do not discover some other repository around the clone's parent.
+        // Git needs the probe path's immediate parent to exist to evaluate
+        // includeIf.gitdir. Point it at the first missing path that clone
+        // will create, without creating anything to probe it.
+        let git_dir = std::path::absolute(destination.join(".git"))
+            .map_err(|error| CloneError::Ssh(error.into()))?;
+        let git_dir = git_dir
+            .ancestors()
+            .find(|path| path.parent().is_some_and(Path::is_dir))
+            .ok_or(CloneError::Ssh(SshError::ReviewStale))?;
+        let probe = |args: &[&str]| {
+            let mut command = self.git();
+            command
+                .arg("-C")
+                .arg(existing_parent(parent))
+                .arg("--git-dir")
+                .arg(git_dir)
+                .arg("config")
+                .args(args)
+                // git config (unlike git clone) honours this deprecated override.
+                .env_remove("GIT_CONFIG")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            let (status, output) =
+                runner::process::run(&mut command, Duration::from_secs(5), 64 * 1024)
+                    .map_err(CloneError::Git)?;
+            match status.code() {
+                Some(0) => Ok(true),
+                Some(1) if output.stderr.is_empty() && output.stdout.is_empty() => Ok(false),
+                code => Err(CloneError::Ssh(SshError::ToolFailed {
+                    tool: "git config".into(),
+                    code,
+                    stderr: "Could not determine whether Git uses a custom SSH command".into(),
+                })),
+            }
+        };
+        // A read-only probe cannot create the future .git directory to make
+        // Git evaluate conditional includes exactly as clone does. Do not
+        // override the transport or offer acceptance if one could apply.
+        Ok(probe(&["--get", "core.sshCommand"])?
+            || probe(&["--name-only", "--get-regexp", r"^includeif\..*\.path$"])?)
+    }
+
+    /// Accept only a reviewed key in the same store. A custom Git SSH command
+    /// owns its trust decisions; we never write to a guessed store for it.
+    pub fn accept_host_key(
+        &self,
+        remote: &SshRemote,
+        key: &AcceptedKey,
+    ) -> Result<Acceptance, SshError> {
+        if custom_ssh_environment() {
+            return Err(SshError::ExternalTrustRequired);
+        }
+        self.trust.accept(remote, key, |review, allow_write| {
+            Self::destination_before(&review.destination).map_err(|_| SshError::ReviewStale)?;
+            if self
+                .has_custom_ssh(&review.destination, &review.parent)
+                .map_err(|_| SshError::ReviewStale)?
+            {
+                return Err(SshError::ExternalTrustRequired);
+            }
+            let config = self.host_keys.clone_config(
+                &review.remote,
+                review.explicit_port,
+                existing_parent(&review.parent),
+            )?;
+            if config != review.config {
+                return Err(SshError::ReviewStale);
+            }
+            self.host_keys.accept_config(&config, key, allow_write)
+        })
     }
 
     /// Runs the clone, delivering output and phases to `on_event` as they
@@ -608,28 +692,56 @@ impl CloneRunner {
     ) -> Result<CloneOutcome, CloneError> {
         let destination = plan.destination();
         let before = Self::destination_before(&destination)?;
-        // The host key comes first: nothing is created on disk for a host this
-        // environment has never trusted.
+        let mut command = self.git();
+        command.args(self.argv(plan));
+        let mut custom_ssh = false;
+        // The host key comes first on the managed path: nothing is created for
+        // a host this environment has never trusted.
         if let Some(remote) = &plan.source.ssh {
-            let report = self.host_keys.inspect(remote).map_err(CloneError::Ssh)?;
-            let status = match report.state {
-                HostKeyState::Known => None,
-                HostKeyState::Unknown => Some(CloneStatus::HostKeyRequired { report }),
-                HostKeyState::Changed => Some(CloneStatus::HostKeyChanged { report }),
-            };
-            if let Some(status) = status {
-                return Ok(CloneOutcome {
-                    plan: plan.clone(),
-                    status,
-                    destination,
-                    disk: match before {
-                        Before::Absent => DestinationAfter::Nothing,
-                        Before::Empty => DestinationAfter::EmptyDirectory,
-                    },
-                    phases: Vec::new(),
-                    output: RetainedOutput::default(),
-                    cancel_incomplete: false,
-                });
+            custom_ssh = self.has_custom_ssh(&destination, &plan.parent)?;
+            if !custom_ssh {
+                let ssh_command = self.host_keys.clone_command().map_err(CloneError::Ssh)?;
+                let explicit_port = ssh::explicit_port(&plan.source.url);
+                let config = self
+                    .host_keys
+                    .clone_config(remote, explicit_port, existing_parent(&plan.parent))
+                    .map_err(CloneError::Ssh)?;
+                let report = self
+                    .host_keys
+                    .inspect_config(remote, &config)
+                    .map_err(CloneError::Ssh)?;
+                if report.state != HostKeyState::Known {
+                    self.trust.record(
+                        &report,
+                        trust::Context {
+                            parent: plan.parent.clone(),
+                            destination: destination.clone(),
+                            remote: remote.clone(),
+                            explicit_port,
+                            config,
+                        },
+                    );
+                    let status = if report.state == HostKeyState::Changed {
+                        CloneStatus::HostKeyChanged { report }
+                    } else {
+                        CloneStatus::HostKeyRequired { report }
+                    };
+                    return Ok(CloneOutcome {
+                        plan: plan.clone(),
+                        status,
+                        destination,
+                        disk: match before {
+                            Before::Absent => DestinationAfter::Nothing,
+                            Before::Empty => DestinationAfter::EmptyDirectory,
+                        },
+                        phases: Vec::new(),
+                        output: RetainedOutput::default(),
+                        cancel_incomplete: false,
+                    });
+                }
+                command
+                    .env("GIT_SSH_COMMAND", ssh_command)
+                    .env("GIT_SSH_VARIANT", "ssh");
             }
         }
         fs::create_dir_all(&plan.parent).map_err(|error| CloneError::Destination {
@@ -641,7 +753,7 @@ impl CloneRunner {
         let mut parser = progress::Parser::new();
         let mut log = PhaseLog::default();
         let (exit, output, cancel_incomplete) = stream::run(
-            self.command(plan),
+            command,
             Vec::new(),
             cancel,
             self.retained_limit,
@@ -666,10 +778,17 @@ impl CloneRunner {
             Exit::Cancelled => CloneStatus::Cancelled,
             Exit::CancelIncomplete => CloneStatus::CancelIncomplete,
             Exit::Exited(status) if status.success() => CloneStatus::Cloned,
-            Exit::Exited(status) => CloneStatus::Failed {
-                failure: classify(&output.stderr),
-                code: status.code(),
-            },
+            Exit::Exited(status) => {
+                let failure = classify(&output.stderr);
+                CloneStatus::Failed {
+                    failure: if custom_ssh && failure == CloneFailure::HostKey {
+                        CloneFailure::ExternalHostTrust
+                    } else {
+                        failure
+                    },
+                    code: status.code(),
+                }
+            }
         };
         // Only a finished clone keeps what is on disk; anything else is returned
         // to how it was, so a retry does not meet a non-empty folder.
@@ -843,9 +962,14 @@ fn classify(stderr: &[u8]) -> CloneFailure {
     }
 }
 
-/// Whether this environment leaves ssh free to prompt: it does when neither
-/// `GIT_SSH_COMMAND` nor `GIT_SSH` is set, because then the user's own command
-/// would be replaced by ours.
-fn ssh_prompting_is_allowed() -> bool {
-    std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none()
+fn custom_ssh_environment() -> bool {
+    std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some()
+}
+
+/// A missing parent must not be created before host-key review.
+fn existing_parent(parent: &Path) -> &Path {
+    parent
+        .ancestors()
+        .find(|path| path.is_dir())
+        .unwrap_or_else(|| Path::new("."))
 }

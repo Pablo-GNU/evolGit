@@ -42,7 +42,7 @@ impl TempDir {
             process::id()
         ));
         fs::create_dir_all(path.join("home")).unwrap();
-        fs::create_dir_all(path.join("bin")).unwrap();
+        fs::create_dir_all(path.join("bin with spaces")).unwrap();
         Self(path)
     }
 
@@ -51,7 +51,7 @@ impl TempDir {
     }
 
     fn bin(&self) -> PathBuf {
-        self.0.join("bin")
+        self.0.join("bin with spaces")
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -97,7 +97,10 @@ fn write_executable(path: &Path, body: &str) {
 /// A stand-in Git that runs `body` instead of cloning.
 fn fake_git(dir: &TempDir, name: &str, body: &str) -> PathBuf {
     let program = dir.bin().join(name);
-    write_executable(&program, body);
+    write_executable(
+        &program,
+        &format!("case \"$*\" in *' config --'*) exit 1;; esac\n{body}"),
+    );
     program
 }
 
@@ -689,7 +692,12 @@ fn the_child_gets_no_prompts_and_the_locale_its_text_is_parsed_in() {
     let program = fake_git(
         &temp,
         "git-env",
-        &format!("env > '{}'\nexit 128", dump.display()),
+        &format!(
+            "printf '%s\\n' \"$@\"\nfor key in GIT_TERMINAL_PROMPT LC_ALL LANG GCM_INTERACTIVE; do\n\
+               printf '%s=%s\\n' \"$key\" \"$(printenv \"$key\")\"\n\
+             done > '{}'\nexit 128",
+            dump.display()
+        ),
     );
     let runner = CloneRunner::new().with_program(program.clone());
     let plan = ClonePlan::new(
@@ -699,8 +707,26 @@ fn the_child_gets_no_prompts_and_the_locale_its_text_is_parsed_in() {
     )
     .unwrap();
 
-    let _ = runner.clone(&plan, &CancelToken::new(), |_| {}).unwrap();
+    let outcome = runner.clone(&plan, &CancelToken::new(), |_| {}).unwrap();
+    assert_eq!(
+        outcome.status,
+        CloneStatus::Failed {
+            failure: CloneFailure::Other,
+            code: Some(128)
+        }
+    );
+    let argv = String::from_utf8_lossy(&outcome.output.stdout);
+    assert!(
+        argv.contains("-c\ncredential.interactive=never\n"),
+        "{argv}"
+    );
+    assert!(outcome.output.stderr.is_empty());
+    assert!(!plan.destination().exists());
     let env = fs::read_to_string(&dump).unwrap();
+    assert!(
+        env.lines().any(|line| line == "GCM_INTERACTIVE=never"),
+        "{env}"
+    );
     assert!(env.contains("GIT_TERMINAL_PROMPT=0"), "{env}");
     assert!(env.contains("LC_ALL=C"), "{env}");
     assert!(env.contains("LANG=C"), "{env}");
@@ -716,10 +742,20 @@ fn an_ssh_clone_asks_ssh_not_to_prompt_unless_the_user_set_their_own_command() {
         &[presented_line(&host_key)],
     );
     let dump = temp.path("env.txt");
+    let expected = format!(
+        "'{}' -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no",
+        temp.bin().join("ssh").display()
+    );
     let program = fake_git(
         &temp,
         "git-env",
-        &format!("env > '{}'\nexit 128", dump.display()),
+        &format!(
+            "printf '%s\\n' \"GIT_TERMINAL_PROMPT=$GIT_TERMINAL_PROMPT\" > '{}'\n\
+             if [ \"$GIT_SSH_COMMAND\" = \"{}\" ]; then echo managed >> '{}'; fi\nexit 128",
+            dump.display(),
+            expected,
+            dump.display()
+        ),
     );
     let runner = CloneRunner::new()
         .with_program(program)
@@ -729,19 +765,14 @@ fn an_ssh_clone_asks_ssh_not_to_prompt_unless_the_user_set_their_own_command() {
     let _ = runner.clone(&plan, &CancelToken::new(), |_| {}).unwrap();
     let env = fs::read_to_string(&dump).unwrap();
     let own_command = env::var_os("GIT_SSH_COMMAND").is_some() || env::var_os("GIT_SSH").is_some();
-    if own_command {
-        // The user's own ssh command is never replaced.
-        assert!(
-            !env.contains("GIT_SSH_COMMAND=ssh -o BatchMode=yes"),
-            "{env}"
-        );
-    } else {
-        assert!(
-            env.contains("GIT_SSH_COMMAND=ssh -o BatchMode=yes"),
-            "{env}"
-        );
-    }
-    assert!(env.contains("GIT_TERMINAL_PROMPT=0"), "{env}");
+    assert_eq!(
+        env,
+        if own_command {
+            "GIT_TERMINAL_PROMPT=0\n"
+        } else {
+            "GIT_TERMINAL_PROMPT=0\nmanaged\n"
+        }
+    );
 }
 
 /// The SHA-256 fingerprint the real `ssh-keygen` reports for a `type base64` line.

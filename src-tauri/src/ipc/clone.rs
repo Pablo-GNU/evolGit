@@ -567,11 +567,10 @@ pub fn accept_host_key(
             // refused) exactly as the clone's own source was, never trusted as typed.
             let url = format!("ssh://[{host}]:{port}/");
             let remote = SshRemote::parse(&url).map_err(IpcError::from)?;
-            return Ok(AcceptHostKeyDto::of(
-                state
-                    .host_keys
-                    .accept(&remote, &AcceptedKey::new(key_type, fingerprint_sha256)),
-            ));
+            return Ok(AcceptHostKeyDto::of(state.clone_runner.accept_host_key(
+                &remote,
+                &AcceptedKey::new(key_type, fingerprint_sha256),
+            )));
         }
         EnvironmentDto::Wsl { distro } => distro,
     };

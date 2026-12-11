@@ -17,7 +17,7 @@
 //! Output remains byte-oriented.
 
 mod commit_context;
-mod process;
+pub(crate) mod process;
 #[cfg(test)]
 mod tests;
 

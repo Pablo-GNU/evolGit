@@ -98,6 +98,8 @@ it("explains each clone error with its own title and next step", () => {
     clone_host_key_unknown: ["Git does not trust this host key", /fingerprint|confirmed this host's key/i],
     clone_host_key_changed: ["The host key changed", /never replaces it.*nothing was written/i],
     clone_host_key_check_failed: ["The host key could not be checked", /ssh and ssh-keyscan are installed and usable there.*nothing was cloned/i],
+    clone_host_key_external_trust_required: ["Trust this host outside EvolGit", /configured ssh.*verify.*retry/i],
+    clone_host_key_review_stale: ["The host-key review is out of date", /retry the clone.*review.*again/i],
     clone_host_key_fingerprint_mismatch: ["The host key is not the one you saw", /differs from the fingerprint you accepted.*nothing was written/i],
     clone_host_key_write_failed: ["The host key could not be saved", /known_hosts.*permissions.*accept the key again/i],
   } as const;

@@ -168,6 +168,14 @@
     "message": "OpenSSH tool not found: ssh-keyscan"
   },
   {
+    "code": "clone_host_key_external_trust_required",
+    "message": "EvolGit cannot determine Git's SSH trust store. Verify and trust this host outside EvolGit, then retry the clone."
+  },
+  {
+    "code": "clone_host_key_review_stale",
+    "message": "The host-key review no longer identifies one SSH trust store. Retry the clone to review the key again."
+  },
+  {
     "code": "clone_host_key_fingerprint_mismatch",
     "message": "The key presented now does not match the accepted fingerprint SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n (presented: [\"SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x\"])"
   },

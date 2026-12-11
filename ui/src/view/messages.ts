@@ -178,6 +178,14 @@ const messages: Record<string, Entry> = {
     title: "The host key could not be checked",
     hint: "EvolGit could not read the presented key with this environment's own OpenSSH tools. Check that ssh and ssh-keyscan are installed and usable there; nothing was cloned.",
   }),
+  clone_host_key_external_trust_required: () => ({
+    title: "Trust this host outside EvolGit",
+    hint: "Use Git’s configured SSH command to verify and trust the host outside EvolGit, then retry the clone.",
+  }),
+  clone_host_key_review_stale: () => ({
+    title: "The host-key review is out of date",
+    hint: "Retry the clone to review the fingerprint again. If separate reviews conflict, restart EvolGit before retrying.",
+  }),
   clone_host_key_fingerprint_mismatch: () => ({
     title: "The host key is not the one you saw",
     hint: "The key this environment presents now differs from the fingerprint you accepted, so nothing was written. Check the server, then clone again and confirm the key you are shown.",

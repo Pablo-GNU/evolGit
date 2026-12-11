@@ -10,8 +10,9 @@
 use super::SshError;
 use crate::runner::remove_repository_environment;
 use std::{
+    env,
     io::{self, Read, Write},
-    path::Path,
+    path::{self, Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -32,6 +33,41 @@ pub(super) struct Output {
     pub stderr: String,
 }
 
+/// Finds a program in PATH (or in the selected OpenSSH directory first).
+pub(super) fn find_program(name: &str, sibling_dir: Option<&Path>) -> Option<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    #[cfg(windows)]
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE".into());
+    for dir in sibling_dir
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(env::split_paths(&path))
+    {
+        let candidate = path::absolute(dir.join(name)).ok()?;
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if candidate
+                .metadata()
+                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+            {
+                return Some(candidate);
+            }
+        }
+        #[cfg(windows)]
+        for ext in extensions.split(';') {
+            // Batch files require cmd.exe and cannot be invoked as OpenSSH binaries.
+            if ext.eq_ignore_ascii_case(".exe") || ext.eq_ignore_ascii_case(".com") {
+                let executable = candidate.with_extension(&ext[1..]);
+                if executable.is_file() {
+                    return Some(executable);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Runs `program` with `args`, optionally writing `input` to its stdin.
 pub(super) fn run(
     program: &Path,
@@ -40,8 +76,12 @@ pub(super) fn run(
     input: Option<&[u8]>,
     home: Option<&Path>,
     timeout: Duration,
+    cwd: Option<&Path>,
 ) -> Result<Output, SshError> {
     let mut command = Command::new(program);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
     command
         .args(args)
         .stdin(if input.is_some() {

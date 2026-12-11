@@ -299,6 +299,159 @@ fn output_text(events: &[Value]) -> String {
 }
 
 #[test]
+fn the_agent_clone_disables_credential_helper_prompts() {
+    let temp = TempDir::new("gcm");
+    let bin = temp.dir("bin");
+    let argv = temp.path("argv");
+    let interactive = temp.path("interactive");
+    write_executable(
+        &bin.join("git"),
+        &format!(
+            "printf '%s\\n' \"$@\" > '{}'\nprintf '%s' \"$GCM_INTERACTIVE\" > '{}'\necho 'fatal: repository not found' >&2\nexit 128",
+            argv.display(),
+            interactive.display()
+        ),
+    );
+    let mut command = Command::new(AGENT);
+    command
+        .env("PATH", path_with(&bin))
+        .env("GCM_INTERACTIVE", "always");
+    let mut agent = Agent::spawn_command(command);
+    let result = agent.result(
+        "clone",
+        plan(&temp, "https://git.example.invalid/owner/repo.git", "repo"),
+    );
+    assert_eq!(result["outcome"], "failed", "{result}");
+    assert_eq!(result["code"], "clone_repository_not_found");
+    assert_eq!(result["exitCode"], 128);
+    assert_eq!(result["disk"]["state"], "nothing");
+    assert!(!temp.path("dest/repo").exists());
+    assert!(fs::read_to_string(argv)
+        .unwrap()
+        .contains("-c\ncredential.interactive=never\n"));
+    assert_eq!(fs::read_to_string(interactive).unwrap(), "never");
+    agent.finish();
+}
+
+#[test]
+fn a_custom_ssh_command_owns_trust_and_is_not_replaced() {
+    for setting in ["GIT_SSH_COMMAND", "GIT_SSH", "core.sshCommand"] {
+        let temp = TempDir::new("custom-ssh");
+        let bin = temp.dir("bin");
+        let known_hosts = temp.path("known_hosts");
+        fs::write(&known_hosts, "# unchanged\n").unwrap();
+        write_executable(&bin.join("ssh"), "exit 2");
+        write_executable(&bin.join("ssh-keyscan"), "exit 2");
+        write_executable(
+            &bin.join("git"),
+            &format!(
+                "for arg in \"$@\"; do\n\
+                   if [ \"$arg\" = config ]; then\n\
+                     case \"$*\" in *'config --get core.sshCommand') ;; *) exit 2;; esac\n\
+                     if [ '{setting}' = core.sshCommand ]; then echo custom-ssh; exit 0; fi\n\
+                     exit 1\n\
+                   fi\n\
+                 done\n\
+                 printf '%s|%s' \"$GIT_SSH_COMMAND\" \"$GIT_SSH\"\n\
+                 echo 'Host key verification failed.' >&2\n\
+                 exit 128"
+            ),
+        );
+        let mut command = Command::new(AGENT);
+        command
+            .env("PATH", path_with(&bin))
+            .env("HOME", &temp.0)
+            .env_remove("GIT_SSH_COMMAND")
+            .env_remove("GIT_SSH");
+        let expected = match setting {
+            "GIT_SSH_COMMAND" => "custom-ssh|",
+            "GIT_SSH" => "|custom-ssh",
+            _ => "|",
+        };
+        if setting != "core.sshCommand" {
+            command.env(setting, "custom-ssh");
+        }
+        let mut agent = Agent::spawn_command(command);
+        let result = agent.result("clone", ssh_plan(&temp));
+        assert_eq!(result["outcome"], "failed", "{setting}: {result}");
+        assert_eq!(result["code"], "clone_host_key_external_trust_required");
+        assert_eq!(result["exitCode"], 128);
+        assert!(output_text(&agent.events("op1")).contains(expected));
+        assert_eq!(result["disk"]["state"], "nothing");
+        assert!(!temp.path("dest/repo").exists());
+        assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "# unchanged\n");
+        agent.finish();
+    }
+}
+
+#[test]
+fn core_ssh_command_conditional_on_the_clones_git_directory_is_preserved() {
+    let temp = TempDir::new("conditional-ssh");
+    let bin = temp.dir("bin");
+    let parent = temp.dir("dest");
+    let config = temp.path("gitconfig");
+    let included = temp.path("included-config");
+    let custom = bin.join("custom-ssh");
+    write_executable(&bin.join("ssh"), "exit 2");
+    write_executable(&bin.join("ssh-keyscan"), "exit 2");
+    write_executable(
+        &custom,
+        "echo 'Host key verification failed.' >&2\nexit 255",
+    );
+    fs::write(
+        &included,
+        format!("[core]\n\tsshCommand = {}\n", custom.display()),
+    )
+    .unwrap();
+    fs::write(
+        &config,
+        format!(
+            "[includeIf \"gitdir:{}/repo/.git\"]\n\tpath = {}\n",
+            parent.display(),
+            included.display()
+        ),
+    )
+    .unwrap();
+    let setup = |program| {
+        let mut command = Command::new(program);
+        command
+            .env("PATH", path_with(&bin))
+            .env("HOME", &temp.0)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_SSH_VARIANT", "ssh")
+            .env_remove("GIT_SSH_COMMAND")
+            .env_remove("GIT_SSH");
+        command
+    };
+    // Prove the fixture's conditional setting really reaches the stock clone.
+    let plain = setup("git")
+        .arg("-C")
+        .arg(&parent)
+        .args([
+            "clone",
+            "--",
+            "ssh://git@git.example.invalid:2222/owner/repo.git",
+            "repo",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&plain.stderr).contains("Host key verification failed."),
+        "{plain:?}"
+    );
+    let mut agent = Agent::spawn_command(setup(AGENT));
+    let result = agent.result("clone", ssh_plan(&temp));
+    assert_eq!(result["outcome"], "failed", "{result}");
+    assert_eq!(result["code"], "clone_host_key_external_trust_required");
+    assert_eq!(result["exitCode"], 128);
+    assert!(output_text(&agent.events("op1")).contains("Host key verification failed."));
+    assert_eq!(result["disk"]["state"], "nothing");
+    assert!(!parent.join("repo").exists());
+    agent.finish();
+}
+
+#[test]
 fn hello_reports_protocol_4() {
     let mut agent = Agent::spawn();
     let hello = agent.result("hello", json!({}));
@@ -657,7 +810,10 @@ impl Ssh {
         write_executable(
             &tools.join("git"),
             &format!(
-                "for arg in \"$@\"; do [ \"$arg\" = --version ] && exit 0; done\n\
+                "for arg in \"$@\"; do\n\
+                   [ \"$arg\" = --version ] && exit 0\n\
+                   [ \"$arg\" = config ] && exit 1\n\
+                 done\n\
                  touch '{}'\n\
                  exit 1",
                 marker.display()

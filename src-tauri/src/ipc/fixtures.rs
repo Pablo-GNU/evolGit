@@ -367,6 +367,8 @@ fn error_fixture() {
         IpcError::from(SshError::ToolMissing {
             tool: "ssh-keyscan".into(),
         }),
+        IpcError::from(SshError::ExternalTrustRequired),
+        IpcError::from(SshError::ReviewStale),
         IpcError::from(SshError::FingerprintMismatch {
             accepted: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n".into(),
             presented: vec!["SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x".into()],

@@ -28,7 +28,7 @@ use std::{
 };
 
 use evolgit_core::parse_input_path;
-use evolgit_git::{AcceptedKey, CancelToken, CloneRunner, SshHostKeys, SshRemote};
+use evolgit_git::{AcceptedKey, CancelToken, CloneRunner, SshRemote};
 use evolgit_wire::{
     clone::{
         AcceptHostKeyDto, CloneEventDto, CloneEventNotificationDto, CloneEventRelay, ClonePlanDto,
@@ -78,6 +78,7 @@ type Operations = Arc<Mutex<HashMap<String, CancelToken>>>;
 #[derive(Default)]
 pub struct CloneMethods {
     operations: Operations,
+    runner: CloneRunner,
 }
 
 fn running(operations: &Operations) -> MutexGuard<'_, HashMap<String, CancelToken>> {
@@ -123,6 +124,7 @@ impl CloneMethods {
             operations: Arc::clone(&self.operations),
             operation_id,
         };
+        let runner = Clone::clone(&self.runner);
         Ok(Box::new(move |notify| {
             let emit = |events: Vec<CloneEventDto>| {
                 for event in events {
@@ -136,7 +138,7 @@ impl CloneMethods {
                 }
             };
             let mut relay = CloneEventRelay::new();
-            let result = CloneRunner::new().clone(&plan, &cancel, |event| {
+            let result = runner.clone(&plan, &cancel, |event| {
                 emit(relay.event(event));
             });
             emit(relay.finish());
@@ -186,7 +188,7 @@ impl CloneMethods {
         // own source was, never trusted as typed.
         let url = format!("ssh://[{host}]:{port}/");
         let remote = SshRemote::parse(&url).map_err(|error| RpcError::from_ipc(&error.into()))?;
-        to_value(AcceptHostKeyDto::of(SshHostKeys::new().accept(
+        to_value(AcceptHostKeyDto::of(self.runner.accept_host_key(
             &remote,
             &AcceptedKey::new(key_type, fingerprint_sha256),
         )))

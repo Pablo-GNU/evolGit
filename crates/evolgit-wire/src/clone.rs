@@ -79,6 +79,7 @@ pub fn failure_code(failure: CloneFailure) -> &'static str {
         // The environment refused the key Git saw; the screen's confirmation is the
         // way to trust it (a changed key never is).
         CloneFailure::HostKey => "clone_host_key_unknown",
+        CloneFailure::ExternalHostTrust => "clone_host_key_external_trust_required",
         // A kind a newer core adds is reported as a plain failure, never as a success.
         _ => "clone_failed",
     }
@@ -103,6 +104,8 @@ impl From<SshError> for IpcError {
     fn from(error: SshError) -> Self {
         let code = match &error {
             SshError::ChangedKey { .. } => "clone_host_key_changed",
+            SshError::ExternalTrustRequired => "clone_host_key_external_trust_required",
+            SshError::ReviewStale => "clone_host_key_review_stale",
             SshError::FingerprintMismatch { .. } => "clone_host_key_fingerprint_mismatch",
             SshError::NoKnownHostsFile | SshError::KnownHostsWrite { .. } => {
                 "clone_host_key_write_failed"

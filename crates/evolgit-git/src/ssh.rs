@@ -26,7 +26,7 @@
 //!
 //! | Path | Tools | What it does |
 //! | --- | --- | --- |
-//! | configuration | `ssh -G -p <port> <host>` | Prints the effective configuration without connecting: `hostname`, `port`, `hashknownhosts`, `userknownhostsfile` and `globalknownhostsfile`. A `Match exec` in the user's own configuration runs, exactly as it would for `ssh` itself. When `ssh` is missing or fails, the fallback is `<home>/.ssh/known_hosts`, no global file and plain (unhashed) entries. |
+//! | configuration | `ssh -G -p <port> <host>` | Prints the effective configuration without connecting: `hostname`, `port`, `hashknownhosts`, `userknownhostsfile` and `globalknownhostsfile`. A `Match exec` in the user's own configuration runs, exactly as it would for `ssh` itself. Only the standalone inspector falls back to `<home>/.ssh/known_hosts` when `ssh` is missing or fails. Clones require the resolved files. |
 //! | presented key | `ssh-keyscan -p <port> -t rsa,ecdsa,ed25519 -T <secs> <host>` | Fetches the keys the server presents, for display and comparison only. Nothing fetched here is trusted. |
 //! | fingerprint | `ssh-keygen -E sha256 -lf -` | Turns a presented key into the `SHA256:…` fingerprint shown to the user. `-E sha256` is explicit because `FingerprintHash` can be `md5` in the user's configuration. |
 //! | known-key lookup | `ssh-keygen -F <host or [host]:port> -f <file>` | Reads the matching entries of each configured `known_hosts` (plain and hashed). Entries are compared by key type and key material, never by their text. |
@@ -71,7 +71,19 @@ pub use remote::SshRemote;
 /// The port an SSH URL without one connects to.
 pub const DEFAULT_PORT: u16 = 22;
 
-use known_hosts::{Entry, SshConfig};
+use known_hosts::Entry;
+pub(crate) use known_hosts::SshConfig;
+pub(crate) use remote::explicit_port;
+
+/// Managed clones neither prompt nor let OpenSSH add or replace trust entries.
+pub(crate) const CLONE_OPTIONS: [&str; 6] = [
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "UpdateHostKeys=no",
+];
 use std::{
     fmt, io,
     path::{Path, PathBuf},
@@ -118,7 +130,7 @@ pub struct HostKeyReport {
     /// The host `ssh` would use for `known_hosts`, after its own configuration.
     pub host: String,
     pub port: u16,
-    /// The user in the clone URL, when it has one. It never reaches a tool.
+    /// The user in the clone URL, when it has one.
     pub user: Option<String>,
     pub state: HostKeyState,
     /// Every key presented, one per key type, in `ssh-keyscan` order.
@@ -162,10 +174,14 @@ pub struct SshTools {
 
 impl Default for SshTools {
     fn default() -> Self {
+        let ssh = tools::find_program("ssh", None).unwrap_or_else(|| PathBuf::from("ssh"));
+        let sibling = ssh.parent().filter(|dir| dir.is_absolute());
         Self {
-            keyscan: PathBuf::from("ssh-keyscan"),
-            keygen: PathBuf::from("ssh-keygen"),
-            ssh: PathBuf::from("ssh"),
+            keyscan: tools::find_program("ssh-keyscan", sibling)
+                .unwrap_or_else(|| PathBuf::from("ssh-keyscan")),
+            keygen: tools::find_program("ssh-keygen", sibling)
+                .unwrap_or_else(|| PathBuf::from("ssh-keygen")),
+            ssh,
         }
     }
 }
@@ -240,6 +256,8 @@ impl SshHostKeys {
 /// | `unreachable` | [`SshError::Unreachable`] |
 /// | `host_key_changed` | [`SshError::ChangedKey`] |
 /// | `fingerprint_mismatch` | [`SshError::FingerprintMismatch`] |
+/// | `external_trust_required` | [`SshError::ExternalTrustRequired`] |
+/// | `review_stale` | [`SshError::ReviewStale`] |
 /// | `no_known_hosts_file` | [`SshError::NoKnownHostsFile`] |
 /// | `known_hosts_write` | [`SshError::KnownHostsWrite`] |
 /// | `io` | [`SshError::Io`] |
@@ -276,6 +294,10 @@ pub enum SshError {
     },
     /// The environment names no user `known_hosts`, so there is nowhere to write.
     NoKnownHostsFile,
+    /// Git uses a custom SSH command; EvolGit cannot determine its trust store.
+    ExternalTrustRequired,
+    /// No unambiguous review covers the current SSH configuration.
+    ReviewStale,
     /// Writing the accepted key failed; `known_hosts` is left as it was.
     KnownHostsWrite {
         path: PathBuf,
@@ -302,6 +324,8 @@ impl SshError {
             Self::ChangedKey { .. } => "host_key_changed",
             Self::FingerprintMismatch { .. } => "fingerprint_mismatch",
             Self::NoKnownHostsFile => "no_known_hosts_file",
+            Self::ExternalTrustRequired => "external_trust_required",
+            Self::ReviewStale => "review_stale",
             Self::KnownHostsWrite { .. } => "known_hosts_write",
             Self::Io { .. } => "io",
         }
@@ -347,6 +371,12 @@ impl fmt::Display for SshError {
             Self::NoKnownHostsFile => {
                 f.write_str("This environment has no user known_hosts to write to")
             }
+            Self::ExternalTrustRequired => f.write_str(
+                "EvolGit cannot determine Git's SSH trust store. Verify and trust this host outside EvolGit, then retry the clone.",
+            ),
+            Self::ReviewStale => f.write_str(
+                "The host-key review no longer identifies one SSH trust store. Retry the clone to review the key again.",
+            ),
             Self::KnownHostsWrite {
                 path,
                 kind,
@@ -375,18 +405,25 @@ impl SshHostKeys {
     /// fetched for display ([`HostKeyReport::keys`]) and compared with the
     /// entries of the environment's `known_hosts` files.
     pub fn inspect(&self, remote: &SshRemote) -> Result<HostKeyReport, SshError> {
-        let config = self.config(remote);
-        let presented = self.presented_keys(&config)?;
+        self.inspect_config(remote, &self.config(remote))
+    }
+
+    pub(crate) fn inspect_config(
+        &self,
+        remote: &SshRemote,
+        config: &SshConfig,
+    ) -> Result<HostKeyReport, SshError> {
+        let presented = self.presented_keys(config)?;
         let entries = known_hosts::lookup(
-            &config,
+            config,
             &self.tools.keygen,
-            self.home().as_deref(),
+            self.home.as_deref(),
             self.timeout,
         )?;
         let state = classify(&presented, &entries);
         let user_known_hosts = config.write_target().map(Path::to_path_buf);
         Ok(HostKeyReport {
-            host: config.host_name,
+            host: config.host_name.clone(),
             port: config.port,
             user: remote.user.clone(),
             state,
@@ -410,13 +447,21 @@ impl SshHostKeys {
         remote: &SshRemote,
         accepted: &AcceptedKey,
     ) -> Result<Acceptance, SshError> {
-        let config = self.config(remote);
+        self.accept_config(&self.config(remote), accepted, true)
+    }
+
+    pub(crate) fn accept_config(
+        &self,
+        config: &SshConfig,
+        accepted: &AcceptedKey,
+        allow_write: bool,
+    ) -> Result<Acceptance, SshError> {
         let target = config
             .write_target()
             .map(Path::to_path_buf)
             .ok_or(SshError::NoKnownHostsFile)?;
-        let host_name = known_hosts::host_name(&config);
-        let presented = self.presented_keys(&config)?;
+        let host_name = known_hosts::host_name(config);
+        let presented = self.presented_keys(config)?;
         let Some(key) = presented.iter().find(|key| {
             key.key_type == accepted.key_type && key.fingerprint == accepted.fingerprint_sha256
         }) else {
@@ -429,9 +474,9 @@ impl SshHostKeys {
             });
         };
         let entries = known_hosts::lookup(
-            &config,
+            config,
             &self.tools.keygen,
-            self.home().as_deref(),
+            self.home.as_deref(),
             self.timeout,
         )?;
         // The state `inspect` reports decides the answer, so an acceptance can
@@ -439,7 +484,7 @@ impl SshHostKeys {
         // refused, even when the accepted key type is one of the known ones.
         if classify(&presented, &entries) == HostKeyState::Changed {
             return Err(SshError::ChangedKey {
-                host: config.host_name,
+                host: config.host_name.clone(),
                 port: config.port,
                 key_type: key.key_type.clone(),
             });
@@ -450,13 +495,16 @@ impl SshHostKeys {
         {
             return Ok(Acceptance::AlreadyKnown);
         }
+        if !allow_write {
+            return Err(SshError::ReviewStale);
+        }
         known_hosts::append(
             &target,
             &host_name,
             &key.line(),
             config.hash_known_hosts,
             &self.tools.keygen,
-            self.home().as_deref(),
+            self.home.as_deref(),
             self.timeout,
         )?;
         Ok(Acceptance::Written { path: target })
@@ -473,8 +521,9 @@ impl SshHostKeys {
             "ssh",
             &["-G", "-p", &port, &remote.host],
             None,
-            home.as_deref(),
+            self.home.as_deref(),
             self.timeout,
+            None,
         );
         match output {
             Ok(output) if output.success => {
@@ -484,10 +533,63 @@ impl SshHostKeys {
         }
     }
 
+    pub(crate) fn clone_command(&self) -> Result<String, SshError> {
+        let program = &self.tools.ssh;
+        if !program.is_absolute() {
+            return Err(SshError::ToolMissing { tool: "ssh".into() });
+        }
+        let path = program
+            .to_str()
+            .ok_or_else(|| config_error("the OpenSSH path is not UTF-8"))?;
+        #[cfg(windows)]
+        let path = path.replace('\\', "/");
+        // Git hands this value to a POSIX shell. Quote only the resolved executable;
+        // the URL and host never form part of the shell command.
+        Ok(format!(
+            "'{}' {}",
+            path.replace('\'', "'\\''"),
+            CLONE_OPTIONS.join(" ")
+        ))
+    }
+
+    pub(crate) fn clone_config(
+        &self,
+        remote: &SshRemote,
+        explicit_port: bool,
+        cwd: &Path,
+    ) -> Result<SshConfig, SshError> {
+        let mut args = vec!["-G"];
+        args.extend(CLONE_OPTIONS);
+        let port = remote.port.to_string();
+        if explicit_port {
+            args.extend(["-p", &port]);
+        }
+        if let Some(user) = &remote.user {
+            args.extend(["-l", user]);
+        }
+        args.push(&remote.host);
+        let output = tools::run(
+            &self.tools.ssh,
+            "ssh",
+            &args,
+            None,
+            self.home.as_deref(),
+            self.timeout,
+            Some(cwd),
+        )?;
+        if !output.success {
+            return Err(config_error(
+                "OpenSSH could not resolve the clone's configuration",
+            ));
+        }
+        known_hosts::clone_config(remote, &output.stdout).ok_or_else(|| {
+            config_error("OpenSSH did not report unambiguous absolute known_hosts paths")
+        })
+    }
+
     /// The keys `ssh-keyscan` gets from the server, one per key type, each with
     /// the fingerprint `ssh-keygen` reports for it.
     fn presented_keys(&self, config: &SshConfig) -> Result<Vec<PresentedKey>, SshError> {
-        let home = self.home();
         let port = config.port.to_string();
         let seconds = self.timeout.as_secs().max(1).to_string();
         let output = tools::run(
@@ -503,8 +605,9 @@ impl SshHostKeys {
                 &config.host_name,
             ],
             None,
-            home.as_deref(),
+            self.home.as_deref(),
             self.timeout,
+            None,
         )?;
         let mut presented: Vec<PresentedKey> = Vec::new();
         for line in output.stdout.lines() {
@@ -543,14 +646,14 @@ impl SshHostKeys {
 
     /// The SHA-256 fingerprint of a `type base64` key line.
     fn fingerprint(&self, public_key: &str) -> Result<String, SshError> {
-        let home = self.home();
         let output = tools::run(
             &self.tools.keygen,
             "ssh-keygen",
             &["-E", "sha256", "-lf", "-"],
             Some(public_key.as_bytes()),
-            home.as_deref(),
+            self.home.as_deref(),
             self.timeout,
+            None,
         )?;
         let found = output
             .stdout
@@ -568,6 +671,14 @@ impl SshHostKeys {
                 },
             }),
         }
+    }
+}
+
+fn config_error(message: &str) -> SshError {
+    SshError::ToolFailed {
+        tool: "ssh -G".into(),
+        code: None,
+        stderr: message.into(),
     }
 }
 

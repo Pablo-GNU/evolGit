@@ -129,6 +129,8 @@ fn the_argv_is_one_array_with_the_url_and_the_folder_after_a_separator() {
         [
             "-c",
             "color.ui=false",
+            "-c",
+            "credential.interactive=never",
             "--no-pager",
             "-C",
             "/tmp/ev",

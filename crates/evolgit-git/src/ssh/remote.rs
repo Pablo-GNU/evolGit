@@ -8,7 +8,7 @@ pub struct SshRemote {
     /// The host as written in the URL, without brackets and without the port.
     pub host: String,
     pub port: u16,
-    /// The user in the URL. It is informational: no tool is given it.
+    /// The user in the URL. It selects the managed clone's SSH configuration.
     pub user: Option<String>,
 }
 
@@ -174,6 +174,22 @@ fn parse_scheme(url: &str, rest: &str) -> Result<SshRemote, SshError> {
         }
     };
     SshRemote { host, port, user }.validated(url)
+}
+
+/// Git only passes -p when the SSH URL gives an explicit port. Otherwise
+/// OpenSSH's Port option applies, including for the scp-like spelling.
+pub(crate) fn explicit_port(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    match host.strip_prefix('[') {
+        Some(host) => host
+            .split_once(']')
+            .is_some_and(|(_, tail)| tail.starts_with(':')),
+        None => host.contains(':'),
+    }
 }
 
 fn parse_port(url: &str, port: &str) -> Result<u16, SshError> {

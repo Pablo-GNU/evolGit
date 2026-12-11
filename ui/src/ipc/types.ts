@@ -294,6 +294,8 @@ export const ipcErrorCodes = [
   "clone_host_key_unknown",
   "clone_host_key_changed",
   "clone_host_key_check_failed",
+  "clone_host_key_external_trust_required",
+  "clone_host_key_review_stale",
   "clone_host_key_fingerprint_mismatch",
   "clone_host_key_write_failed",
 ] as const;
@@ -466,6 +468,7 @@ export const cloneFailureCodes = [
   "clone_repository_not_found",
   "clone_destination_not_empty",
   "clone_host_key_unknown",
+  "clone_host_key_external_trust_required",
   "clone_failed",
 ] as const;
 

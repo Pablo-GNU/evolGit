@@ -22,7 +22,7 @@ use evolgit_core::{
     classify_location_on, parse_input_path, route_location_on, warnings as location_warnings, Host,
     LocationCheck, LocationKind, Repository, RepositoryKind, RepositoryService, Route,
 };
-use evolgit_git::{CloneError, ClonePlanError, CloneRunner, SshHostKeys};
+use evolgit_git::{CloneError, ClonePlanError, CloneRunner};
 use evolgit_wire::{
     base64::decode,
     dto::PathStateDto,
@@ -174,7 +174,6 @@ pub struct AppState {
     pub(super) clones: CloneState,
     /// The Git a clone runs and the OpenSSH tools a host-key check and acceptance use.
     pub(super) clone_runner: CloneRunner,
-    pub(super) host_keys: SshHostKeys,
     pub(super) wsl: WslAgents,
     pub(super) host: Host,
     pub(super) wsl_program: WslProgram,
@@ -210,7 +209,6 @@ impl AppState {
             commits: CommitState::default(),
             clones: CloneState::default(),
             clone_runner: CloneRunner::new(),
-            host_keys: SshHostKeys::new(),
             wsl: WslAgents::default(),
             host: Host::current(),
             wsl_program: WslProgram {
@@ -276,14 +274,6 @@ impl AppState {
     #[cfg(test)]
     pub(super) fn with_clone_runner(mut self, runner: CloneRunner) -> Self {
         self.clone_runner = runner;
-        self
-    }
-
-    /// Tests: the OpenSSH tools and the HOME whose `known_hosts` an acceptance
-    /// writes, so that no test ever reads the real one.
-    #[cfg(test)]
-    pub(super) fn with_host_keys(mut self, host_keys: SshHostKeys) -> Self {
-        self.host_keys = host_keys;
         self
     }
 

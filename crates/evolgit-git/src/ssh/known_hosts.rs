@@ -1,10 +1,9 @@
 //! How this environment resolves, reads and appends its `known_hosts`.
 //!
 //! Resolution is the environment's own: `ssh -G` reports the `ssh_config` that
-//! applies (`hostname`, `port`, `UserKnownHostsFile`, `GlobalKnownHostsFile`,
-//! `HashKnownHosts`) without connecting, so whatever `ssh` binary Git invokes
-//! decides which files are read and written. When `ssh` is unavailable, the
-//! fallback is `<home>/.ssh/known_hosts`, no system file and plain entries.
+//! applies without connecting. The clone runner requires this result from
+//! the same binary Git will invoke. The standalone inspector has a fallback
+//! for unavailable `ssh`: `<home>/.ssh/known_hosts`, no system file, plain entries.
 //!
 //! Reads and writes never rewrite a file: entries are looked up with
 //! `ssh-keygen -F`, which also understands hashed entries, and an acceptance is
@@ -22,13 +21,15 @@ use std::{
 };
 
 /// The configuration that decides where a host key is looked up and written.
-pub(super) struct SshConfig {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SshConfig {
     /// The host `ssh` would use, after its own `Host` and `Hostname` rules.
     pub host_name: String,
     pub port: u16,
     pub user_known_hosts: Vec<PathBuf>,
     pub global_known_hosts: Vec<PathBuf>,
     pub hash_known_hosts: bool,
+    pub host_key_alias: Option<String>,
 }
 
 impl SshConfig {
@@ -46,7 +47,10 @@ pub(super) struct Entry {
 
 /// The `known_hosts` name of a host and port, as `ssh` writes it.
 pub(super) fn host_name(config: &SshConfig) -> String {
-    host_spec(&config.host_name, config.port)
+    config
+        .host_key_alias
+        .clone()
+        .unwrap_or_else(|| host_spec(&config.host_name, config.port))
 }
 
 /// Parses an `ssh -G` output over the URL's own host and port.
@@ -67,6 +71,9 @@ pub(super) fn parse_config(remote: &SshRemote, text: &str, home: Option<&Path>) 
                     .unwrap_or(config.port);
             }
             "hashknownhosts" => config.hash_known_hosts = value.eq_ignore_ascii_case("yes"),
+            "hostkeyalias" if !value.eq_ignore_ascii_case("none") => {
+                config.host_key_alias = Some(value.to_owned());
+            }
             "userknownhostsfile" => config.user_known_hosts = files(value, home),
             "globalknownhostsfile" => config.global_known_hosts = files(value, home),
             _ => {}
@@ -86,11 +93,47 @@ pub(super) fn fallback_config(remote: &SshRemote, home: Option<&Path>) -> SshCon
             .unwrap_or_default(),
         global_known_hosts: Vec::new(),
         hash_known_hosts: false,
+        host_key_alias: None,
     }
 }
 
-/// A space-separated `known_hosts` list from `ssh -G`, with `~` expanded
-/// through `home` (the real `ssh` expands it before printing).
+/// The managed clone path must not guess where a file lives. ssh -G emits
+/// an unquoted list; refuse entries we cannot read as absolute paths.
+pub(super) fn clone_config(remote: &SshRemote, text: &str) -> Option<SshConfig> {
+    fn resolved_files(value: &str) -> Option<Vec<PathBuf>> {
+        if value.eq_ignore_ascii_case("none") {
+            return Some(Vec::new());
+        }
+        if value.is_empty() {
+            return None;
+        }
+        value
+            .split_whitespace()
+            .map(|file| {
+                if file.contains(['%', '\u{fffd}']) || file.contains("${") {
+                    return None;
+                }
+                #[cfg(windows)]
+                let path = match file.strip_prefix("__PROGRAMDATA__") {
+                    Some(rest) => PathBuf::from(std::env::var_os("PROGRAMDATA")?)
+                        .join(rest.trim_start_matches(['/', '\\'])),
+                    None => PathBuf::from(file),
+                };
+                #[cfg(not(windows))]
+                let path = PathBuf::from(file);
+                path.is_absolute().then_some(path)
+            })
+            .collect()
+    }
+    let mut config = parse_config(remote, text, None);
+    let list = |name| text.lines().find_map(|line| line.strip_prefix(name));
+    config.user_known_hosts = resolved_files(list("userknownhostsfile ")?)?;
+    config.global_known_hosts = resolved_files(list("globalknownhostsfile ")?)?;
+    Some(config)
+}
+
+/// A space-separated known_hosts list from ssh -G, with ~ expanded through home
+/// for the standalone inspector.
 fn files(value: &str, home: Option<&Path>) -> Vec<PathBuf> {
     value
         .split_whitespace()
@@ -133,6 +176,7 @@ pub(super) fn lookup(
             None,
             home,
             timeout,
+            None,
         )?;
         match output.code {
             Some(0) => entries.extend(parse_entries(&output.stdout)),
@@ -268,6 +312,7 @@ fn hashed_line(
         None,
         home,
         timeout,
+        None,
     );
     // `ssh-keygen -H` keeps the original as `<file>.old`.
     let mut backup = file.as_os_str().to_owned();

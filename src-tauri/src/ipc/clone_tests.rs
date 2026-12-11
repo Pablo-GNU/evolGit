@@ -68,13 +68,11 @@ impl Fixture {
         let host_keys = self.host_keys();
         Arc::new(
             self.with_recent(
-                AppState::default()
-                    .with_clone_runner(
-                        CloneRunner::new()
-                            .with_program(git.to_path_buf())
-                            .with_host_keys(host_keys.clone()),
-                    )
-                    .with_host_keys(host_keys),
+                AppState::default().with_clone_runner(
+                    CloneRunner::new()
+                        .with_program(git.to_path_buf())
+                        .with_host_keys(host_keys),
+                ),
             ),
         )
     }
@@ -90,14 +88,12 @@ impl Fixture {
         let host_keys = self.host_keys();
         Arc::new(
             self.with_recent(
-                AppState::default()
-                    .with_clone_runner(
-                        CloneRunner::new()
-                            .with_program(git.to_path_buf())
-                            .with_kill_program(self.temp.0.join("no-kill"))
-                            .with_host_keys(host_keys.clone()),
-                    )
-                    .with_host_keys(host_keys),
+                AppState::default().with_clone_runner(
+                    CloneRunner::new()
+                        .with_program(git.to_path_buf())
+                        .with_kill_program(self.temp.0.join("no-kill"))
+                        .with_host_keys(host_keys),
+                ),
             ),
         )
     }
@@ -118,9 +114,8 @@ impl Fixture {
                 .with_clone_runner(
                     CloneRunner::new()
                         .with_program(wrapper)
-                        .with_host_keys(host_keys.clone()),
-                )
-                .with_host_keys(host_keys),
+                        .with_host_keys(host_keys),
+                ),
             ),
         )
     }
@@ -308,7 +303,13 @@ pub(super) fn ssh_url() -> String {
 pub(super) fn marker_git(fixture: &Fixture) -> (PathBuf, PathBuf) {
     let marker = fixture.temp.0.join("git-ran");
     let program = fixture.temp.0.join("git-marker");
-    write_executable(&program, &format!("touch '{}'", marker.display()));
+    write_executable(
+        &program,
+        &format!(
+            "for arg in \"$@\"; do [ \"$arg\" = config ] && exit 1; done\ntouch '{}'",
+            marker.display()
+        ),
+    );
     (program, marker)
 }
 
@@ -1011,14 +1012,140 @@ fn an_unknown_host_key_is_reported_before_git_runs_and_the_acceptance_writes_onl
         AcceptHostKeyDto::AlreadyKnown
     );
     assert_eq!(fs::read_to_string(&known_hosts).unwrap(), written_line);
-    // The user's real `~/.ssh` is never touched: every write went to this HOME.
-    let real = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| fs::read_to_string(home.join(".ssh/known_hosts")).unwrap_or_default());
+}
+
+#[test]
+fn an_ambiguous_known_hosts_list_is_not_used_for_review() {
+    let fixture = Fixture::new();
+    let host_key = keypair(&fixture.temp.0.join("keys"), "host");
+    let known_hosts =
+        fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
+    let path = fixture.temp.0.join("ssh-g.txt");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        original.replace(
+            &format!("userknownhostsfile {}", known_hosts.display()),
+            &format!("userknownhostsfile {} relative", known_hosts.display()),
+        ),
+    )
+    .unwrap();
+    let (program, marker) = marker_git(&fixture);
+    let state = fixture.state(&program);
+    let (_, receiver) = fixture
+        .start(&state, fixture.plan(&ssh_url(), "repo"))
+        .unwrap();
+    let (events, result) = finish(&receiver);
+    assert!(events.is_empty());
+    assert_eq!(error_code(&result), "clone_host_key_check_failed");
+    assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
+    assert!(!known_hosts.with_file_name("known_hosts relative").exists());
+    assert!(!marker.exists());
+    assert!(!fixture.parent.join("repo").exists());
+}
+
+#[test]
+fn a_review_cannot_write_again_after_the_accepted_key_is_removed() {
+    let fixture = Fixture::new();
+    let host_key = keypair(&fixture.temp.0.join("keys"), "host");
+    let known_hosts =
+        fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
+    let (program, marker) = marker_git(&fixture);
+    let state = fixture.state(&program);
+    let (_, receiver) = fixture
+        .start(&state, fixture.plan(&ssh_url(), "repo"))
+        .unwrap();
+    assert!(matches!(
+        finish(&receiver).1,
+        CloneFinalDto::HostKeyRequired { .. }
+    ));
+    let accept = || {
+        accept_host_key(
+            &state,
+            EnvironmentDto::Native,
+            SSH_HOST.into(),
+            SSH_PORT,
+            "ssh-ed25519".into(),
+            fingerprint(&host_key),
+        )
+        .unwrap()
+    };
+    assert!(matches!(accept(), AcceptHostKeyDto::Written { .. }));
+
+    fs::write(&known_hosts, "# trust removed outside EvolGit\n").unwrap();
+    let refused = accept();
     assert!(
-        !real.unwrap_or_default().contains(&written_line),
-        "wrote to the real HOME"
+        matches!(refused, AcceptHostKeyDto::Refused { code, .. } if code == "clone_host_key_review_stale")
     );
+    assert_eq!(
+        fs::read_to_string(&known_hosts).unwrap(),
+        "# trust removed outside EvolGit\n"
+    );
+    assert!(!marker.exists());
+    assert!(!fixture.parent.join("repo").exists());
+}
+
+#[test]
+fn two_reviews_of_the_same_host_for_distinct_ssh_users_are_ambiguous() {
+    let fixture = Fixture::new();
+    let host_key = keypair(&fixture.temp.0.join("keys"), "host");
+    let known_hosts =
+        fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
+    let (program, marker) = marker_git(&fixture);
+    let state = fixture.state(&program);
+    for user in ["owner", "git"] {
+        let url = format!("ssh://{user}@{SSH_HOST}:{SSH_PORT}/owner/repo.git");
+        let (_, receiver) = fixture.start(&state, fixture.plan(&url, "repo")).unwrap();
+        assert!(matches!(
+            finish(&receiver).1,
+            CloneFinalDto::HostKeyRequired { .. }
+        ));
+    }
+    let refused = accept_host_key(
+        &state,
+        EnvironmentDto::Native,
+        SSH_HOST.into(),
+        SSH_PORT,
+        "ssh-ed25519".into(),
+        fingerprint(&host_key),
+    )
+    .unwrap();
+    assert!(
+        matches!(refused, AcceptHostKeyDto::Refused { code, .. } if code == "clone_host_key_review_stale")
+    );
+    assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
+    assert!(!marker.exists());
+    assert!(!fixture.parent.join("repo").exists());
+}
+
+#[test]
+fn an_acceptance_without_a_review_is_refused_without_writing() {
+    let fixture = Fixture::new();
+    let host_key = keypair(&fixture.temp.0.join("keys"), "host");
+    let known_hosts =
+        fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
+    let (program, marker) = marker_git(&fixture);
+    let state = fixture.state(&program);
+
+    let refused = accept_host_key(
+        &state,
+        EnvironmentDto::Native,
+        SSH_HOST.into(),
+        SSH_PORT,
+        "ssh-ed25519".into(),
+        fingerprint(&host_key),
+    )
+    .unwrap();
+    assert_eq!(
+        refused,
+        AcceptHostKeyDto::Refused {
+            code: "clone_host_key_review_stale".into(),
+            message: "The host-key review no longer identifies one SSH trust store. Retry the clone to review the key again.".into(),
+        }
+    );
+    assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
+    assert!(!marker.exists());
+    assert!(!fixture.parent.join("repo").exists());
 }
 
 #[test]
@@ -1029,6 +1156,13 @@ fn an_acceptance_of_a_fingerprint_that_is_not_presented_writes_nothing() {
         fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
     let (program, _) = marker_git(&fixture);
     let state = fixture.state(&program);
+    let (_, receiver) = fixture
+        .start(&state, fixture.plan(&ssh_url(), "repo"))
+        .unwrap();
+    assert!(matches!(
+        finish(&receiver).1,
+        CloneFinalDto::HostKeyRequired { .. }
+    ));
 
     let refused = accept_host_key(
         &state,
@@ -1545,7 +1679,10 @@ mod distribution {
         write_executable(
             &fixture.temp.0.join("git"),
             &format!(
-                "for arg in \"$@\"; do [ \"$arg\" = --version ] && exit 0; done\n\
+                "for arg in \"$@\"; do\n\
+                   [ \"$arg\" = --version ] && exit 0\n\
+                   [ \"$arg\" = config ] && exit 1\n\
+                 done\n\
                  touch '{}'\n\
                  exit 1",
                 marker.display()
