@@ -1,7 +1,8 @@
 // Headless check of the repository tabs (slice 4 T12) in the mock build: the assertions of
 // tests/design/specs/workbench-header-and-tabs.spec.mjs that apply to the app, run against the app instead of the
-// board. The board's close confirmation, its "Not found" badge (row 9) and the palette entry that closes a tab
-// belong to other tasks (T13, S7, row 4); what the app cannot reach without them is said in each scenario.
+// board. The close confirmation (T13) is here too: the board's copy, its focus return, the pointer guard and the
+// cooldown, the neighbour tab and the feedback line. The board's "Not found" badge (row 9) and the palette entry that
+// closes a tab belong to other tasks (S7, row 4); what the app cannot reach without them is said in each scenario.
 // Usage, from the repository root: node ui/scripts/tabs-check.mjs   (`pnpm --dir ui build:mock` first)
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -70,6 +71,26 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
       inside: box.left >= view.left - 1 && box.right <= view.right + 1,
     };
   }, tabId);
+  const names = () => ev(() => [...document.querySelectorAll("#repo-tabs [role=tab] strong")].map((name) => name.textContent));
+  // The close confirmation of T13: its copy lines in the board's order, its title and the control it opened from.
+  const closeCopies = () => ev(() => [...document.querySelectorAll("#close-repository-copy p")]
+    .filter((line) => !line.hidden && line.textContent.trim() !== "").map((line) => line.textContent));
+  const closeTitle = () => ev(() => document.querySelector("#close-repository-title").textContent);
+  const closeButtonOf = (name) => ev((n) => {
+    const tab = [...document.querySelectorAll("#repo-tabs [role=tab]")].find((item) => item.querySelector("strong").textContent === n);
+    return tab.parentElement.querySelector(".repo-tab-close").id;
+  }, name);
+  const closeName = (name) => ev((n) => {
+    const tab = [...document.querySelectorAll("#repo-tabs [role=tab]")].find((item) => item.querySelector("strong").textContent === n);
+    tab.parentElement.querySelector(".repo-tab-close").click();
+  }, name);
+  const waitClose = (label) => waitFor(ev, () => document.querySelector("#close-repository-dialog")?.open === true, label);
+  const waitCloseGone = (label) => waitFor(ev, () => document.querySelector("#close-repository-dialog").open === false, label);
+  const confirmClose = async (label) => {
+    await click("#close-repository-confirm");
+    await waitCloseGone(label);
+  };
+  const filesLine = (n) => n === 1 ? "1 changed file stays as it is." : `${n} changed files stay as they are.`;
 
   const scenario = async (label, test, { width = 1440, height = 900, theme = "evolgit" } = {}) => {
     await size(width, height);
@@ -299,27 +320,172 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal((await geometry("repo-tab-5")).inside, true);
   }, { width: 900, height: 640 });
 
-  await scenario("Delete, Ctrl+W and the close button all call the one close entry point, and nothing closes without T13's confirmation", async () => {
+  await scenario("the close confirmation copies the board: title, the disk line, the changed files and the paused merge", async () => {
     await openPath("/demo/main");
     await openPath("/demo/clean");
-    const names = () => ev(() => [...document.querySelectorAll("#repo-tabs [role=tab] strong")].map((name) => name.textContent));
-    assert.deepEqual(await names(), ["main", "clean"]);
-    // The close button: T12 renders it and routes it; the confirmation and the close are T13's.
-    await click("#repo-close-1");
-    assert.deepEqual(await names(), ["main", "clean"], "the close button closes nothing without the confirmation");
-    assert.deepEqual(await ev(() => [...document.querySelectorAll("dialog:modal")].map((d) => d.id)), []);
-    assert.equal(await ev(() => document.querySelector("#close-repository-dialog")), null, "the close dialog is T13's");
-    // Delete on the focused tab.
-    await focus("#repo-tab-1");
+    // The tab's own changes and branch, which the confirmation must repeat, come from what that tab shows.
+    await click("#repo-tab-0");
+    await waitFor(ev, () => document.querySelector("#repo-tab-0").getAttribute("aria-selected") === "true", "the main tab");
+    const summary = await ev(() => document.querySelector("#main .summary")?.textContent ?? "");
+    const changed = Number(/(\d+)/.exec(summary)?.[1] ?? 0);
+    assert.ok(changed > 0, `the main tab has changes: ${summary}`);
+    const branch = await ev(() => document.querySelector("#main .branch-name").textContent);
+    await click(`#${await closeButtonOf("main")}`);
+    await waitClose("the close confirmation for main");
+    assert.equal(await closeTitle(), "Close main?");
+    assert.deepEqual(await closeCopies(), ["Nothing is deleted from disk.", filesLine(changed), `The merge in ${branch} stays paused.`]);
+    assert.equal(await active(), "#close-repository-cancel", "Cancel is focused on open");
+    // Every close button now says it opens the confirmation (S11).
+    const closeControls = await ev(() => [...document.querySelectorAll("#repo-strip .repo-tab-close")]
+      .map((close) => [close.getAttribute("aria-haspopup"), close.getAttribute("aria-controls")]));
+    assert.deepEqual(closeControls, [
+      ["dialog", "close-repository-dialog"], ["dialog", "close-repository-dialog"],
+    ]);
+    // Cancel and Escape return focus to the close button that opened it.
+    await key("Escape");
+    await waitFor(ev, () => !document.querySelector("#close-repository-dialog").open && document.activeElement.id === "repo-close-0",
+      "focus back on Close main");
+    assert.equal(await ev(() => document.querySelector("#close-repository-dialog").open), false);
+    assert.deepEqual(await names(), ["main", "clean"], "cancelling closes nothing");
+    // A tab with no changes and no paused merge says only what stays on disk.
+    await click("#repo-tab-1");
+    await waitFor(ev, () => document.querySelector("#repo-tab-1").getAttribute("aria-selected") === "true", "the clean tab");
+    await click(`#${await closeButtonOf("clean")}`);
+    await waitClose("the close confirmation for clean");
+    assert.equal(await closeTitle(), "Close clean?");
+    assert.deepEqual(await closeCopies(), ["Nothing is deleted from disk."]);
+    await click("#close-repository-cancel");
+    await waitCloseGone("the cancelled close");
+  });
+
+  await scenario("Delete and Ctrl+W open the same confirmation, and Escape/Cancel restore the control that opened it", async () => {
+    await openPath("/demo/main");
+    await openPath("/demo/clean");
+    await focus("#repo-tab-0");
     await press(call, "Delete", "Delete", 46);
-    assert.deepEqual(await names(), ["main", "clean"], "Delete closes nothing without the confirmation");
-    assert.equal(await active(), "#repo-tab-1", "focus stays on the tab");
-    // Ctrl+W on the current tab.
+    await waitClose("the Delete confirmation");
+    assert.equal(await active(), "#close-repository-cancel");
+    await key("Escape");
+    await waitFor(ev, () => !document.querySelector("#close-repository-dialog").open && document.activeElement.id === "repo-tab-0",
+      "focus back on the tab Delete closed from");
+    assert.deepEqual(await names(), ["main", "clean"], "Escape on the Delete confirmation closes nothing");
+    // Ctrl+W asks for the current tab, not the focused one: select main, then its close button gets the focus back.
+    await click("#repo-tab-0");
+    await waitFor(ev, () => document.querySelector("#repo-tab-0").getAttribute("aria-selected") === "true", "the main tab");
     await press(call, "w", "KeyW", 87, 2);
-    assert.deepEqual(await names(), ["main", "clean"], "Ctrl+W closes nothing without the confirmation");
-    assert.deepEqual(await ev(() => [...document.querySelectorAll("dialog:modal")].map((d) => d.id)), []);
-    assert.equal(await text("#status").then((line) => line.includes("tab closed")), false, "no tab-closed feedback without a close");
-    assert.equal(await ev(() => document.querySelector("#repo-tab-1").getAttribute("aria-selected")), "true");
+    await waitClose("the Ctrl+W confirmation");
+    assert.equal(await active(), "#close-repository-cancel");
+    await click("#close-repository-cancel");
+    await waitFor(ev, () => !document.querySelector("#close-repository-dialog").open && document.activeElement.id === "repo-close-0",
+      "focus back on the current tab's close button");
+    assert.deepEqual(await names(), ["main", "clean"]);
+  });
+
+  await scenario("an early pointer confirm asks for a second press before the tab closes (P2/P3)", async () => {
+    await openPath("/demo/main");
+    // The confirmation is opened and a pointer click (detail 1) is dispatched in the same task, so the click is
+    // inside the guard's first 600 ms however slow the harness is; the guard's own words are then asserted.
+    const guarded = await ev(() => {
+      document.querySelector("#repo-close-0").click();
+      document.querySelector("#close-repository-confirm").dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      return { open: document.querySelector("#close-repository-dialog").open, hint: document.querySelector("#close-repository-dialog [data-confirm-hint]").textContent };
+    });
+    assert.equal(guarded.open, true, "a pointer click in the first 600 ms does not confirm");
+    assert.equal(guarded.hint, "Press again to confirm.", "the polite hint");
+    assert.equal(await tabCount(), 1);
+    // A second early attempt is announced again, and still confirms nothing.
+    const again = await ev(() => {
+      document.querySelector("#close-repository-confirm").dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      return { open: document.querySelector("#close-repository-dialog").open, hint: document.querySelector("#close-repository-dialog [data-confirm-hint]").textContent };
+    });
+    assert.equal(again.open, true);
+    assert.ok(again.hint.startsWith("Press again to confirm."), again.hint);
+    assert.equal(await tabCount(), 1);
+    // A click after the guard confirms. Enter is never guarded either (detail 0).
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await ev(() => document.querySelector("#close-repository-confirm").dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })));
+    await waitCloseGone("the confirmed close");
+    assert.equal(await tabCount(), 0);
+  });
+
+  await scenario("a confirmed close removes only that tab, selects the neighbour and finally shows the empty state", async () => {
+    for (const path of ["/demo/main", "/demo/clean", "/demo/conflict"]) await openPath(path);
+    assert.deepEqual(await names(), ["main", "clean", "conflict"]);
+    // The middle tab: the next one is selected and focused, and the status line says what stayed untouched.
+    await closeName("clean");
+    await waitClose("the clean confirmation");
+    await confirmClose("the confirmed close of clean");
+    assert.deepEqual(await names(), ["main", "conflict"]);
+    assert.equal(await selectedName(), "conflict");
+    assert.equal(await active(), "#repo-tab-1");
+    assert.equal(await text("#status"), "clean tab closed · Nothing deleted from disk");
+    // The last tab in the strip has no next one: the previous one is selected and focused.
+    await closeName("conflict");
+    await waitClose("the conflict confirmation");
+    await confirmClose("the confirmed close of conflict");
+    assert.deepEqual(await names(), ["main"]);
+    assert.equal(await selectedName(), "main");
+    assert.equal(await active(), "#repo-tab-0");
+    // Closing the last tab shows the board's empty state with focus on Open repository.
+    await closeName("main");
+    await waitClose("the last confirmation");
+    await confirmClose("the confirmed close of main");
+    assert.deepEqual(await names(), []);
+    assert.equal(await ev(() => document.querySelector("#repo-empty").hidden), false);
+    assert.equal(await ev(() => document.querySelector("#repo-strip").hidden), true);
+    assert.equal(await active(), "#empty-open");
+    assert.equal(await text("#status"), "main tab closed · Nothing deleted from disk");
+  });
+
+  await scenario("the draft line shows only for a tab with a draft, and closing that tab discards it", async () => {
+    await openPath("/demo/main");
+    await waitFor(ev, () => !document.querySelector("#commit-trigger").hidden, "the commit trigger");
+    await click("#commit-open");
+    await waitFor(ev, () => document.querySelector("#commit-composer")?.open === true, "the commit composer");
+    await enter(ev, "#commit-message", "Slice 4 draft");
+    await key("Escape");
+    await waitFor(ev, () => document.querySelector("#commit-composer").open === false, "the composer to close");
+    await closeName("main");
+    await waitClose("the draft confirmation");
+    assert.equal((await closeCopies()).at(-1), "Its unsaved commit message will be lost.");
+    await click("#close-repository-cancel");
+    await waitCloseGone("the cancelled close");
+    // Another repository's tab has no draft: it never mentions losing one.
+    await openPath("/demo/clean");
+    await closeName("clean");
+    await waitClose("the clean confirmation");
+    assert.equal((await closeCopies()).includes("Its unsaved commit message will be lost."), false);
+    await key("Escape");
+    await waitCloseGone("the cancelled clean close");
+    // Closing the tab with the draft discards it: reopening the repository starts from an empty message.
+    await closeName("main");
+    await waitClose("the main confirmation");
+    await confirmClose("the confirmed close of main");
+    await openPath("/demo/main");
+    await waitFor(ev, () => !document.querySelector("#commit-trigger").hidden, "the reopened commit trigger");
+    assert.equal(await text("#commit-draft"), "No message yet");
+  });
+
+  await scenario("a refused close is reported in context, the tab stays, and the same close waits 600 ms (M2)", async () => {
+    await openPath("/demo/close/fail");
+    await closeName("fail");
+    await waitClose("the close confirmation");
+    await confirmClose("the refused close");
+    await waitFor(ev, () => document.querySelector(".banner.error")
+      ?.textContent.includes("The EvolGit agent stopped working"), "the close refusal banner");
+    assert.deepEqual(await names(), ["fail"], "a refused close keeps the tab");
+    // M2: the same close is on cooldown for 600 ms, whichever route asks.
+    await click(`#${await closeButtonOf("fail")}`);
+    assert.equal(await ev(() => document.querySelector("#close-repository-dialog").open), false,
+      "a close that just failed does not reopen at once");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await click(`#${await closeButtonOf("fail")}`);
+    await waitClose("the close confirmation after the cooldown");
+    await key("Escape");
+    await waitCloseGone("the cancelled close");
   });
 
   await scenario("a refused Open adds no tab and keeps the tabs that are open", async () => {

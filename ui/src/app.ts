@@ -7,6 +7,7 @@ import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
 import { createMainPanel, type PanelModel } from "./components/main-panel";
 import { createCloneDialog } from "./components/clone-dialog";
+import { createCloseDialog } from "./components/close-dialog";
 import { createHostKeyDialog } from "./components/host-key-dialog";
 import { createOpenDialog } from "./components/open-dialog";
 import { createRepoTabs } from "./components/repo-tabs";
@@ -17,10 +18,11 @@ import { createWriteGuard, installInputGate, type WriteGuard } from "./guard";
 import { ipc } from "./ipc";
 import type { CommitContextDto, IpcError, PathDto, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
 import { environmentLabel } from "./view/environments";
-import { changeSummary } from "./view/status";
+import { changeSummary, changedPaths } from "./view/status";
 import { commitContextErrorBanner, commitsModel, isCommitShortcut } from "./view/commits";
 import { createCommitSettings, draftDefaults } from "./view/commit-settings";
 import { createDraftStore } from "./view/drafts";
+import { closeCopy, closedMessage, hasDraft } from "./view/close-dialog";
 import { errorMessage, locationBanners, openErrorMessage } from "./view/messages";
 import { createTabModel } from "./view/tabs";
 import { directoryName, initialSelection, worktreeItems } from "./view/worktrees";
@@ -73,8 +75,8 @@ export function startApp(root: HTMLElement) {
   });
   const repoTabs = createRepoTabs({
     onSelect: (id) => switchTo(id),
-    // T13 puts the board's #close-repository-dialog behind this one entry point; until then it closes nothing.
-    onClose: (id) => requestClose(id),
+    // The close button, Delete on a focused tab and Ctrl+W all open the board's close confirmation (T13, D17).
+    onClose: (id, trigger) => requestClose(id, trigger),
   });
   const sidebar = createSidebar((key) => void select(key));
   const panel = createMainPanel();
@@ -176,6 +178,17 @@ export function startApp(root: HTMLElement) {
   emptyIcon.setAttribute("class", "icon muted");
   const empty = h("div", { class: "repo-empty", id: "repo-empty", hidden: true },
     emptyIcon, h("h2", {}, "No repository open"), h("div", { class: "tools" }, emptyOpen, emptyClone));
+  // The close confirmation (T13): the tab, its draft and its strip entry go only after it, and close_repository
+  // closes that one repository's handle — nothing is deleted from disk and no worktree is pruned (D3, S4).
+  const closeDialog = createCloseDialog({
+    api: ipc,
+    guard,
+    onClosed: (tabId) => closedTab(tabId),
+    onFailed: (tabId, error) => {
+      const session = tabs.list().find((tab) => tab.id === tabId)?.session;
+      showError(error, session?.repository.root.display);
+    },
+  });
   // The board's <main class="repo-panel"> holds the workspace and its empty state, and is the app's main landmark.
   const repositoryPanel = h("main", { class: "repo-panel", "aria-label": "Git workbench" }, workspace, empty);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
@@ -183,7 +196,7 @@ export function startApp(root: HTMLElement) {
   const headerBand = h("header", { class: "app-header" }, header.element, repoTabs.element);
   root.replaceChildren(
     headerBand, locations, errors, repositoryPanel, live, settings.element, openDialog.element, cloneDialog.element,
-    hostKeyDialog.element, dialog.element, composer.element);
+    hostKeyDialog.element, closeDialog.element, dialog.element, composer.element);
 
   const announce = (text: string) => { live.textContent = text; };
   function renderNotes(session: TabSession | undefined) {
@@ -344,10 +357,42 @@ export function startApp(root: HTMLElement) {
     showActive(true);
   }
 
-  // The one close entry point the close button, Delete on a focused tab and Ctrl+W all call (D17). The board's
-  // #close-repository-dialog and the only call to the tab model's close belong to T13: until it exists this hook
-  // opens no dialog and closes nothing, so no repository is ever closed without its confirmation (S4, S13).
-  const requestClose = (_tabId: string): void => {};
+  // The one close entry point the close button, Delete on a focused tab and Ctrl+W all call (D17). It opens the
+  // board's #close-repository-dialog with that tab's own copy: the changed files it shows, a paused merge and the
+  // draft it holds (S4, D18). Nothing closes until the confirmation's submit (S13).
+  const requestClose = (tabId: string, trigger?: HTMLElement): void => {
+    const tab = tabs.list().find((item) => item.id === tabId);
+    if (!tab) return;
+    const from = trigger ?? repoTabs.closeButton(tabId);
+    if (!from) return;
+    const status = tab.session.shownStatus;
+    // The app's read model has no separate merge state: a paused merge is the selected worktree's unmerged entries,
+    // which the panel already calls Merge conflicts. The line names that worktree's branch, as the board does.
+    const merge = status && status.groups.conflicted.length > 0 && status.branch.head.kind === "named"
+      ? status.branch.head.name
+      : undefined;
+    closeDialog.open(tabId, closeCopy({
+      name: directoryName(tab.session.repository.root.display),
+      changed: status ? changedPaths(status).size : 0,
+      ...(merge !== undefined && { merge }),
+      draft: hasDraft(drafts.get(tab.session.repository.id)),
+    }), from);
+  };
+
+  // A confirmed close (T13): only that tab's handle, its draft and its strip entry go (D3, D18). The neighbour —
+  // the next tab, else the previous one — is selected and focused, or the empty state takes focus on Open (S4).
+  function closedTab(tabId: string): void {
+    const index = tabs.list().findIndex((tab) => tab.id === tabId);
+    if (index < 0) return;
+    const session = tabs.list()[index]!.session;
+    const name = directoryName(session.repository.root.display);
+    drafts.clear(session.repository.id);
+    const next = tabs.close(index);
+    showActive();
+    if (next) repoTabs.focus(next.id);
+    else emptyOpen.focus({ preventScroll: true });
+    announce(closedMessage(name));
+  }
 
   async function open(typed: string) {
     const path = typed.trim();

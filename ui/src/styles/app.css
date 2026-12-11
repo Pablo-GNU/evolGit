@@ -244,6 +244,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .acquire-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; margin-top: 7px; min-height: 20px; overflow-wrap: anywhere; }
 .acquire-status-item { display: inline-flex; gap: 6px; min-width: 0; }
 .acquire-status .icon { align-self: flex-start; margin-top: 2px; }
+/* The close confirmation (#close-repository-dialog): the board's copy block and its narrower width (T13). */
+.close-repository-copy { padding: 14px 16px; }
+.close-repository-copy p + p { margin-top: 5px; }
+#close-repository-dialog { width: min(460px, calc(100% - 24px)); }
 /* The Clone dialog's own parts: the source tablist, the URL facts, the environment note and the progress meter. */
 .source-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 .source-tabs [aria-selected="true"] { background: var(--selection); border-bottom-color: var(--accent); font-weight: 650; }

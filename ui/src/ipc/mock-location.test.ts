@@ -62,6 +62,23 @@ it("keeps Open's path rules: a relative path is an error", async () => {
   expect(await mock.checkLocation("demo/main")).toMatchObject({ ok: false, error: { code: "invalid_path" } });
 });
 
+// Closing a tab (T13): the mock closes the handle it holds, and one demo scenario refuses so the app's context
+// report can be exercised headlessly.
+it("closes a tab's handle, and refuses the one scenario whose agent session ended", async () => {
+  const closed = await mock.openRepository("/demo/main");
+  if (!closed.ok) throw new Error(closed.error.code);
+  expect(await mock.closeRepository(closed.value.id)).toEqual({ ok: true, value: undefined });
+  // The handle is gone: the tab's reads answer unknown_repository, as after a real close.
+  expect(await mock.listWorktrees(closed.value.id)).toMatchObject({ ok: false, error: { code: "unknown_repository" } });
+  expect(await mock.closeRepository(closed.value.id)).toMatchObject({ ok: false, error: { code: "unknown_repository" } });
+
+  const refused = await mock.openRepository("/demo/close/fail");
+  if (!refused.ok) throw new Error(refused.error.code);
+  expect(await mock.closeRepository(refused.value.id)).toMatchObject({ ok: false, error: { code: "agent_failed" } });
+  // A refused close keeps the repository registered: its tab stays.
+  expect(await mock.listWorktrees(refused.value.id)).toMatchObject({ ok: true });
+});
+
 it("refuses an Open of a distribution that is not enabled, as the backend does since 199a061", async () => {
   for (const typed of ["\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo", "\\\\wsl$\\Ubuntu-24.04\\home\\u\\repo"]) {
     expect(await mock.openRepository(typed), typed).toMatchObject({ ok: false, error: { code: "wsl_commit_unavailable" } });

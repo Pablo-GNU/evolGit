@@ -137,6 +137,27 @@ const scenarios = [
         && document.querySelector("#status")?.textContent.startsWith(`Opened ${wanted}.`), before + 1, name);
     }
   }],
+  ["close confirmation with the changed files and paused merge lines", "", async (ev) => {
+    await open(ev, "/demo/main");
+    await click(ev, "#repo-close-0");
+    await until(ev, () => document.querySelector("#close-repository-dialog")?.open
+      && !document.querySelector("#close-repository-files").hidden
+      && !document.querySelector("#close-repository-merge").hidden);
+  }],
+  ["close confirmation with the unsaved commit message line", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-cancel");
+    await until(ev, () => document.querySelector("#commit-composer").open === false);
+    await click(ev, "#repo-close-0");
+    await until(ev, () => document.querySelector("#close-repository-dialog")?.open
+      && !document.querySelector("#close-repository-draft").hidden);
+  }],
+  ["close confirmation of a tab with no changes", "", async (ev) => {
+    await open(ev, "/demo/clean");
+    await click(ev, "#repo-close-0");
+    await until(ev, () => document.querySelector("#close-repository-dialog")?.open);
+  }],
   ["Open dialog, the Recent list with a distribution that is not enabled", "", async (ev) => {
     await environments(ev); await toggle(ev, "Debian");
     await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));

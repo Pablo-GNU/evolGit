@@ -14,8 +14,9 @@ export interface RepoTabView {
 
 export interface RepoTabsHandlers {
   onSelect: (id: string) => void;
-  // The one close entry point: the close button, Delete on a focused tab and Ctrl+W all call it (D17).
-  onClose: (id: string) => void;
+  // The one close entry point: the close button, Delete on a focused tab and Ctrl+W all call it (D17). `trigger`
+  // is the control the confirmation returns focus to when it is cancelled.
+  onClose: (id: string, trigger: HTMLElement) => void;
 }
 
 // The repository strip of design/evolgit-desktop/01-workbench.html: one line of tabs with horizontal scroll (D19),
@@ -49,7 +50,7 @@ export function createRepoTabs(handlers: RepoTabsHandlers) {
     if (current < 0) return;
     if (event.key === "Delete") {
       event.preventDefault();
-      if (!event.repeat) handlers.onClose(views[current]!.id);
+      if (!event.repeat) handlers.onClose(views[current]!.id, tab);
       return;
     }
     const next = tabNavigation(event.key, current, views.length);
@@ -83,8 +84,11 @@ export function createRepoTabs(handlers: RepoTabsHandlers) {
       // Only tabs are in the tablist: the close button is an adjacent control, as the board has it.
       const close = h("button", {
         type: "button", id: `repo-close-${index}`, class: "control repo-tab-close", tabindex: view.selected ? "0" : "-1",
-        "aria-label": `Close ${view.name}`, title: `Close ${view.name}`, "data-repo-id": view.id,
-        onclick: () => handlers.onClose(view.id),
+        "aria-label": `Close ${view.name}`, title: `Close ${view.name}`,
+        "aria-haspopup": "dialog", "aria-controls": "close-repository-dialog", "data-repo-id": view.id,
+        onclick: (event: Event) => {
+          if (event.currentTarget instanceof HTMLElement) handlers.onClose(view.id, event.currentTarget);
+        },
       }, closeIcon());
       return h("div", { class: "repo-tab-item", "data-repo-id": view.id }, tab, close);
     });
@@ -106,5 +110,12 @@ export function createRepoTabs(handlers: RepoTabsHandlers) {
     reveal(index);
   }
 
-  return { element, render, focus };
+  // The close button of a repository's tab: Ctrl+W asks through the same control the board defaults to.
+  function closeButton(id: string): HTMLElement | undefined {
+    const index = indexOf(id);
+    if (index < 0) return undefined;
+    return scroll.querySelector<HTMLElement>(`#repo-close-${index}`) ?? undefined;
+  }
+
+  return { element, render, focus, closeButton };
 }

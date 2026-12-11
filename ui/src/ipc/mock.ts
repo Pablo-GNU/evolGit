@@ -1,7 +1,8 @@
 // Headless mock IPC (build:mock / dev:mock only). The typed repository path selects the scenario:
 // /demo/main, /demo/clean, /demo/conflict, /demo/many, /demo/errors/<code>, C:\demo\main (Windows indicator),
-// /demo/wsl (served by the Debian agent) and /demo/wsl-unc (\\wsl.localhost\Ubuntu-24.04\..., Windows Git until
-// that distribution is enabled in the environments view). The commit editor has its own: /demo/commit/hook (a hook refuses),
+// /demo/wsl (served by the Debian agent), /demo/wsl-unc (\\wsl.localhost\Ubuntu-24.04\..., Windows Git until
+// that distribution is enabled in the environments view) and /demo/close/fail (close_repository refuses, T13).
+// The commit editor has its own: /demo/commit/hook (a hook refuses),
 // /demo/commit/identity (identity unset), /demo/commit/stale (the staged set changes under the editor once), /demo/commit/slow
 // (a hook runs until Cancel), /demo/commit/published (the tip is on the upstream), /demo/commit/unborn (no commit yet),
 // /demo/commit/signing (Git signs commits and the signature fails), /demo/commit/locked (the index lock is held for three
@@ -37,6 +38,8 @@ interface Scenario {
   worktrees: WorktreeDto[];
   status: (worktree: WorktreeDto) => IpcResult<WorktreeStatusDto>;
   commit: CommitState;
+  // The one demo scenario whose close_repository refuses, for the app's context report (T13).
+  closeError?: IpcError;
 }
 
 const LATENCY_MS = 50;
@@ -134,10 +137,11 @@ function scenario(typed: string): IpcResult<Scenario> {
   const unc = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i.exec(path)?.[1];
   if (unc) return ok(wslScenario(unc, all));
   const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow|published|unborn|signing|locked|hookedit|capped|cappedfail|moved|indexchanged|stuck|unchecked|busy|nopreview)$/.exec(path)?.[1] as CommitKind | undefined;
-  const served = (status: Scenario["status"], list: WorktreeDto[], kind: CommitKind = "ok"): Scenario =>
-    ({ repository: repository(repositoryFixture), worktrees: list, status, commit: newCommitState(kind) });
+  const served = (status: Scenario["status"], list: WorktreeDto[], kind: CommitKind = "ok", closeError?: IpcError): Scenario =>
+    ({ repository: repository(repositoryFixture), worktrees: list, status, commit: newCommitState(kind), ...(closeError && { closeError }) });
   if (commitKind) return ok(served(mainStatus, all, commitKind));
   switch (path) {
+    case "/demo/close/fail": return ok(served(mainStatus, first, "ok", errorFor("agent_failed")));
     case "C:\\demo\\main": return ok(served(mainStatus, all));
     case "/demo/main": return ok(served(mainStatus, all));
     case "/demo/clean": return ok(served((w) => ok(withGroups(w, emptyGroups())), first));
@@ -294,7 +298,12 @@ export const mockIpcClient: IpcClient = {
   },
   async closeRepository(repositoryId) {
     await delay();
-    return open.delete(repositoryId) ? ok(undefined) : fail(errorFor("unknown_repository"));
+    const found = open.get(repositoryId);
+    if (!found) return fail(errorFor("unknown_repository"));
+    // A refused close keeps the handle, as the backend's failure does: the tab stays (T13).
+    if (found.closeError) return fail(found.closeError);
+    open.delete(repositoryId);
+    return ok(undefined);
   },
   // The pinned Recent list; the mock does not record opens of its own.
   async recentRepositories() {
