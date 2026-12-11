@@ -51,8 +51,8 @@
 //! If GIT_SSH_COMMAND, GIT_SSH or core.sshCommand is configured, only the user's
 //! SSH command can decide trust. EvolGit does not inspect or write a different
 //! store; trust must be established outside the app if that command rejects it.
-//! Conditional Git includes are also treated as user-managed: Git can evaluate
-//! them differently once the new repository exists.
+//! Any listed conditional include target that sets core.sshCommand counts as
+//! custom regardless of whether its condition will match after cloning.
 //!
 //! ## Progress and Stop
 //!
@@ -81,6 +81,7 @@ mod tests;
 mod trust;
 
 use crate::{
+    path::GitPath,
     runner::{self, remove_repository_environment, GitError},
     ssh::{
         self, Acceptance, AcceptedKey, HostKeyReport, HostKeyState, SshError, SshHostKeys,
@@ -89,7 +90,7 @@ use crate::{
     stream::{self, CancelToken, Exit, OutputChunk, OutputStream, RetainedOutput},
 };
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -612,7 +613,7 @@ impl CloneRunner {
             .ancestors()
             .find(|path| path.parent().is_some_and(Path::is_dir))
             .ok_or(CloneError::Ssh(SshError::ReviewStale))?;
-        let probe = |args: &[&str]| {
+        let probe = |args: &[&OsStr]| {
             let mut command = self.git();
             command
                 .arg("-C")
@@ -635,8 +636,8 @@ impl CloneRunner {
                 runner::process::run(&mut command, Duration::from_secs(5), 64 * 1024)
                     .map_err(CloneError::Git)?;
             match status.code() {
-                Some(0) => Ok(true),
-                Some(1) if output.stderr.is_empty() && output.stdout.is_empty() => Ok(false),
+                Some(0) => Ok(output.stdout),
+                Some(1) if output.stderr.is_empty() && output.stdout.is_empty() => Ok(Vec::new()),
                 code => Err(CloneError::Ssh(SshError::ToolFailed {
                     tool: "git config".into(),
                     code,
@@ -644,11 +645,38 @@ impl CloneRunner {
                 })),
             }
         };
-        // A read-only probe cannot create the future .git directory to make
-        // Git evaluate conditional includes exactly as clone does. Do not
-        // override the transport or offer acceptance if one could apply.
-        Ok(probe(&["--get", "core.sshCommand"])?
-            || probe(&["--name-only", "--get-regexp", r"^includeif\..*\.path$"])?)
+        let get_ssh = ["--get", "core.sshCommand"].map(OsStr::new);
+        if !probe(&get_ssh)?.is_empty() {
+            return Ok(true);
+        }
+        let format = ["--null", "--show-origin", "--type=path"].map(OsStr::new);
+        let filter = ["--get-regexp", r"^includeif\..*\.path$"].map(OsStr::new);
+        let included = probe(&[format.as_slice(), &filter].concat())?;
+        let invalid =
+            || CloneError::Ssh(io::Error::other("Invalid Git config include path").into());
+        let path = |bytes: &[u8]| {
+            GitPath::from(bytes.to_vec())
+                .to_path_buf()
+                .map_err(|_| invalid())
+        };
+        let mut fields = included.split(|byte| *byte == 0);
+        while let (Some(origin), Some(entry)) = (fields.next(), fields.next()) {
+            let mut setting = entry.splitn(2, |byte| *byte == b'\n');
+            let value = setting.nth(1).ok_or_else(invalid)?;
+            let mut target = path(value)?;
+            if target.is_relative() {
+                let origin = path(origin.strip_prefix(b"file:").ok_or_else(invalid)?)?;
+                target = existing_parent(parent).join(origin).with_file_name(target);
+            }
+            if !target.is_file() || fs::File::open(&target).is_err() {
+                continue;
+            }
+            let file = ["--includes".as_ref(), "--file".as_ref(), target.as_os_str()];
+            if !probe(&[file.as_slice(), &get_ssh].concat())?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Accept only a reviewed key in the same store. A custom Git SSH command

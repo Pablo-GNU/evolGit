@@ -4,12 +4,12 @@ use crate::ssh::{
     Acceptance, AcceptedKey, HostKeyReport, HostKeyState, SshConfig, SshError, SshRemote,
 };
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::HashMap,
     path::PathBuf,
     sync::{Mutex, PoisonError},
 };
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(super) struct Context {
     pub parent: PathBuf,
     pub destination: PathBuf,
@@ -27,7 +27,7 @@ struct Review {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Reviews(Mutex<HashMap<(String, u16), Option<Review>>>);
+pub(super) struct Reviews(Mutex<HashMap<(String, u16), Review>>);
 
 impl Reviews {
     pub fn record(&self, report: &HostKeyReport, context: Context) {
@@ -41,21 +41,8 @@ impl Reviews {
             used: false,
         };
         let mut reviews = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match reviews.entry((report.host.clone(), report.port)) {
-            Entry::Vacant(slot) => {
-                slot.insert(Some(review));
-            }
-            Entry::Occupied(mut slot) => {
-                // Protocol 4 has no review ID. When two different contexts show
-                // this address, a delayed Accept cannot disambiguate them. Do
-                // not let another report silently make that Accept valid again.
-                let same = slot
-                    .get()
-                    .as_ref()
-                    .is_some_and(|prior| prior.context == review.context);
-                slot.insert(same.then_some(review));
-            }
-        }
+        // Accept checks the key against the latest report for this address.
+        reviews.insert((report.host.clone(), report.port), review);
     }
 
     pub fn accept(
@@ -69,7 +56,6 @@ impl Reviews {
         let mut reviews = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let review = reviews
             .get_mut(&(remote.host.clone(), remote.port))
-            .and_then(Option::as_mut)
             .ok_or(SshError::ReviewStale)?;
         if review.state == HostKeyState::Changed {
             return Err(SshError::ChangedKey {

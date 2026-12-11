@@ -408,7 +408,7 @@ fn core_ssh_command_conditional_on_the_clones_git_directory_is_preserved() {
         format!(
             "[includeIf \"gitdir:{}/repo/.git\"]\n\tpath = {}\n",
             parent.display(),
-            included.display()
+            included.file_name().unwrap().to_string_lossy()
         ),
     )
     .unwrap();
@@ -447,6 +447,29 @@ fn core_ssh_command_conditional_on_the_clones_git_directory_is_preserved() {
     assert_eq!(result["exitCode"], 128);
     assert!(output_text(&agent.events("op1")).contains("Host key verification failed."));
     assert_eq!(result["disk"]["state"], "nothing");
+    assert!(!parent.join("repo").exists());
+    agent.finish();
+
+    fs::write(&included, "[user]\nemail = owner@example.invalid\n").unwrap();
+    let host_key = keypair(&temp.dir("keys"), "host");
+    let known_hosts = temp.path("known_hosts");
+    write_executable(&bin.join("ssh"), &format!(
+        "printf '%s\\n' 'hostname {SSH_HOST}' 'port {SSH_PORT}' 'globalknownhostsfile none' 'userknownhostsfile {}'",
+        known_hosts.display()
+    ));
+    write_executable(
+        &bin.join("ssh-keyscan"),
+        &format!("echo '{SSH_HOST} {host_key}'"),
+    );
+    let mut agent = Agent::spawn_command(setup(AGENT));
+    let result = agent.result("clone", ssh_plan(&temp));
+    assert_eq!(result["outcome"], "hostKeyRequired", "{result}");
+    assert_eq!(
+        result["report"]["keys"][0]["fingerprintSha256"],
+        fingerprint(&host_key)
+    );
+    assert!(agent.events("op1").is_empty());
+    assert!(!known_hosts.exists());
     assert!(!parent.join("repo").exists());
     agent.finish();
 }

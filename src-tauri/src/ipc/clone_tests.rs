@@ -1086,36 +1086,49 @@ fn a_review_cannot_write_again_after_the_accepted_key_is_removed() {
 }
 
 #[test]
-fn two_reviews_of_the_same_host_for_distinct_ssh_users_are_ambiguous() {
+fn accepting_uses_the_latest_review_and_a_retry_refreshes_it() {
     let fixture = Fixture::new();
     let host_key = keypair(&fixture.temp.0.join("keys"), "host");
-    let known_hosts =
-        fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
+    fixture.ssh_environment(SSH_HOST, &[], &[presented_line(SSH_HOST, &host_key)]);
+    write_executable(
+        &fixture.temp.0.join("ssh"),
+        &format!("printf 'hostname {SSH_HOST}\\nport {SSH_PORT}\\nglobalknownhostsfile none\\nuserknownhostsfile %s/known_hosts\\n' \"$PWD\""),
+    );
     let (program, marker) = marker_git(&fixture);
     let state = fixture.state(&program);
-    for user in ["owner", "git"] {
-        let url = format!("ssh://{user}@{SSH_HOST}:{SSH_PORT}/owner/repo.git");
-        let (_, receiver) = fixture.start(&state, fixture.plan(&url, "repo")).unwrap();
-        assert!(matches!(
-            finish(&receiver).1,
-            CloneFinalDto::HostKeyRequired { .. }
-        ));
+    let a = &fixture.parent;
+    let b = &fixture.temp.0;
+    let line = known_hosts_line(SSH_HOST, SSH_PORT, &host_key);
+    for (index, (parent, folder)) in [(a, "a"), (b, "b"), (a, "a")].into_iter().enumerate() {
+        let mut plan = fixture.plan(&ssh_url(), folder);
+        plan.parent = path_string(parent);
+        let (_, receiver) = fixture.start(&state, plan).unwrap();
+        let (events, result) = finish(&receiver);
+        assert!(events.is_empty());
+        assert!(matches!(result, CloneFinalDto::HostKeyRequired { .. }));
+        if index == 0 {
+            continue;
+        }
+        assert!(!a.join("known_hosts").exists());
+        let accepted = accept_host_key(
+            &state,
+            EnvironmentDto::Native,
+            SSH_HOST.into(),
+            SSH_PORT,
+            "ssh-ed25519".into(),
+            fingerprint(&host_key),
+        )
+        .unwrap();
+        let expected = parent.join("known_hosts");
+        assert!(
+            matches!(&accepted, AcceptHostKeyDto::Written { path } if path.display == path_string(&expected)),
+            "{accepted:?}"
+        );
+        assert_eq!(fs::read_to_string(expected).unwrap(), line);
     }
-    let refused = accept_host_key(
-        &state,
-        EnvironmentDto::Native,
-        SSH_HOST.into(),
-        SSH_PORT,
-        "ssh-ed25519".into(),
-        fingerprint(&host_key),
-    )
-    .unwrap();
-    assert!(
-        matches!(refused, AcceptHostKeyDto::Refused { code, .. } if code == "clone_host_key_review_stale")
-    );
-    assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
     assert!(!marker.exists());
-    assert!(!fixture.parent.join("repo").exists());
+    assert!(!a.join("a").exists());
+    assert!(!b.join("b").exists());
 }
 
 #[test]
