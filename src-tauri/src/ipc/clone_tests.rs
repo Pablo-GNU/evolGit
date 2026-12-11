@@ -558,6 +558,39 @@ fn a_second_clone_into_the_same_destination_is_busy() {
     ));
 }
 
+/// A destination whose parent folder does not exist yet is still one destination: the
+/// path is normalised, so every spelling of the missing folder meets the running clone
+/// (`T7`, `T8`).
+#[test]
+fn a_missing_parent_is_one_busy_guard_identity_however_it_is_spelled() {
+    let fixture = Fixture::new();
+    let pid_file = fixture.temp.0.join("git.pid");
+    let state = fixture.state(&slow_git(&fixture, &pid_file));
+    let missing = path_string(&fixture.parent.join("missing"));
+    let parent = path_string(&fixture.parent);
+    let plan = |p: &str| ClonePlanDto {
+        parent: p.into(),
+        ..fixture.plan("https://git.example.invalid/owner/repo.git", "repo")
+    };
+    let (first, receiver) = fixture.start(&state, plan(&missing)).unwrap();
+    receiver.recv_timeout(TIMEOUT).unwrap();
+    for spelling in [
+        format!("{missing}/."),
+        format!("{missing}/x/.."),
+        format!("{missing}//"),
+        format!("{parent}//missing"),
+    ] {
+        let refused = fixture.start(&state, plan(&spelling)).unwrap_err();
+        assert_eq!(refused.code, "clone_busy", "{spelling:?}");
+    }
+    cancel_clone(&state, first.operation_id).unwrap();
+    while let Ok(event) = receiver.recv_timeout(TIMEOUT) {
+        if matches!(event, CloneEventDto::Finished { .. }) {
+            break;
+        }
+    }
+}
+
 /// Two clones into one real folder are one clone, whichever way its name is cased:
 /// each host's filesystem decides. A Windows host's own paths are compared as NTFS
 /// compares them, a distribution's and a Linux host's exactly (`T7`).

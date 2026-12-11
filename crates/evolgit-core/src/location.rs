@@ -33,9 +33,7 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
         .find_map(|&quote| path.strip_prefix(quote)?.strip_suffix(quote))
         .unwrap_or(path);
 
-    let invalid = |reason: &str| CoreError::InvalidPath {
-        reason: reason.into(),
-    };
+    let invalid = invalid_path;
     if path.trim().is_empty() {
         return Err(invalid("path is empty"));
     }
@@ -52,6 +50,14 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
     }
 
     Err(invalid("expected an absolute Unix, drive, or UNC path"))
+}
+
+/// The refusal of a path that is not an absolute Unix, drive, or UNC path, in the
+/// words `parse_input_path` and `route_location_on` share.
+fn invalid_path(reason: &str) -> CoreError {
+    CoreError::InvalidPath {
+        reason: reason.into(),
+    }
 }
 
 /// Classifies paths without consulting the filesystem. Only Windows treats
@@ -107,16 +113,25 @@ impl Host {
     }
 }
 
-/// `route_location` for a given host. On Windows a bare absolute Linux path
+/// `route_location_on` for a given host. On Windows a bare absolute Linux path
 /// (`/home/...`, `/mnt/c/...`: it starts with `/` and is not a `//host/share`
 /// UNC path) is refused: it belongs to no environment, and neither Windows Git
-/// nor an agent may guess one. On Linux nothing changes.
+/// nor an agent may guess one. A leading `//` is a UNC path's forward-slash
+/// spelling on Windows, never a Unix root, so a `//` path that names no share
+/// (a doubled separator before the share's name included) is refused as an
+/// invalid path, in the same words as its backslash spelling, instead of being
+/// advised to be written as a WSL path. On Linux nothing changes.
 pub fn route_location_on(
     host: Host,
     path: &str,
     enabled_distros: &[String],
 ) -> Result<Route, CoreError> {
     if host == Host::Windows && path.starts_with('/') && !is_unc(path) {
+        if path.starts_with("//") {
+            return Err(invalid_path(
+                "expected an absolute Unix, drive, or UNC path",
+            ));
+        }
         return Err(CoreError::LinuxPathOnWindows { path: path.into() });
     }
     Ok(route(host, path, enabled_distros))

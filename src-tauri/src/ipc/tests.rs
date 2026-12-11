@@ -472,6 +472,32 @@ fn opening_a_plain_unc_path_with_a_doubled_separator_is_refused_as_before() {
 }
 
 #[test]
+fn opening_a_plain_unc_path_with_a_doubled_separator_is_refused_on_either_host() {
+    for host in [Host::Linux, Host::Windows] {
+        let state = AppState::default().with_host(host);
+        let mut paths = vec![
+            r"\\server\\share\repo",
+            r"\\server\\share",
+            r"\\server\\\share\repo",
+            r"\\server/\share\repo",
+        ];
+        // A leading `//` is a UNC path's forward-slash spelling on Windows, never a
+        // Unix root: the same share is refused in the same words, not with WSL advice.
+        if host == Host::Windows {
+            paths.push("//server//share/repo");
+        }
+        for path in paths {
+            let refused = open_repository(&state, path.into()).unwrap_err();
+            assert_eq!(refused.code, "invalid_path", "{host:?} {path:?}");
+            assert_eq!(
+                refused.message, "Invalid path: expected an absolute Unix, drive, or UNC path",
+                "{host:?} {path:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn maps_validation_and_core_errors() {
     let temp = TempDir::new();
     let state = AppState::default();

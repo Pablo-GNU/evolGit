@@ -367,7 +367,6 @@ fn a_windows_host_refuses_bare_linux_paths_whatever_is_enabled() {
         "/",
         "/Debian/home",
         "/tmp",
-        "//home",
     ] {
         for names in [&[][..], &["Debian"][..]] {
             assert!(
@@ -378,6 +377,45 @@ fn a_windows_host_refuses_bare_linux_paths_whatever_is_enabled() {
                 "{path:?}"
             );
         }
+    }
+}
+
+/// A Windows host reads a leading `//` as a UNC path's forward-slash spelling, never
+/// as a Unix root: the share refused in its `\\` spelling is refused here too, in the
+/// same words, instead of being advised to be written as a WSL path (`T7`, `T8`).
+#[test]
+fn a_windows_host_refuses_a_forward_slash_unc_that_names_no_share() {
+    for path in [
+        "//server//share/repo",
+        "//server//share",
+        "//server///share/repo",
+        "//server/\\share/repo",
+        // No share at all, like `\\home`: it is not an absolute path on Windows.
+        "//home",
+        "//wsl.localhost",
+    ] {
+        let error = on(Host::Windows, path, &["Debian"]).expect_err(path);
+        assert!(
+            matches!(error, CoreError::InvalidPath { .. }),
+            "{path:?}: {error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "Invalid path: expected an absolute Unix, drive, or UNC path",
+            "{path:?}"
+        );
+    }
+    // A share, canonical or with a doubled separator after a WSL host, keeps its answer.
+    for path in ["//server/share/repo", "//wsl.localhost//Debian/home/u"] {
+        assert!(on(Host::Windows, path, &["Debian"]).is_ok(), "{path:?}");
+    }
+    // A Linux host keeps every `//` path a local one, as slice 1 did.
+    for path in ["//server//share/repo", "//home", "//wsl.localhost"] {
+        assert_eq!(
+            on(Host::Linux, path, &[]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
     }
 }
 
