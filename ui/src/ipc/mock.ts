@@ -211,6 +211,15 @@ function uncPath(path: string): { distro: string; linux: string } | undefined {
   return distro ? { distro, linux: `/${(match?.[2] ?? "").replaceAll("\\", "/")}` } : undefined;
 }
 
+// The open tab a folder resolves to: the root itself or a folder inside it, split by the root's own separator.
+// One repository is one handle (D2), so check_location and Open both answer that tab for any of its folders.
+function openTabOf(path: string): [string, Scenario] | undefined {
+  return [...open.entries()].find(([, found]) => {
+    const root = found.repository.root.display.replace(/[\\/]+$/, "");
+    return path === root || path.startsWith(`${root}${root.includes("\\") ? "\\" : "/"}`);
+  });
+}
+
 // The read-only check behind Open (its own demo paths): every state the app can answer, and no repository
 // registered, because it only reads what is open.
 function checkedLocation(typed: string): IpcResult<LocationCheckDto> {
@@ -224,8 +233,7 @@ function checkedLocation(typed: string): IpcResult<LocationCheckDto> {
   const warnings: WarningDto[] = /^\/mnt\/[a-z](?:\/|$)/i.test(folder) ? [{ code: "slow_windows_mount" }] : [];
   // The tab the repository has: the mock's own id, which is what openRepository answered. A folder below a
   // root is the same repository, as the real check answers.
-  const within = (root: string) => folder === root || folder.startsWith(`${root.replace(/[\\/]+$/, "")}${root.includes("\\") ? "\\" : "/"}`);
-  const already = [...open.entries()].find(([, found]) => within(found.repository.root.display));
+  const already = openTabOf(folder);
   if (already) {
     const [id, found] = already;
     return ok({
@@ -267,6 +275,13 @@ export const mockIpcClient: IpcClient = {
     // refuses such a path before any read (199a061), so the mock refuses it too, with the same code.
     const unc = uncPath(path.trim().replace(/[\\/]+$/, ""));
     if (unc && !environments().isEnabled(unc.distro)) return fail(errorFor("wsl_commit_unavailable"));
+    // A folder of an open repository is that repository, which the backend resolves before it compares identity: it
+    // answers that tab even for a path no scenario names, such as a clone's destination.
+    const known = openTabOf(unc ? unc.linux : path.trim().replace(/[\\/]+$/, ""));
+    if (known) {
+      const [id, found] = known;
+      return ok({ ...found.repository, id, outcome: "alreadyOpen" });
+    }
     const found = scenario(path);
     if (!found.ok) return found;
     // One repository is one handle (D2): an open of an open repository answers that tab as

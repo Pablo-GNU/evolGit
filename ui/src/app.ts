@@ -54,7 +54,6 @@ export function startApp(root: HTMLElement) {
   let enabledDistros: string[] = [];
 
   const sessionOf = (): TabSession | undefined => tabs.active()?.session;
-  const repositoryOf = (): RepositoryDto | undefined => sessionOf()?.repository;
   const newSession = (repository: RepositoryDto): TabSession => ({
     repository,
     worktrees: [],
@@ -132,7 +131,9 @@ export function startApp(root: HTMLElement) {
   // repository the check found. A successful Open adds a tab or focuses the tab that already has it (D2).
   const openDialog = createOpenDialog({
     api: ipc,
-    current: repositoryOf,
+    // Every tab's repository, not only the one shown: a repository open in a background tab is an open tab too, so
+    // its Recent row says so and goes to it (D2).
+    open: () => tabs.list().map((tab) => tab.session.repository),
     busy: () => opening,
     onOpen: (path) => void open(path),
     onEnableSettings: (from) => settings.open(from, true),

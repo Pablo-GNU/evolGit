@@ -58,6 +58,23 @@ it("serves a distribution's path with its agent, and answers a distribution that
   });
 });
 
+it("answers the tab of a repository a folder belongs to, as the backend resolves a subfolder", async () => {
+  const main = await mock.openRepository("/demo/main");
+  if (!main.ok) throw new Error(main.error.code);
+  // A folder inside an open repository is that repository: Open answers its tab, as check_location already does,
+  // and registers nothing, so a clone's destination reaches its tab too (D2).
+  expect(await mock.openRepository("/demo/main/src")).toMatchObject({
+    ok: true, value: { outcome: "alreadyOpen", id: main.value.id, root: main.value.root },
+  });
+  expect(await mock.listWorktrees("mock-2")).toMatchObject({ ok: false, error: { code: "unknown_repository" } });
+  // The root's own separator decides what is a folder inside it.
+  const windows = await mock.openRepository("C:\\demo\\main");
+  if (!windows.ok) throw new Error(windows.error.code);
+  expect(await mock.openRepository("C:\\demo\\main\\src")).toMatchObject({
+    ok: true, value: { outcome: "alreadyOpen", id: windows.value.id, root: windows.value.root },
+  });
+});
+
 it("keeps Open's path rules: a relative path is an error", async () => {
   expect(await mock.checkLocation("demo/main")).toMatchObject({ ok: false, error: { code: "invalid_path" } });
 });

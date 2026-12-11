@@ -11,8 +11,9 @@ type Api = Pick<IpcClient, "checkLocation" | "recentRepositories" | "listEnviron
 
 export interface OpenDialogDeps {
   api: Api;
-  // The repository the app shows now: its Recent row is the open tab (D2).
-  current: () => RepositoryDto | undefined;
+  // Every repository the app has open, one per tab: a Recent row whose repository one of them holds reads
+  // "Open tab" and goes to that tab (D2).
+  open: () => readonly RepositoryDto[];
   // A repository is still being opened or read: Open waits for it (S13).
   busy: () => boolean;
   // Opens one repository, exactly the path the dialog validated.
@@ -115,9 +116,8 @@ export function createOpenDialog(deps: OpenDialogDeps) {
   }
 
   function renderRecents() {
-    const open = deps.current();
     const rows = recentRows({
-      recent, now: Date.now(), ...(environments !== undefined && { environments }), ...(open !== undefined && { open }),
+      recent, now: Date.now(), ...(environments !== undefined && { environments }), open: deps.open(),
     });
     fill(recents, ...rows.map((row, index) => {
       const button = h("button", { type: "button", class: "acquire-row", disabled: row.disabled },

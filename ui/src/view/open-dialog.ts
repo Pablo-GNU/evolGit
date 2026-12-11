@@ -1,4 +1,4 @@
-import type { EnvironmentDto, EnvironmentEntryDto, LocationCheckDto, RecentRepositoryDto, RepositoryDto } from "../ipc/types";
+import type { EnvironmentDto, EnvironmentEntryDto, LocationCheckDto, PathDto, RecentRepositoryDto, RepositoryDto } from "../ipc/types";
 import { environmentLabel } from "./environments";
 import { directoryName } from "./worktrees";
 
@@ -52,8 +52,9 @@ export interface RecentSource {
   // The environments the app knows, absent when they could not be listed: then no row is disabled for its
   // distribution, because nothing says it is not enabled.
   environments?: readonly EnvironmentEntryDto[];
-  // The repository the app shows now: its own row is the open tab (D2 identity: environment plus path).
-  open?: RepositoryDto;
+  // Every repository the app has open, one per tab: a row whose repository one of them holds is an open tab,
+  // whichever tab shows it, so a repository open in a background tab never reads "Closed" (D2).
+  open?: readonly RepositoryDto[];
   now: number;
 }
 
@@ -86,24 +87,30 @@ const windowsPath = (path: string) => /^[A-Za-z]:|^\\\\/.test(path);
 const samePath = (one: string, other: string) =>
   one === other || (windowsPath(one) && windowsPath(other) && one.toLowerCase() === other.toLowerCase());
 
+// A repository's identity is its environment plus its location, the pair the backend compares (D2). The tab
+// sessions carry that pair as the backend sent it, so the location's raw bytes decide first and the rendering is
+// compared — case-insensitively for a Windows path — only when the bytes differ.
+const sameRepository = (repository: RepositoryDto, environment: EnvironmentDto, path: PathDto): boolean =>
+  sameEnvironment(environment, repository.environment)
+  && (repository.root.raw === path.raw || samePath(path.display, repository.root.display));
+
 // The distributions the list says are enabled, matched ignoring case as the backend does.
 const enabledDistros = (environments: readonly EnvironmentEntryDto[] | undefined): string[] | undefined =>
   environments?.filter((entry) => entry.kind === "wsl" && entry.enabled).map((entry) => entry.name.toLowerCase());
 
 export function recentRows(source: RecentSource): RecentRow[] {
   const enabled = enabledDistros(source.environments);
+  const open = source.open ?? [];
   return source.recent.map((entry) => {
     const { environment, name, path, lastOpenedAt } = entry;
     const unavailable = environment.kind === "wsl" && enabled !== undefined && !enabled.includes(environment.distro.toLowerCase());
-    const shown = source.open !== undefined
-      && sameEnvironment(environment, source.open.environment)
-      && samePath(path.display, source.open.root.display);
+    const opened = open.some((repository) => sameRepository(repository, environment, path));
     return {
       name,
       environment: environmentLabel(environment, path.display),
       path: path.display,
       opened: openedText(lastOpenedAt, source.now),
-      state: unavailable ? "Distribution not enabled" : shown ? "Open tab" : "Closed",
+      state: unavailable ? "Distribution not enabled" : opened ? "Open tab" : "Closed",
       disabled: unavailable,
       enableLink: unavailable,
     };

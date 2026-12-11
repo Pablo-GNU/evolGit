@@ -47,20 +47,46 @@ it("says when each repository was last opened, as the board's Recent list does",
 });
 
 it("marks the open repository's row as the open tab and the other rows as closed", () => {
-  const rows = recentRows(source({ open }));
+  const rows = recentRows(source({ open: [open] }));
   // The fixture repository is /repo/main; no Recent row is that path, so every row is closed.
   expect(rows.map((row) => row.state)).toEqual(["Closed", "Closed", "Closed"]);
   const mine: RecentRepositoryDto = { name: "main", environment: { kind: "native" }, path: path("/repo/main"), lastOpenedAt: at(2025, 12, 11, 9, 0) };
-  expect(recentRows(source({ open, recent: [mine] }))[0]?.state).toBe("Open tab");
+  expect(recentRows(source({ open: [open], recent: [mine] }))[0]?.state).toBe("Open tab");
   // Identity is the environment plus the path (D2): the same path in another environment is another repository.
   const other: RecentRepositoryDto = { ...mine, path: path("C:\\Repos\\Main"), environment: { kind: "native" } };
   const windows: RepositoryDto = { ...open, root: path("c:\\repos\\main") };
-  expect(recentRows(source({ open: windows, recent: [other] }))[0]?.state).toBe("Open tab");
-  expect(recentRows(source({ open: windows, recent: [{ ...mine, path: path("C:\\Repos\\Other") }] }))[0]?.state).toBe("Closed");
+  expect(recentRows(source({ open: [windows], recent: [other] }))[0]?.state).toBe("Open tab");
+  expect(recentRows(source({ open: [windows], recent: [{ ...mine, path: path("C:\\Repos\\Other") }] }))[0]?.state).toBe("Closed");
   const wsl: RecentRepositoryDto = { ...mine, path: path("/home/u/repo"), environment: { kind: "wsl", distro: "Debian" } };
-  expect(recentRows(source({ open: { ...open, root: path("/home/u/repo"), environment: { kind: "wsl", distro: "Debian" } }, recent: [wsl] }))[0]?.state)
+  expect(recentRows(source({ open: [{ ...open, root: path("/home/u/repo"), environment: { kind: "wsl", distro: "Debian" } }], recent: [wsl] }))[0]?.state)
     .toBe("Open tab");
-  expect(recentRows(source({ open: { ...open, root: path("/home/u/repo") }, recent: [wsl] }))[0]?.state).toBe("Closed");
+  expect(recentRows(source({ open: [{ ...open, root: path("/home/u/repo") }], recent: [wsl] }))[0]?.state).toBe("Closed");
+});
+
+it("marks a repository open in a background tab as the open tab too", () => {
+  const mine: RecentRepositoryDto = { name: "main", environment: { kind: "native" }, path: path("/repo/main"), lastOpenedAt: at(2025, 12, 11, 9, 0) };
+  const other: RecentRepositoryDto = { ...mine, name: "other", path: path("/repo/other") };
+  const closed: RecentRepositoryDto = { ...mine, name: "closed", path: path("/repo/closed") };
+  // Two tabs open, the second one shown: the tab the app does not show is open just the same (D2), so its row is
+  // an open tab and not "Closed".
+  const shown: RepositoryDto = { ...open, root: path("/repo/main") };
+  const background: RepositoryDto = { ...open, id: "r2", root: path("/repo/other"), commonDir: path("/repo/other/.git") };
+  const rows = recentRows(source({ open: [shown, background], recent: [mine, other, closed] }));
+  expect(rows.map((row) => [row.name, row.state])).toEqual([
+    ["main", "Open tab"], ["other", "Open tab"], ["closed", "Closed"],
+  ]);
+  // Reading again with the other tab shown changes nothing: what is open is the tabs, not the selection.
+  expect(recentRows(source({ open: [background, shown], recent: [other] }))[0]?.state).toBe("Open tab");
+  // A tab of another environment with the same path is another repository, and its row stays closed.
+  const wsl: RecentRepositoryDto = { ...other, environment: { kind: "wsl", distro: "Debian" } };
+  expect(recentRows(source({ open: [shown, background], recent: [wsl] }))[0]?.state).toBe("Closed");
+  // The backend's own bytes are the identity and decide before the rendering: a path whose rendering is lossy
+  // (a byte that does not decode) is still the repository the tab holds.
+  const bytes = btoa("/repo/mai\u00ffn");
+  expect(recentRows(source({
+    open: [{ ...open, root: { display: "/repo/mai\ufffdn", raw: bytes } }],
+    recent: [{ ...mine, path: { display: "/repo/main", raw: bytes } }],
+  }))[0]?.state).toBe("Open tab");
 });
 
 it("disables a row whose distribution is not enabled, and offers the themed Settings link", () => {

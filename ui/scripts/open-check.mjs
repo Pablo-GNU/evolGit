@@ -12,6 +12,7 @@ import { enter, press, renderedControlIssues, wait, waitFor } from "../../tests/
 const page = resolve("ui/dist-mock/index.html");
 assert.ok(existsSync(page), "run `pnpm --dir ui build:mock` first");
 const dialog = "#open-repository-dialog", form = "#open-repository-form", trigger = "#open-repository";
+const cloneDialog = "#clone-repository-dialog", cloneTrigger = "#clone-repository";
 const path = "#open-path", submit = "#open-submit", cancel = "#open-cancel", validation = "#open-validation";
 
 await inChrome(async ({ open, size, ev, key, call, errors }) => {
@@ -205,6 +206,73 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     const rows = await ev(() => [...document.querySelectorAll("#recent-repositories button")]
       .map((b) => [...b.querySelectorAll(".meta")].at(-1).textContent));
     assert.ok(rows.every((state) => state === "Closed"), "the mock's pinned Recent list names no open repository");
+  });
+
+  await scenario("a repository open in a background tab reads Open tab in Recent", async () => {
+    // A clone records its destination in the Recent list. The mock's pinned list already names the destination this
+    // clone writes, so the row under test names a repository that is really open, as the backend's list would.
+    await click(cloneTrigger);
+    await waitFor(ev, (s) => document.querySelector(s)?.open === true, "the Clone dialog", cloneDialog);
+    await enter(ev, "#clone-url", "https://git.example.test/ok/evolgit.git");
+    await enter(ev, "#clone-path", "/home/user/dev/evolgit");
+    await waitFor(ev, (s) => document.querySelector(s).textContent.trim() !== "", "the destination answer", "#clone-validation");
+    assert.equal(await text("#clone-validation"), "Destination available.");
+    await click("#clone-submit");
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the Clone dialog to close", cloneDialog);
+    await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Cloned evolgit"), "the clone announcement");
+    assert.equal(await text("#repo-name"), "evolgit");
+    // A second repository: the cloned tab is now the one the app does not show.
+    await openDialog();
+    await typePath("/demo/main");
+    await click(submit);
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close", dialog);
+    await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened main"), "main to open");
+    assert.equal(await text("#repo-name"), "main");
+    // Every open repository is an open tab (D2), so the background tab's row says so and not "Closed".
+    await openDialog();
+    const rows = await ev(() => [...document.querySelectorAll("#recent-repositories li")].map((li) => {
+      const button = li.querySelector("button");
+      return [button.querySelector("strong").textContent, [...button.querySelectorAll(".meta")].at(-1).textContent, button.disabled];
+    }));
+    assert.deepEqual(rows, [["evolgit", "Open tab", false], ["parser", "Closed", false], ["notes", "Closed", false]]);
+    // Reading the list opens nothing: the two tabs stay two, and no third one appears for the background tab.
+    assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((el) => el.textContent)),
+      ["evolgit", "main"]);
+    // Activating that row goes to its tab: the tab the app did not show becomes the selected and focused one, and
+    // no second tab is made for the same repository.
+    await ev(() => [...document.querySelectorAll("#recent-repositories button")]
+      .find((button) => button.querySelector("strong").textContent === "evolgit").click());
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close after the row", dialog);
+    await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Switched to evolgit"), "the switch to that tab");
+    assert.equal(await text("#repo-name"), "evolgit");
+    assert.equal(await active(), "#repo-tab-0", "the background tab's own tab takes focus");
+    assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((el) => el.textContent)),
+      ["evolgit", "main"], "no second tab for a repository that is open");
+  });
+
+  await scenario("going to a repository open in a background tab focuses that tab and adds none", async () => {
+    for (const demo of ["/demo/main", "/demo/clean"]) {
+      const name = demo.slice("/demo/".length);
+      await openDialog();
+      await typePath(demo);
+      await click(submit);
+      await waitFor(ev, (s) => !document.querySelector(s).open, `the dialog to close after ${demo}`, dialog);
+      await waitFor(ev, (n) => document.querySelector("#status")?.textContent.startsWith(`Opened ${n}`), `${demo} to open`, name);
+    }
+    assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((el) => el.textContent)),
+      ["main", "clean"]);
+    assert.equal(await text("#repo-name"), "clean", "clean is the tab the app shows");
+    // main is open in the background tab: the check says so and the button reads Go to tab, as a Recent row does.
+    await openDialog();
+    const again = await typePath("/demo/main");
+    assert.deepEqual([again.text, again.enabled, again.label], ["Already open", true, "Go to tab"]);
+    await click(submit);
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close", dialog);
+    await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Switched to main"), "the switch to the open tab");
+    assert.equal(await text("#repo-name"), "main");
+    assert.equal(await active(), "#repo-tab-0", "the tab of the repository that was already open takes focus");
+    assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((el) => el.textContent)),
+      ["main", "clean"], "no second tab for a repository that is open");
   });
 
   await scenario("a distribution that is not enabled is refused, with the themed Enable in Settings link", async () => {
