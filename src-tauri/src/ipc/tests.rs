@@ -172,7 +172,8 @@ fn opens_lists_reports_status_and_closes_by_opaque_id() {
         .iter()
         .find(|entry| entry.branch.as_deref() == Some("refs/heads/topic"))
         .unwrap();
-    assert_eq!(selected.path.display, path_string(&topic));
+    // Git uses forward slashes on Windows; compare native paths, not their spelling.
+    assert_eq!(Path::new(&selected.path.display), topic.as_path());
     assert!(!selected.is_selected_root);
     assert_eq!(selected.kind, "linked");
     assert_eq!(selected.branch.as_deref(), Some("refs/heads/topic"));

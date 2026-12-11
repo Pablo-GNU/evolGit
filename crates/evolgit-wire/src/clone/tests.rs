@@ -55,7 +55,8 @@ fn outcome(status: CloneStatus) -> CloneOutcome {
     CloneOutcome {
         plan: typed(),
         status,
-        destination: typed().destination(),
+        // This is a POSIX wire sample, not a path joined on the test host.
+        destination: PathBuf::from("/home/user/dev/repo"),
         disk: DestinationAfter::Nothing,
         phases: Vec::new(),
         output: RetainedOutput::default(),

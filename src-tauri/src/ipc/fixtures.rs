@@ -16,7 +16,7 @@ use evolgit_git::{
         StatusGroups, StatusReport,
     },
     worktree::{Lock, Prunable, Worktree, WorktreeKind, WorktreeParseError},
-    Acceptance, CloneError, CloneFailure, CloneOutcome, ClonePlan, ClonePlanError, CloneStatus,
+    Acceptance, CloneError, CloneFailure, CloneOutcome, ClonePlanError, CloneStatus,
     DestinationAfter, GitCapabilities, GitVersion, HostKeyReport, HostKeyState, PhaseUpdate,
     PlanError, RetainedOutput, SshError, SshKey,
 };
@@ -610,18 +610,6 @@ fn clone_plan(parent: &str, folder: &str, url: &str) -> ClonePlanDto {
     }
 }
 
-fn clone_outcome(plan: &ClonePlan, status: CloneStatus) -> CloneOutcome {
-    CloneOutcome {
-        plan: plan.clone(),
-        status,
-        destination: plan.destination(),
-        disk: DestinationAfter::Nothing,
-        phases: Vec::new(),
-        output: RetainedOutput::default(),
-        cancel_incomplete: false,
-    }
-}
-
 fn host_key_report(state: HostKeyState) -> HostKeyReport {
     let key = |key_type: &str, fingerprint: &str| SshKey {
         key_type: key_type.into(),
@@ -757,15 +745,23 @@ fn clone_outcome_fixture() {
         "https://git.example.invalid/owner/parser.git",
     );
     let typed = plan.to_plan().unwrap();
-    let mut cancelled = clone_outcome(&typed, CloneStatus::Cancelled);
+    // These are synthetic POSIX outcomes, regardless of the host running the test.
+    let destination = Path::new("/home/user/dev/parser");
+    let outcome = |status| CloneOutcome {
+        plan: typed.clone(),
+        status,
+        destination: destination.to_path_buf(),
+        disk: DestinationAfter::Nothing,
+        phases: Vec::new(),
+        output: RetainedOutput::default(),
+        cancel_incomplete: false,
+    };
+    let mut cancelled = outcome(CloneStatus::Cancelled);
     cancelled.disk = DestinationAfter::EmptyDirectory;
-    let mut failed = clone_outcome(
-        &typed,
-        CloneStatus::Failed {
-            failure: CloneFailure::Authentication,
-            code: Some(128),
-        },
-    );
+    let mut failed = outcome(CloneStatus::Failed {
+        failure: CloneFailure::Authentication,
+        code: Some(128),
+    });
     failed.disk = DestinationAfter::Partial {
         entries: 1,
         cleanup_error: "Permission denied (os error 13)".into(),
@@ -775,29 +771,20 @@ fn clone_outcome_fixture() {
         stderr: b"remote: Invalid username or password.\nfatal: Authentication failed\n".to_vec(),
         truncated: false,
     };
-    let mut incomplete = clone_outcome(&typed, CloneStatus::CancelIncomplete);
+    let mut incomplete = outcome(CloneStatus::CancelIncomplete);
     incomplete.cancel_incomplete = true;
     let outcomes = vec![
-        CloneFinalDto::cloned(
-            cloned_repository(),
-            PathDto::from(GitPath::from("/home/user/dev/parser")),
-        ),
+        CloneFinalDto::cloned(cloned_repository(), PathDto::of_path(destination)),
         CloneFinalDto::of_outcome(
-            &clone_outcome(
-                &typed,
-                CloneStatus::HostKeyRequired {
-                    report: host_key_report(HostKeyState::Unknown),
-                },
-            ),
+            &outcome(CloneStatus::HostKeyRequired {
+                report: host_key_report(HostKeyState::Unknown),
+            }),
             EnvironmentDto::Native,
         ),
         CloneFinalDto::of_outcome(
-            &clone_outcome(
-                &typed,
-                CloneStatus::HostKeyChanged {
-                    report: host_key_report(HostKeyState::Changed),
-                },
-            ),
+            &outcome(CloneStatus::HostKeyChanged {
+                report: host_key_report(HostKeyState::Changed),
+            }),
             EnvironmentDto::Native,
         ),
         CloneFinalDto::of_outcome(&failed, EnvironmentDto::Native),
