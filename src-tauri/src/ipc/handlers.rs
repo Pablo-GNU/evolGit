@@ -495,7 +495,16 @@ fn close_agent_handle(client: &AgentClient, remote: &RepositoryHandle) -> Result
 /// A path that is a subfolder or a linked worktree folder answers with the
 /// repository root Open would register, and an open repository answers with the
 /// id of its tab (`D2`).
-pub fn check_location(state: &AppState, path: String) -> Result<LocationCheckDto, IpcError> {
+///
+/// `url` is the Clone dialog's source URL (`T14`). With it, a destination that
+/// already holds the clone of that URL answers `alreadyCloned`, and the app opens
+/// the clone that is there instead of cloning over it. Open's own check carries no
+/// URL: it reads no remote and answers exactly what it answered before.
+pub fn check_location(
+    state: &AppState,
+    path: String,
+    url: Option<String>,
+) -> Result<LocationCheckDto, IpcError> {
     check_repository_path(&path)?;
     // A path that does not parse goes to the native service for its error.
     let route = match parse_input_path(&path) {
@@ -513,10 +522,36 @@ pub fn check_location(state: &AppState, path: String) -> Result<LocationCheckDto
                     Vec::new(),
                 ));
             }
-            checked_by_the_host(state, &path)
+            checked_by_the_host(state, &path, url.as_deref())
         }
+        // The URL is answered on the native route only: the agent's read-only probes
+        // (`open_repository`, `path_state`, protocol 4) report no remote, so a
+        // destination in a distribution keeps the board's "not empty" refusal instead
+        // of "Already cloned here" (T14, a documented gap; the protocol is unchanged).
         Route::Wsl { distro, linux_path } => checked_by_the_agent(state, &distro, &linux_path),
     }
+}
+
+/// A Clone destination that already holds the clone of the URL the check carried
+/// (`T14`): the board offers that clone, with the button reading Open, instead of
+/// refusing a folder it would never overwrite. Only a repository's own root answers
+/// it — a folder inside one is no clone destination — and only the native route can
+/// read the `origin` remote.
+fn already_cloned(
+    state: &AppState,
+    repository: &Repository,
+    url: Option<&str>,
+    warnings: Vec<WarningDto>,
+) -> Result<Option<LocationCheckDto>, IpcError> {
+    let Some(url) = url else { return Ok(None) };
+    if !state.service.is_clone_of(repository, url)? {
+        return Ok(None);
+    }
+    Ok(Some(LocationCheckDto::already_cloned(
+        EnvironmentDto::Native,
+        repository.root.clone().into(),
+        warnings,
+    )))
 }
 
 /// What a check found in a repository, before the answer names its state.
@@ -573,7 +608,11 @@ impl Checked {
     }
 }
 
-fn checked_by_the_host(state: &AppState, path: &str) -> Result<LocationCheckDto, IpcError> {
+fn checked_by_the_host(
+    state: &AppState,
+    path: &str,
+    url: Option<&str>,
+) -> Result<LocationCheckDto, IpcError> {
     let environment = EnvironmentDto::Native;
     // The notes of a location do not depend on there being a repository in it: a
     // `/mnt/c` path is slow whether or not it holds one.
@@ -585,6 +624,9 @@ fn checked_by_the_host(state: &AppState, path: &str) -> Result<LocationCheckDto,
     };
     Ok(match state.service.check_location(path)? {
         LocationCheck::Repository(repository) => {
+            if let Some(found) = already_cloned(state, &repository, url, warnings())? {
+                return Ok(found);
+            }
             Checked::of_repository(environment, &repository, true, warnings()).answer(state)?
         }
         LocationCheck::Subfolder(repository) => {

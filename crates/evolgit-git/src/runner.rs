@@ -271,6 +271,13 @@ impl GitRunner {
         self.execute(dir, &["rev-parse", option])
     }
 
+    /// Reads the repository's `origin` URL, read-only, through the same argument
+    /// array, environment and limits as every other read. Git exits 1 with no
+    /// output when the remote names no URL; a caller reads that as "no origin".
+    pub fn remote_origin_url(&self, repo_dir: impl AsRef<Path>) -> Result<GitOutput, GitError> {
+        self.execute(repo_dir.as_ref(), &["config", "--get", "remote.origin.url"])
+    }
+
     pub fn probe(&self) -> Result<GitCapabilities, GitError> {
         let version = parse_version(&self.version()?.stdout)?;
         let numbers = version.numbers();

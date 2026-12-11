@@ -217,6 +217,11 @@ const scenarios = [
     await cloneField(ev, "#clone-url", "https://git.example.test/ok/sample.git");
     await cloneField(ev, "#clone-path", "C:\\demo\\main");
   }],
+  ["Clone dialog, Already cloned here (the destination holds that clone)", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/owner/cloned.git", "/demo/cloned");
+    await until(ev, () => document.querySelector("#clone-validation").textContent.includes("Already cloned here")
+      && document.querySelector("#clone-submit").textContent === "Open");
+  }],
   ["Clone dialog, a destination in a distribution that is not enabled", "", async (ev) => {
     await cloneDialog(ev);
     await cloneField(ev, "#clone-url", "https://git.example.test/ok/sample.git");

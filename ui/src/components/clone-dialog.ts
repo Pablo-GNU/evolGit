@@ -19,6 +19,9 @@ export interface CloneDialogDeps {
   cooldown: WriteGuard["cooldown"];
   // The backend registered the repository the clone wrote: the app shows it, focuses it and says where it went.
   onCloned: (repository: RepositoryDto, destination: PathDto) => void;
+  // The destination already held this clone (T14): the board's "Open" opens it in a tab of its own, or goes to the tab
+  // that already has it, and never clones over it.
+  onOpenExisting: (path: string) => void;
   // The host-key confirmation of T11: it shows the report and, only after an explicit acceptance, writes the key.
   // This dialog never accepts one by itself (D11). `environmentLabel` is the destination environment's own name, for
   // a report that carries no known_hosts path to read it from.
@@ -237,7 +240,10 @@ export function createCloneDialog(deps: CloneDialogDeps) {
     renderDestination();
     if (!pending) return;
     const parts = destinationParts(typed, selectedEnvironment());
-    const answer = await deps.api.checkLocation(parts.resolved);
+    // The URL is what lets the check answer "Already cloned here" (T14). A source it cannot read names no clone, and
+    // the destination is still checked on its own.
+    const url = source.name === undefined ? undefined : source.text;
+    const answer = await deps.api.checkLocation(parts.resolved, url);
     if (epoch !== checkEpoch) return;
     if (!answer.ok) {
       pending = false;
@@ -399,6 +405,13 @@ export function createCloneDialog(deps: CloneDialogDeps) {
   function openCurrent() {
     const view = destinationView(currentInput());
     if (!view.enabled) return;
+    // The board's "Open" (T14): the destination already holds this clone, so the app opens it — in a tab of its own or
+    // the tab that already has it — and nothing is cloned over it.
+    if (view.alreadyCloned) {
+      hide();
+      deps.onOpenExisting(view.parts.resolved);
+      return;
+    }
     const { parent, folder } = view.parts;
     if (parent === undefined || folder === undefined) return;
     if (!source.text) return;

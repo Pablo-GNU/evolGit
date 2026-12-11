@@ -84,6 +84,19 @@ it("checks a location without opening it and validates the answer", async () => 
   ]);
 });
 
+it("asks the check about a clone destination with the source URL, and Open without one", async () => {
+  const [ready] = locationChecks;
+  vi.mocked(invoke).mockResolvedValue(ready);
+  const url = "https://git.example.test/owner/evolgit.git";
+  // Open's call keeps exactly the arguments it always sent; only the Clone dialog names its source URL (T14).
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toEqual({ ok: true, value: ready });
+  expect(await client.checkLocation("/home/user/dev/evolgit", url)).toEqual({ ok: true, value: ready });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "/home/user/dev/evolgit", url }],
+  ]);
+});
+
 it("returns a stable IPC error when Tauri rejects with one", async () => {
   const error = { code: "unknown_repository", message: "Repository is not open" };
   vi.mocked(invoke).mockRejectedValueOnce(error);

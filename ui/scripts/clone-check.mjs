@@ -238,6 +238,34 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.ok(options.filter(([, disabled]) => disabled).every(([label]) => label.endsWith("· Not enabled")), JSON.stringify(options));
   });
 
+  // The board's "Already cloned here" and its Open button (T14): the destination already holds the clone of that URL.
+  // Open shows that clone in a tab of its own — focused, announced as an Open — and a second time goes to that tab.
+  await scenario("Already cloned here: the destination holds that clone, and Open shows it without cloning", async () => {
+    await openDialog();
+    await enter(ev, url, "https://git.example.test/owner/cloned.git");
+    await wait(ev, 120);
+    const existing = await typeInto(path, "/demo/cloned");
+    assert.deepEqual([existing.text, existing.enabled, existing.label], ["Already cloned here", true, "Open"]);
+    await click(submit);
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close on Open", dialog);
+    await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened cloned"), "the Open announcement");
+    assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((name) => name.textContent)),
+      ["cloned"]);
+    assert.equal(await ev(() => document.querySelector("#repo-tabs [role=\"tab\"]").getAttribute("aria-selected")), "true");
+    assert.equal(await ev(() => document.activeElement.matches('#repo-tabs [role="tab"][aria-selected="true"]')
+      && document.activeElement.querySelector("strong").textContent), "cloned", "the opened tab has the focus");
+    // The same clone again: the button still reads Open, and Open goes to the tab that already has it, adding none.
+    await openDialog();
+    await enter(ev, url, "https://git.example.test/owner/cloned.git");
+    await wait(ev, 120);
+    const again = await typeInto(path, "/demo/cloned");
+    assert.deepEqual([again.text, again.label], ["Already cloned here", "Open"]);
+    await click(submit);
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close on Open again", dialog);
+    assert.equal(await ev(() => document.querySelectorAll('#repo-tabs [role="tab"]').length), 1, "no second tab");
+    assert.deepEqual(errors, [], "no page errors");
+  });
+
   await scenario("Browse… is the native folder picker: the picked folder holds the clone the URL names", async () => {
     await openDialog();
     await enter(ev, url, "https://git.example.test/owner/sample.git");

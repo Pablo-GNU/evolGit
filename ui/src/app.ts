@@ -154,6 +154,8 @@ export function startApp(root: HTMLElement) {
     api: ipc,
     cooldown: guard.cooldown,
     onCloned: (clone, destination) => void cloned(clone, destination),
+    // The destination already held that clone (T14): the board's "Open" shows it, or goes to its tab, like any Open.
+    onOpenExisting: (path) => void open(path),
     onHostKey: (report, _source, environmentLabel) => hostKeyDialog.open(report, cloneDialog.retryButton, environmentLabel),
     onSettings: (from) => settings.open(from, true),
   });

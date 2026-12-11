@@ -15,7 +15,8 @@
 // The read-only check behind Open answers the same paths: `/demo/main` is ready, a folder below it is a
 // subfolder, `/demo/worktree` is a linked worktree of `/demo/main`, `/demo/missing` (and a folder inside it) is not
 // there, `/demo/errors/<code>` is not a repository, an enabled distribution's `\\wsl.localhost` path is
-// served by its agent, and `/mnt/c` carries the slow-path note.
+// served by its agent, and `/mnt/c` carries the slow-path note. `/demo/cloned` is a repository whose origin remote is
+// `https://git.example.test/owner/cloned.git`, so the check of that URL into it answers `alreadyCloned` (T14).
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
@@ -145,6 +146,9 @@ function scenario(typed: string): IpcResult<Scenario> {
     case "C:\\demo\\main": return ok(served(mainStatus, all));
     case "/demo/main": return ok(served(mainStatus, all));
     case "/demo/clean": return ok(served((w) => ok(withGroups(w, emptyGroups())), first));
+    // The clone the URL `https://git.example.test/owner/cloned.git` names, already on disk: the check of that URL into
+    // this folder answers `alreadyCloned` and the button opens it (T14).
+    case "/demo/cloned": return ok(served(mainStatus, first));
     case "/demo/conflict": return ok(served(conflictStatus, first));
     case "/demo/commit/many": return ok(served(stagedManyStatus, first));
     case "/demo/many": return ok(served(manyStatus, first.slice(0, 1)));
@@ -220,9 +224,25 @@ function openTabOf(path: string): [string, Scenario] | undefined {
   });
 }
 
+// The origin remote of the mock's folders that are already a clone of a URL (T14). The comparison mirrors the
+// backend's rule: exact equality after trimming surrounding whitespace, every trailing slash and one trailing `.git`.
+const cloneOrigins: Record<string, string> = {
+  "/demo/cloned": "https://git.example.test/owner/cloned.git",
+};
+
+function trimmedCloneUrl(url: string): string {
+  const trimmed = url.trim().replace(/\/+$/, "");
+  return trimmed.endsWith(".git") ? trimmed.slice(0, -".git".length) : trimmed;
+}
+
+function sameCloneUrl(left: string, right: string): boolean {
+  return trimmedCloneUrl(left) === trimmedCloneUrl(right);
+}
+
 // The read-only check behind Open (its own demo paths): every state the app can answer, and no repository
-// registered, because it only reads what is open.
-function checkedLocation(typed: string): IpcResult<LocationCheckDto> {
+// registered, because it only reads what is open. `url` is the Clone dialog's source URL (T14): a destination that
+// already holds that clone answers `alreadyCloned`, before any already-open answer.
+function checkedLocation(typed: string, url?: string): IpcResult<LocationCheckDto> {
   const path = typed.trim().replace(/[\\/]+$/, "");
   const unc = uncPath(path);
   if (unc && !environments().isEnabled(unc.distro)) {
@@ -231,6 +251,13 @@ function checkedLocation(typed: string): IpcResult<LocationCheckDto> {
   if (!unc && !/^(\/|[A-Za-z]:\\)/.test(path)) return fail(errorFor("invalid_path"));
   const folder = unc ? unc.linux : path;
   const warnings: WarningDto[] = /^\/mnt\/[a-z](?:\/|$)/i.test(folder) ? [{ code: "slow_windows_mount" }] : [];
+  // A destination that already holds the clone of that URL wins over the already-open answer, as the native backend's
+  // check does (T14): the button reads Open either way. A distribution is the documented gap, so only a host path
+  // names an origin here.
+  const origin = unc ? undefined : cloneOrigins[folder];
+  if (url !== undefined && origin !== undefined && sameCloneUrl(origin, url)) {
+    return ok({ state: "alreadyCloned", environment: { kind: "native" }, root: pathDto(folder), warnings });
+  }
   // The tab the repository has: the mock's own id, which is what openRepository answered. A folder below a
   // root is the same repository, as the real check answers.
   const already = openTabOf(folder);
@@ -296,9 +323,9 @@ export const mockIpcClient: IpcClient = {
     return ok({ ...found.value.repository, id, outcome: "opened" });
   },
   // A check opens nothing: the demo's open repositories are only read.
-  async checkLocation(path) {
+  async checkLocation(path, url) {
     await delay();
-    return checkedLocation(path);
+    return checkedLocation(path, url);
   },
   async listWorktrees(repositoryId) {
     await delay();

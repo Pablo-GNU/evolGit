@@ -109,3 +109,31 @@ it("refuses an Open of a distribution that is not enabled, as the backend does s
     ok: true, value: { outcome: "opened", environment: { kind: "wsl", distro: "Debian" } },
   });
 });
+
+// A destination that already holds the clone of the URL the dialog carries (T14): "Already cloned here", and the
+// button opens that clone. The comparison is the backend's rule, mirrored by the mock.
+it("answers the clone a destination already holds when the URL names it", async () => {
+  const url = "https://git.example.test/owner/cloned.git";
+  expect(await mock.checkLocation("/demo/cloned", url)).toMatchObject({
+    ok: true,
+    value: { state: "alreadyCloned", environment: { kind: "native" }, root: { display: "/demo/cloned" } },
+  });
+  // A trailing slash and a missing `.git` name the same clone.
+  expect(await mock.checkLocation("/demo/cloned/", "https://git.example.test/owner/cloned")).toMatchObject({
+    ok: true, value: { state: "alreadyCloned" },
+  });
+  // Open's check carries no URL, and another URL is another clone: both leave the folder a plain repository.
+  expect(await mock.checkLocation("/demo/cloned")).toMatchObject({ ok: true, value: { state: "ready" } });
+  expect(await mock.checkLocation("/demo/cloned", "https://git.example.test/owner/other.git")).toMatchObject({
+    ok: true, value: { state: "ready" },
+  });
+  // Once that clone is open, the URL still answers the clone it holds, while Open answers its tab.
+  const opened = await mock.openRepository("/demo/cloned");
+  if (!opened.ok) throw new Error(opened.error.code);
+  expect(await mock.checkLocation("/demo/cloned", url)).toMatchObject({
+    ok: true, value: { state: "alreadyCloned", root: opened.value.root },
+  });
+  expect(await mock.checkLocation("/demo/cloned")).toMatchObject({
+    ok: true, value: { state: "alreadyOpen", repositoryId: opened.value.id },
+  });
+});

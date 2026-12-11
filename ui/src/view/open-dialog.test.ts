@@ -192,9 +192,12 @@ it("keeps the board's slow-path note without changing the answer", () => {
 it("reads the fixture answers as the board's four openable states", () => {
   const states = checks.map((entry) => validationView({ typed: "/fixture", check: entry }));
   expect(states.map((view) => [view.label, view.enabled])).toEqual([
-    ["Open", true], ["Go to tab", true], ["Open", true], ["Open", true], ["Open", false], ["Open", false], ["Open", false],
+    ["Open", true], ["Go to tab", true], ["Open", true], ["Open", true], ["Open", true], ["Open", false], ["Open", false],
+    ["Open", false],
   ]);
   expect(states[2]?.items[0]?.message).toBe("Worktree of topic · opens the repository with this worktree selected");
   expect(states[3]?.items[1]?.message).toBe("Repository root: /home/user/work/parser");
-  expect(states[5]?.items).toContainEqual({ symbol: "alert", message: "Slow path · WSL access to mounted Windows drives can be slower." });
+  // Open's check carries no URL, so it never answers Already cloned; the case is here so the switch stays total (T14).
+  expect(states[4]?.items[0]?.message).toBe("Already cloned here");
+  expect(states[6]?.items).toContainEqual({ symbol: "alert", message: "Slow path · WSL access to mounted Windows drives can be slower." });
 });

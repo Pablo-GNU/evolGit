@@ -132,6 +132,11 @@ pub enum LocationCheckStateDto {
     MissingFolder,
     /// A path of a WSL distribution that is not enabled for EvolGit.
     DistributionNotEnabled,
+    /// A Clone destination that already holds the clone of the URL its check carried
+    /// (`T14`): the app offers that clone instead of refusing a folder it would never
+    /// overwrite. Only an enabled native check answers it; Open's own check carries no
+    /// URL and never answers it.
+    AlreadyCloned,
 }
 
 /// The answer of `check_location`: the state of one environment and path, and
@@ -144,7 +149,7 @@ pub struct LocationCheckDto {
     /// The environment the path belongs to: the host, or the distribution that serves it.
     pub environment: EnvironmentDto,
     /// The resolved repository root; present exactly for `ready`, `alreadyOpen`,
-    /// `worktree` and `subfolder`.
+    /// `worktree`, `subfolder` and `alreadyCloned`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<PathDto>,
     /// The open repository the path is; present exactly for `alreadyOpen`.
@@ -184,6 +189,21 @@ impl LocationCheckDto {
             environment,
             root: Some(root),
             repository_id: Some(repository_id),
+            warnings,
+        }
+    }
+
+    /// The destination already holds the clone the checked URL names (`T14`).
+    pub fn already_cloned(
+        environment: EnvironmentDto,
+        root: PathDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state: LocationCheckStateDto::AlreadyCloned,
+            environment,
+            root: Some(root),
+            repository_id: None,
             warnings,
         }
     }

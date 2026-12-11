@@ -157,6 +157,7 @@ const isOpenRepository = object<OpenRepositoryDto>({
 const isLocationCheckShape = object<LocationCheckDto>({
   state: oneOf(
     "ready", "alreadyOpen", "worktree", "subfolder", "notARepository", "missingFolder", "distributionNotEnabled",
+    "alreadyCloned",
   ),
   environment: isEnvironment,
   root: { optional: isPath },
@@ -165,7 +166,8 @@ const isLocationCheckShape = object<LocationCheckDto>({
 });
 // The state decides what comes with it: a payload cannot claim a root, a tab or a distribution it does not have.
 const findsRepository = (state: LocationCheckDto["state"]): boolean =>
-  state === "ready" || state === "alreadyOpen" || state === "worktree" || state === "subfolder";
+  state === "ready" || state === "alreadyOpen" || state === "worktree" || state === "subfolder"
+  || state === "alreadyCloned";
 const isLocationCheck: Guard<LocationCheckDto> = (value): value is LocationCheckDto =>
   isLocationCheckShape(value) &&
   (value.root !== undefined) === findsRepository(value.state) &&

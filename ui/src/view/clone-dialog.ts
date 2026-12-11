@@ -167,7 +167,9 @@ export interface DestinationInput {
 export interface DestinationView {
   items: CloneItem[];
   enabled: boolean;
-  label: "Clone" | "Try again";
+  label: "Clone" | "Try again" | "Open";
+  // The destination already holds the clone of the source URL: the button opens it instead of cloning (T14).
+  alreadyCloned: boolean;
   parts: DestinationParts;
 }
 
@@ -206,12 +208,16 @@ function slowNote(...checks: (LocationCheckDto | undefined)[]): CloneItem[] {
 
 // What `#clone-validation` says and whether `#clone-submit` can be pressed, for the typed destination and the
 // source. The board refuses a destination that is (inside) a known repository, offers a parent that is missing
-// because Git creates it, and refuses a distribution that is not enabled; the rest is the check's own answer.
+// because Git creates it, and refuses a distribution that is not enabled; the rest is the check's own answer. A
+// destination that already holds the clone of the source URL is the board's "Already cloned here", and its button
+// reads "Open" (T14).
 export function destinationView(input: DestinationInput): DestinationView {
   const parts = destinationParts(input.typed, input.environment);
-  const label = input.retry ? "Try again" : "Clone";
-  const say = (items: CloneItem[], enabled = false, extra: CloneItem[] = []): DestinationView =>
-    ({ items: [...items, ...extra], enabled, label, parts });
+  const cloneLabel = input.retry ? "Try again" : "Clone";
+  const say = (
+    items: CloneItem[], enabled = false, extra: CloneItem[] = [],
+    label: DestinationView["label"] = cloneLabel, alreadyCloned = false,
+  ): DestinationView => ({ items: [...items, ...extra], enabled, label, alreadyCloned, parts });
 
   // The path decides the environment, so a destination that names a distribution that is not enabled says so first.
   if (input.check?.state === "distributionNotEnabled") return say([notEnabled(input.check.environment, parts.resolved)]);
@@ -237,6 +243,10 @@ export function destinationView(input: DestinationInput): DestinationView {
   const ready = input.source.name !== undefined;
   const check = input.check;
   switch (check.state) {
+    // The backend read the destination's origin remote and it is this clone: the board offers it instead of refusing
+    // the folder, and the button opens it (T14). Nothing is cloned over what is already there.
+    case "alreadyCloned":
+      return say([{ symbol: "check", message: "Already cloned here" }], true, slowNote(check, input.parentCheck), "Open", true);
     // The destination is (inside) a repository: the board never overwrites what is there.
     case "ready":
     case "alreadyOpen":

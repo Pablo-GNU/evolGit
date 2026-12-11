@@ -33,13 +33,16 @@ pub(crate) async fn open_repository(
 }
 
 /// The read-only check Open runs first: a state, and never a registered handle.
+/// `url` is the Clone dialog's source URL (T14): with it, a destination that already
+/// holds that clone answers `alreadyCloned`, and Open never sends it.
 #[tauri::command]
 pub(crate) async fn check_location(
     state: State<'_, Arc<AppState>>,
     path: String,
+    url: Option<String>,
 ) -> Result<LocationCheckDto, IpcError> {
     let state = Arc::clone(state.inner());
-    blocking(move || handlers::check_location(&state, path)).await
+    blocking(move || handlers::check_location(&state, path, url)).await
 }
 
 #[tauri::command]

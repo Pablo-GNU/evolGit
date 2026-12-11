@@ -14,7 +14,10 @@ use evolgit_wire::environments::EnvironmentDto;
 
 use super::{
     base64,
-    dto::{BranchHeadDto, LocationCheckStateDto, LocationDto, OpenOutcomeDto, WarningDto},
+    dto::{
+        BranchHeadDto, LocationCheckDto, LocationCheckStateDto, LocationDto, OpenOutcomeDto,
+        WarningDto,
+    },
     error::IpcError,
     handlers::{
         check_location, close_repository, list_worktrees, open_repository, recent_repositories,
@@ -496,7 +499,7 @@ fn opening_a_plain_unc_path_with_a_doubled_separator_is_refused_on_either_host()
             // The read-only check refuses the spelling without reading anything.
             if path.starts_with("//") {
                 assert_eq!(
-                    check_location(&state, path.into()).unwrap_err().code,
+                    check_location(&state, path.into(), None).unwrap_err().code,
                     "invalid_path",
                     "{host:?} {path:?}"
                 );
@@ -582,7 +585,7 @@ fn a_location_check_answers_every_native_state_without_opening_anything() {
     let bare = temp.0.join("bare.git");
     let state = AppState::default().with_recent(RecentStore::in_directory(&data.0));
 
-    let ready = check_location(&state, path_string(&main)).unwrap();
+    let ready = check_location(&state, path_string(&main), None).unwrap();
     assert_eq!(ready.state, LocationCheckStateDto::Ready);
     assert_eq!(ready.environment, EnvironmentDto::Native);
     assert!(ready.root.is_some());
@@ -593,37 +596,37 @@ fn a_location_check_answers_every_native_state_without_opening_anything() {
     assert!(recent_repositories(&state).is_empty());
 
     // A folder below the root resolves to it (the fixture's path has a space).
-    let subfolder = check_location(&state, path_string(&nested)).unwrap();
+    let subfolder = check_location(&state, path_string(&nested), None).unwrap();
     assert_eq!(subfolder.state, LocationCheckStateDto::Subfolder);
     assert_eq!(subfolder.root, ready.root);
 
     // A linked worktree's own folder is its root, and a folder inside it is a subfolder of it.
-    let worktree = check_location(&state, path_string(&topic)).unwrap();
+    let worktree = check_location(&state, path_string(&topic), None).unwrap();
     assert_eq!(worktree.state, LocationCheckStateDto::Worktree);
     assert_ne!(worktree.root, ready.root);
-    let inside = check_location(&state, path_string(&topic_nested)).unwrap();
+    let inside = check_location(&state, path_string(&topic_nested), None).unwrap();
     assert_eq!(inside.state, LocationCheckStateDto::Subfolder);
     assert_eq!(inside.root, worktree.root);
 
     // A bare repository is a repository to open.
-    let bare_check = check_location(&state, path_string(&bare)).unwrap();
+    let bare_check = check_location(&state, path_string(&bare), None).unwrap();
     assert_eq!(bare_check.state, LocationCheckStateDto::Ready);
 
     // A folder that is not a repository, and a folder that is not there.
-    let not_repository = check_location(&state, path_string(&temp.0)).unwrap();
+    let not_repository = check_location(&state, path_string(&temp.0), None).unwrap();
     assert_eq!(not_repository.state, LocationCheckStateDto::NotARepository);
     assert!(not_repository.root.is_none() && not_repository.repository_id.is_none());
-    let missing = check_location(&state, path_string(&temp.0.join("gone"))).unwrap();
+    let missing = check_location(&state, path_string(&temp.0.join("gone")), None).unwrap();
     assert_eq!(missing.state, LocationCheckStateDto::MissingFolder);
     assert!(missing.root.is_none() && missing.warnings.is_empty());
 
     // Open's own rules are unchanged: a malformed path is an error, not a state.
     assert_code(
-        check_location(&state, "relative/path".into()),
+        check_location(&state, "relative/path".into(), None),
         "invalid_path",
     );
     let long = format!("{}{}", "a/".repeat(2048), "a".repeat(4096));
-    assert_code(check_location(&state, long), "invalid_path");
+    assert_code(check_location(&state, long, None), "invalid_path");
 
     // Once a repository is open, its folders answer `alreadyOpen` with that id:
     // one repository is one handle, whichever worktree the path names (D2).
@@ -637,18 +640,116 @@ fn a_location_check_answers_every_native_state_without_opening_anything() {
         (path_string(&topic), &worktree),
         (path_string(&topic_nested), &inside),
     ] {
-        let again = check_location(&state, path.clone()).unwrap();
+        let again = check_location(&state, path.clone(), None).unwrap();
         assert_eq!(again.state, LocationCheckStateDto::AlreadyOpen, "{path}");
         assert_eq!(again.repository_id.as_deref(), Some(&*opened.id), "{path}");
         assert_eq!(again.root, expected.root, "{path}");
     }
     // Another repository is not the open one, and checking it opens nothing.
     assert_eq!(
-        check_location(&state, path_string(&bare)).unwrap().state,
+        check_location(&state, path_string(&bare), None)
+            .unwrap()
+            .state,
         LocationCheckStateDto::Ready
     );
     assert_code(list_worktrees(&state, "r2".into()), "unknown_repository");
     assert_eq!(recent_repositories(&state).len(), 1);
+}
+
+#[test]
+fn a_clone_destination_that_already_holds_that_clone_answers_already_cloned() {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    git(
+        &main,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://git.example.test/owner/evolgit.git",
+        ],
+    );
+    let state = AppState::default();
+    let path = path_string(&main);
+
+    // Open's call carries no URL, so nothing about remotes is read and the answer is the one it has always given: the
+    // same bytes as the state it answers with no clone asked about (T14).
+    let ready = check_location(&state, path.clone(), None).unwrap();
+    let expected = LocationCheckDto::found(
+        LocationCheckStateDto::Ready,
+        EnvironmentDto::Native,
+        ready.root.clone().unwrap(),
+        Vec::new(),
+    );
+    assert_eq!(
+        serde_json::to_vec(&ready).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+
+    // The Clone dialog's URL names the clone already there, however the `.git` and the slashes are spelled.
+    for url in [
+        "https://git.example.test/owner/evolgit.git",
+        "https://git.example.test/owner/evolgit",
+        "  https://git.example.test/owner/evolgit/  ",
+    ] {
+        let checked = check_location(&state, path.clone(), Some(url.into())).unwrap();
+        assert_eq!(checked.state, LocationCheckStateDto::AlreadyCloned, "{url}");
+        assert_eq!(checked.root, ready.root, "{url}");
+        assert!(
+            checked.repository_id.is_none() && checked.warnings.is_empty(),
+            "{url}"
+        );
+    }
+
+    // Another repository, the same path over another transport, the `ssh://` spelling of an scp-like URL and another
+    // case do not match: only the exact URL, trimmed, names the clone that is there.
+    for url in [
+        "https://git.example.test/owner/other.git",
+        "git@git.example.test:owner/evolgit.git",
+        "ssh://git.example.test/owner/evolgit.git",
+        "https://git.example.test/OWNER/evolgit.git",
+    ] {
+        let checked = check_location(&state, path.clone(), Some(url.into())).unwrap();
+        assert_eq!(checked.state, LocationCheckStateDto::Ready, "{url}");
+    }
+
+    // A folder below the root is not the destination of a clone, and a repository without an `origin` is no clone.
+    let nested = main.join("nested");
+    fs::create_dir(&nested).unwrap();
+    assert_eq!(
+        check_location(
+            &state,
+            path_string(&nested),
+            Some("https://git.example.test/owner/evolgit.git".into()),
+        )
+        .unwrap()
+        .state,
+        LocationCheckStateDto::Subfolder
+    );
+    let no_origin = temp.0.join("no-origin");
+    fs::create_dir(&no_origin).unwrap();
+    git(&no_origin, &["init", "--template="]);
+    assert_eq!(
+        check_location(
+            &state,
+            path_string(&no_origin),
+            Some("https://git.example.test/owner/evolgit.git".into()),
+        )
+        .unwrap()
+        .state,
+        LocationCheckStateDto::Ready
+    );
+
+    // A clone that is already open is still the clone it holds: the board's button reads Open either way.
+    open_repository(&state, path.clone()).unwrap();
+    let checked = check_location(
+        &state,
+        path,
+        Some("https://git.example.test/owner/evolgit.git".into()),
+    )
+    .unwrap();
+    assert_eq!(checked.state, LocationCheckStateDto::AlreadyCloned);
+    assert!(checked.repository_id.is_none());
 }
 
 // A `/mnt/c` path is a Linux absolute path: on Windows it is not a path the host can check.
@@ -656,7 +757,7 @@ fn a_location_check_answers_every_native_state_without_opening_anything() {
 #[test]
 fn a_location_check_of_a_windows_mount_carries_the_slow_path_warning() {
     let state = AppState::default();
-    let checked = check_location(&state, "/mnt/c/Users/user/evolgit".into()).unwrap();
+    let checked = check_location(&state, "/mnt/c/Users/user/evolgit".into(), None).unwrap();
     assert_eq!(checked.environment, EnvironmentDto::Native);
     assert!(
         matches!(checked.warnings.as_slice(), [WarningDto::SlowWindowsMount]),
@@ -974,7 +1075,7 @@ pub(super) mod wsl {
                 );
                 // A check of the same path answers its own state and reads nothing either.
                 assert_eq!(
-                    check_location(&state, path.clone()).unwrap().state,
+                    check_location(&state, path.clone(), None).unwrap().state,
                     LocationCheckStateDto::DistributionNotEnabled,
                     "{path}"
                 );
@@ -1246,7 +1347,7 @@ done
         let state = debian(real_agent());
         let of = |path: &Path| unc("wsl.localhost", "Debian", path);
 
-        let ready = check_location(&state, of(&main)).unwrap();
+        let ready = check_location(&state, of(&main), None).unwrap();
         assert_eq!(ready.state, LocationCheckStateDto::Ready);
         assert_eq!(
             ready.environment,
@@ -1256,22 +1357,33 @@ done
         );
         assert!(ready.repository_id.is_none() && ready.warnings.is_empty());
 
-        let subfolder = check_location(&state, of(&nested)).unwrap();
+        // A clone URL is answered on the native route only (T14): the agent's read-only probes report no remote, so a
+        // destination in a distribution stays the repository the agent found, and the host reads nothing instead.
+        let with_url = check_location(
+            &state,
+            of(&main),
+            Some("https://git.example.test/owner/evolgit.git".into()),
+        )
+        .unwrap();
+        assert_eq!(with_url.state, LocationCheckStateDto::Ready);
+        assert_eq!(with_url.root, ready.root);
+
+        let subfolder = check_location(&state, of(&nested), None).unwrap();
         assert_eq!(subfolder.state, LocationCheckStateDto::Subfolder);
         assert_eq!(subfolder.root, ready.root);
 
-        let worktree = check_location(&state, of(&topic)).unwrap();
+        let worktree = check_location(&state, of(&topic), None).unwrap();
         assert_eq!(worktree.state, LocationCheckStateDto::Worktree);
         assert_ne!(worktree.root, ready.root);
 
         // The agent answers `invalid_path` for a folder that is not there, which the
         // check reports as such instead of failing.
         assert_eq!(
-            check_location(&state, of(&temp.0)).unwrap().state,
+            check_location(&state, of(&temp.0), None).unwrap().state,
             LocationCheckStateDto::NotARepository
         );
         assert_eq!(
-            check_location(&state, of(&temp.0.join("gone")))
+            check_location(&state, of(&temp.0.join("gone")), None)
                 .unwrap()
                 .state,
             LocationCheckStateDto::MissingFolder
@@ -1281,7 +1393,7 @@ done
         let file = temp.0.join("not a repository.txt");
         fs::write(&file, "hello\n").unwrap();
         assert_eq!(
-            check_location(&state, of(&file)).unwrap().state,
+            check_location(&state, of(&file), None).unwrap().state,
             LocationCheckStateDto::NotARepository
         );
 
@@ -1290,7 +1402,7 @@ done
         let opened = open_repository(&state, of(&main)).unwrap().repository;
         assert_eq!(&*opened.id, "r1");
         assert_eq!(ready.root.as_ref(), Some(&opened.root));
-        let again = check_location(&state, of(&nested)).unwrap();
+        let again = check_location(&state, of(&nested), None).unwrap();
         assert_eq!(again.state, LocationCheckStateDto::AlreadyOpen);
         assert_eq!(again.repository_id.as_deref(), Some(&*opened.id));
         assert_eq!(again.root, ready.root);
@@ -1322,7 +1434,7 @@ done
                 .unwrap()
                 .repository;
             for spelling in spellings {
-                let checked = check_location(&state, spelling.clone()).unwrap();
+                let checked = check_location(&state, spelling.clone(), None).unwrap();
                 assert_eq!(
                     checked.state,
                     LocationCheckStateDto::AlreadyOpen,
@@ -1378,6 +1490,7 @@ done
         let checked = check_location(
             &state,
             unc("wsl.localhost", "Debian", Path::new("/home/u/repo/main")),
+            None,
         )
         .unwrap();
         assert_eq!(checked.state, LocationCheckStateDto::Ready);
@@ -1401,7 +1514,8 @@ done
         let temp = TempDir::new();
         let launched = temp.0.join("launched");
         let state = windows(script(&temp, &format!("touch '{}'\n", launched.display())));
-        let checked = check_location(&state, r"\\wsl.localhost\Ubuntu\home\u\repo".into()).unwrap();
+        let checked =
+            check_location(&state, r"\\wsl.localhost\Ubuntu\home\u\repo".into(), None).unwrap();
         assert_eq!(checked.state, LocationCheckStateDto::DistributionNotEnabled);
         assert_eq!(
             checked.environment,
@@ -1413,7 +1527,10 @@ done
         assert!(!launched.exists(), "the script was run");
         // A Windows host still refuses a bare Linux path of any distribution.
         for path in ["/home/u/repo", "/mnt/c/Users/user/evolgit"] {
-            assert_code(check_location(&state, path.into()), "linux_path_on_windows");
+            assert_code(
+                check_location(&state, path.into(), None),
+                "linux_path_on_windows",
+            );
         }
         assert!(!launched.exists(), "the script was run");
     }
@@ -1538,7 +1655,7 @@ done
                 LocationCheckStateDto::NotARepository,
             ),
         ] {
-            let checked = check_location(&state, path.into()).unwrap();
+            let checked = check_location(&state, path.into(), None).unwrap();
             assert_eq!(checked.state, state_expected, "{path}");
             assert_eq!(
                 checked.environment,
@@ -1583,6 +1700,7 @@ done
         let checked = check_location(
             &state,
             unc("wsl.localhost", "Debian", Path::new("/home/u/repo/main")),
+            None,
         );
         let error = checked.unwrap_err();
         assert_eq!(error.code, "agent_failed");

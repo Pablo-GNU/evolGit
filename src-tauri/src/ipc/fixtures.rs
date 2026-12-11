@@ -919,6 +919,8 @@ fn location_check_fixture() {
         // A linked worktree's own folder, served by the distribution's agent.
         LocationCheckDto::found(Worktree, debian(), root(b"/home/u/repo/topic"), vec![]),
         LocationCheckDto::found(Subfolder, native(), root(b"/home/user/work/parser"), vec![]),
+        // A Clone destination that already holds the clone of the URL it asked about (`T14`).
+        LocationCheckDto::already_cloned(native(), root(b"/home/user/dev/evolgit"), vec![]),
         LocationCheckDto::without_repository(NotARepository, native(), vec![]),
         // A Windows mount inside a distribution: slow, and not there.
         LocationCheckDto::without_repository(

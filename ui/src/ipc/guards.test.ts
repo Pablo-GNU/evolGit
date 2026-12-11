@@ -83,7 +83,8 @@ describe("Rust IPC fixtures", () => {
   it("covers every location check state and carries the data of each one", () => {
     const byState = Object.fromEntries(locationChecks.map((entry) => [entry.state, entry]));
     expect(new Set(locationChecks.map((entry) => entry.state))).toEqual(new Set([
-      "ready", "alreadyOpen", "worktree", "subfolder", "notARepository", "missingFolder", "distributionNotEnabled",
+      "ready", "alreadyOpen", "worktree", "subfolder", "alreadyCloned", "notARepository", "missingFolder",
+      "distributionNotEnabled",
     ]));
     expect(byState.ready).toMatchObject({
       environment: { kind: "native" }, root: { display: "/home/user/dev/evolgit" },
@@ -95,6 +96,9 @@ describe("Rust IPC fixtures", () => {
       environment: { kind: "wsl", distro: "Debian" }, root: { display: "/home/u/repo/topic" },
     });
     expect(byState.subfolder?.root).not.toEqual(byState.worktree?.root);
+    // A clone destination that already holds that clone names the root it holds, and never a tab (T14).
+    expect(byState.alreadyCloned).toMatchObject({ root: byState.ready?.root });
+    expect(byState.alreadyCloned).not.toHaveProperty("repositoryId");
     // The states without a repository have no root and no tab.
     for (const state of ["notARepository", "missingFolder", "distributionNotEnabled"] as const) {
       expect(byState[state]).not.toHaveProperty("root");
@@ -259,6 +263,11 @@ describe("malformed IPC payloads", () => {
     expect(() => parseLocationCheckDto({ ...notARepository, repositoryId: "r1" })).toThrow();
     expect(() => parseLocationCheckDto({ ...ready, repositoryId: "r1" })).toThrow();
     expect(() => parseLocationCheckDto({ ...alreadyOpen, root: undefined })).toThrow();
+    // Already cloned is a repository it can open: it carries a root, and never a tab of its own.
+    const alreadyCloned = byState.alreadyCloned;
+    if (!alreadyCloned) throw new Error("fixture is short");
+    expect(() => parseLocationCheckDto({ ...alreadyCloned, root: undefined })).toThrow();
+    expect(() => parseLocationCheckDto({ ...alreadyCloned, repositoryId: "r1" })).toThrow();
     // A path of a distribution that is not enabled names it.
     expect(() => parseLocationCheckDto({ ...disabled, environment: { kind: "native" } })).toThrow();
     expect(() => parseLocationCheckDto({ ...ready, warnings: [{ code: "slow_windows_mount", distro: "Debian" }] })).toThrow();

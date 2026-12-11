@@ -45,6 +45,16 @@
     "environment": {
       "kind": "native"
     },
+    "root": {
+      "display": "/home/user/dev/evolgit",
+      "raw": "L2hvbWUvdXNlci9kZXYvZXZvbGdpdA=="
+    },
+    "state": "alreadyCloned"
+  },
+  {
+    "environment": {
+      "kind": "native"
+    },
     "state": "notARepository"
   },
   {

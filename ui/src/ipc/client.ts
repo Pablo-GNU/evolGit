@@ -17,8 +17,9 @@ export interface IpcClient {
   // tab that already has it, whose `id` Open switches to.
   openRepository(path: string): Promise<IpcResult<OpenRepositoryDto>>;
   // The read-only check Open runs before it opens anything: one state for an environment and a path, and no
-  // registered repository, so typing a path never changes what is open.
-  checkLocation(path: string): Promise<IpcResult<LocationCheckDto>>;
+  // registered repository, so typing a path never changes what is open. `url` is the Clone dialog's source URL
+  // (T14): with it a destination that already holds that clone answers alreadyCloned; Open sends none.
+  checkLocation(path: string, url?: string): Promise<IpcResult<LocationCheckDto>>;
   listWorktrees(repositoryId: string): Promise<IpcResult<WorktreeDto[]>>;
   worktreeStatus(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<WorktreeStatusDto>>;
   closeRepository(repositoryId: string): Promise<IpcResult<void>>;
@@ -176,7 +177,8 @@ function streamed<T, E>(
 
 export const tauriIpcClient: IpcClient = {
   openRepository: (path) => command("open_repository", { path }, parseOpenRepositoryDto),
-  checkLocation: (path) => command("check_location", { path }, parseLocationCheckDto),
+  checkLocation: (path, url) =>
+    command("check_location", url === undefined ? { path } : { path, url }, parseLocationCheckDto),
   listWorktrees: (repositoryId) => command("list_worktrees", { repositoryId }, (value) => {
     if (!Array.isArray(value)) throw new TypeError("Invalid IPC worktree list");
     return Array.from(value, parseWorktreeDto);

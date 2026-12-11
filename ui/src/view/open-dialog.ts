@@ -176,6 +176,10 @@ function found(check: LocationCheckDto): { items: StatusItem[]; enabled: boolean
       if (check.root) items.push({ symbol: "info", message: `Repository root: ${check.root.display}` });
       return { items, enabled: true, label: "Open" };
     }
+    // A Clone destination that already holds that clone (T14). Open's check carries no URL, so this state never reaches
+    // this dialog; the case keeps the switch total and would say the board's words if it ever did.
+    case "alreadyCloned":
+      return { items: [{ symbol: "check", message: "Already cloned here" }], enabled: true, label: "Open" };
     case "notARepository":
       return { items: [{ symbol: "alert", message: "Not a Git repository." }], enabled: false, label: "Open" };
     case "missingFolder":

@@ -47,8 +47,8 @@ export type OpenRepositoryDto = RepositoryDto & { outcome: OpenOutcomeDto };
 
 // The read-only check Open runs before it opens anything (src-tauri/tests/fixtures/ipc/location-check.json):
 // one state for an environment and a path, and nothing registered, so typing a path never changes what is open.
-// `root` is the resolved repository root and is present exactly for "ready", "alreadyOpen", "worktree" and
-// "subfolder"; `repositoryId` names the open tab and is present exactly for "alreadyOpen".
+// `root` is the resolved repository root and is present exactly for "ready", "alreadyOpen", "worktree", "subfolder"
+// and "alreadyCloned"; `repositoryId` names the open tab and is present exactly for "alreadyOpen".
 export type LocationCheckStateDto =
   // Open would register this repository.
   | "ready"
@@ -63,7 +63,10 @@ export type LocationCheckStateDto =
   // The folder is not there.
   | "missingFolder"
   // The path belongs to a distribution that is not enabled for EvolGit; `environment` names it.
-  | "distributionNotEnabled";
+  | "distributionNotEnabled"
+  // The Clone dialog's destination already holds the clone of the URL it asked about (T14): the app opens that clone
+  // instead of cloning over it. Only a check that carried a URL answers it; Open's own check never does.
+  | "alreadyCloned";
 
 export interface LocationCheckDto {
   state: LocationCheckStateDto;

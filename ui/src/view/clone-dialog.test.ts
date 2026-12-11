@@ -101,7 +101,24 @@ it("splits a destination into the folder Git runs in and the one folder it creat
 it("speaks every destination state of the board, and only enables a clone it can describe", () => {
   const ready = destinationView(input({ check: check("notARepository") }));
   expect(ready.items).toEqual([{ symbol: "check", message: "Destination available." }]);
-  expect([ready.enabled, ready.label]).toEqual([true, "Clone"]);
+  expect([ready.enabled, ready.label, ready.alreadyCloned]).toEqual([true, "Clone", false]);
+
+  // A destination that already holds the clone of the source URL is the board's "Already cloned here", and its button
+  // reads Open: submitting it opens that clone instead of cloning over it (T14).
+  const cloned = destinationView(input({ check: check("alreadyCloned", { root: path("C:\\dev\\clone-target") }) }));
+  expect(cloned).toMatchObject({
+    items: [{ symbol: "check", message: "Already cloned here" }], enabled: true, label: "Open", alreadyCloned: true,
+  });
+  // Even after a failure of this source, the clone that is there is offered as Open and never as Try again.
+  expect(destinationView(input({ check: check("alreadyCloned"), retry: true }))).toMatchObject({
+    label: "Open", alreadyCloned: true,
+  });
+  // The slow-path note belongs to the destination whatever the state says.
+  expect(destinationView(input({
+    typed: "/mnt/c/src/clone-target", check: check("alreadyCloned", { warnings: [{ code: "slow_windows_mount" }] }),
+  })).items.map((item) => item.message)).toEqual([
+    "Already cloned here", "Slow path · WSL access to mounted Windows drives can be slower.",
+  ]);
 
   // A folder that is a repository (or inside one) is not overwritten, as the board refuses its own matches.
   for (const state of ["ready", "alreadyOpen", "worktree", "subfolder"] as const) {
