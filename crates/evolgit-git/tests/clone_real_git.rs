@@ -260,7 +260,7 @@ fn clones_through_git_daemon_when_it_is_available() {
     // machine: the daemon listens on 127.0.0.1 only.
     let temp = TempDir::new();
     let source = source_repo(&temp.0);
-    let Some(mut daemon) = start_daemon(&temp.0) else {
+    let Some(daemon) = start_daemon(&temp.0) else {
         eprintln!("git daemon is not available here: the git:// clone is not verified");
         return;
     };
@@ -275,8 +275,7 @@ fn clones_through_git_daemon_when_it_is_available() {
     let outcome = CloneRunner::new()
         .clone(&plan, &CancelToken::new(), |_| {})
         .unwrap();
-    daemon.child.kill().ok();
-    let _ = daemon.child.wait();
+    drop(daemon);
 
     assert_eq!(outcome.status, CloneStatus::Cloned, "{:?}", outcome.output);
     assert_eq!(outcome.disk, DestinationAfter::Cloned);
@@ -292,18 +291,58 @@ fn clones_through_git_daemon_when_it_is_available() {
     );
 }
 
+/// Whatever ends the test above, a panic included, the daemon of this harness is
+/// gone when it does: nothing of it is left serving that base path on this machine.
+/// Nine `git-daemon` processes of this test survived their runs on 2026-12-11, some
+/// for 17 hours, re-parented to the user's init.
+#[cfg(unix)]
+#[test]
+fn the_daemon_of_this_harness_does_not_outlive_its_test() {
+    let temp = TempDir::new();
+    source_repo(&temp.0);
+    let base = format!("--base-path={}", temp.0.display());
+    let Some(daemon) = start_daemon(&temp.0) else {
+        eprintln!("git daemon is not available here: the daemon lifetime is not verified");
+        return;
+    };
+    // Running, and what the scan sees is the daemon this harness holds.
+    let running = processes_running(&base);
+    assert!(
+        running.iter().any(|process| process.contains("git-daemon")),
+        "{running:?}"
+    );
+    drop(daemon);
+    // Gone: nothing of it serves this base path, so nothing of it lives on.
+    let left = processes_running(&base);
+    assert!(left.is_empty(), "the daemon outlived its test: {left:?}");
+}
+
+/// The `git-daemon` program of this machine's Git, or `None` when it has none. This
+/// is the daemon program itself and not `git daemon`: that starts `git-daemon` as a
+/// child, so killing `git` leaves the child serving, re-parented to the user's init.
+fn git_daemon_program() -> Option<PathBuf> {
+    let exec_path = Command::new("git").arg("--exec-path").output().ok()?;
+    if !exec_path.status.success() {
+        return None;
+    }
+    let directory = String::from_utf8(exec_path.stdout).ok()?;
+    let program =
+        Path::new(directory.trim()).join(format!("git-daemon{}", std::env::consts::EXE_SUFFIX));
+    program.is_file().then_some(program)
+}
+
 /// A `git daemon` serving `root` on a free loopback port, or `None` when this
-/// machine has none to start. It is usable once a connection is accepted.
+/// machine has none to start. It is usable once a connection is accepted, it writes
+/// nowhere but its own socket, and `Drop` kills and reaps it, so no daemon outlives
+/// its test.
 fn start_daemon(root: &Path) -> Option<Daemon> {
+    let program = git_daemon_program()?;
     let port = free_port()?;
-    let mut child = Command::new("git")
+    let mut child = Command::new(program)
         .args([
-            "daemon",
             "--reuseaddr",
             "--export-all",
             "--listen=127.0.0.1",
-        ])
-        .args([
             &format!("--port={port}"),
             &format!("--base-path={}", root.display()),
         ])
@@ -333,10 +372,42 @@ struct Daemon {
     port: u16,
 }
 
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// A port the kernel just accepted a connection on, so it is free now.
 fn free_port() -> Option<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
     Some(listener.local_addr().ok()?.port())
+}
+
+/// Every live process whose command line contains `needle`, as `pid: command line`.
+#[cfg(unix)]
+fn processes_running(needle: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        if cmdline.is_empty() {
+            continue;
+        }
+        let command = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+        if command.contains(needle) {
+            found.push(format!("{pid}: {}", command.trim_end()));
+        }
+    }
+    found
 }
 
 #[test]
