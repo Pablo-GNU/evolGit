@@ -752,6 +752,62 @@ fn a_clone_destination_that_already_holds_that_clone_answers_already_cloned() {
     assert!(checked.repository_id.is_none());
 }
 
+// The clone rule names a clone destination, and neither a linked worktree root nor a bare repository is one: both keep
+// the answer they have always had, even when their `origin` is that URL (F1).
+#[test]
+fn a_clone_url_never_matches_a_worktree_folder_or_a_bare_repository() {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let url = "https://git.example.test/owner/evolgit.git";
+    git(&main, &["remote", "add", "origin", url]);
+    let topic = temp.0.join("topic");
+    git(
+        &main,
+        &["worktree", "add", "-q", &path_string(&topic), "-b", "topic"],
+    );
+    let bare = temp.0.join("bare.git");
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    git(&bare, &["remote", "add", "origin", url]);
+    let state = AppState::default();
+    assert_eq!(
+        check_location(&state, path_string(&topic), Some(url.into()))
+            .unwrap()
+            .state,
+        LocationCheckStateDto::Worktree
+    );
+    assert_eq!(
+        check_location(&state, path_string(&bare), Some(url.into()))
+            .unwrap()
+            .state,
+        LocationCheckStateDto::Ready
+    );
+}
+
+// A clone's URL may carry credentials, and no answer may echo them back (F1): the check only says what is there.
+#[test]
+fn a_remote_with_credentials_is_never_echoed() {
+    let temp = TempDir::new();
+    let repo = temp.committed_repo();
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.url",
+            "https://user:s3cr3t@git.example.test/owner/evolgit.git",
+        ],
+    );
+    let state = AppState::default();
+    let checked = check_location(
+        &state,
+        path_string(&repo),
+        Some("https://git.example.test/owner/evolgit.git".into()),
+    )
+    .unwrap();
+    assert_eq!(checked.state, LocationCheckStateDto::Ready);
+    assert!(!serde_json::to_string(&checked).unwrap().contains("s3cr3t"));
+}
+
 // A `/mnt/c` path is a Linux absolute path: on Windows it is not a path the host can check.
 #[cfg(not(windows))]
 #[test]

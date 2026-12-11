@@ -20,7 +20,7 @@ use std::{
 use evolgit_agent_client::{AgentClient, RepositoryHandle};
 use evolgit_core::{
     classify_location_on, parse_input_path, route_location_on, warnings as location_warnings, Host,
-    LocationCheck, LocationKind, Repository, RepositoryService, Route,
+    LocationCheck, LocationKind, Repository, RepositoryKind, RepositoryService, Route,
 };
 use evolgit_git::{CloneRunner, SshHostKeys};
 use evolgit_wire::{
@@ -536,7 +536,9 @@ pub fn check_location(
 /// (`T14`): the board offers that clone, with the button reading Open, instead of
 /// refusing a folder it would never overwrite. Only a repository's own root answers
 /// it — a folder inside one is no clone destination — and only the native route can
-/// read the `origin` remote.
+/// read the `origin` remote. A linked worktree root and a bare repository share their
+/// repository's `origin`, so neither is a clone destination: both keep the answer
+/// Open gives them (`F1`).
 fn already_cloned(
     state: &AppState,
     repository: &Repository,
@@ -544,6 +546,9 @@ fn already_cloned(
     warnings: Vec<WarningDto>,
 ) -> Result<Option<LocationCheckDto>, IpcError> {
     let Some(url) = url else { return Ok(None) };
+    if repository.is_linked_worktree || repository.kind == RepositoryKind::Bare {
+        return Ok(None);
+    }
     if !state.service.is_clone_of(repository, url)? {
         return Ok(None);
     }

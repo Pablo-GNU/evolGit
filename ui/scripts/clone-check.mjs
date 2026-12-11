@@ -247,6 +247,11 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     const existing = await typeInto(path, "/demo/cloned");
     assert.deepEqual([existing.text, existing.enabled, existing.label], ["Already cloned here", true, "Open"]);
     await click(submit);
+    // Open is not a clone: the board starts no operation and its result line stays empty (F1).
+    assert.deepEqual(await ev(() => ({
+      operation: document.querySelector("#clone-operation").hidden,
+      result: document.querySelector("#clone-result").innerText.trim(),
+    })), { operation: true, result: "" }, "submitting Open starts no clone");
     await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close on Open", dialog);
     await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened cloned"), "the Open announcement");
     assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((name) => name.textContent)),
