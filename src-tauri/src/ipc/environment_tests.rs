@@ -1810,6 +1810,73 @@ fn a_running_distribution_that_is_not_enabled_is_checked_read_only() {
 }
 
 #[test]
+fn a_same_version_rebuild_is_detected_and_reinstalled_without_enabling_after_relaunch() {
+    use std::io::Read;
+
+    let fake = Fake::new(LISTING);
+    let original = old_agent(evolgit_agent_client::PROTOCOL_VERSION as u32);
+    let bundle = fake.state().join("bundle");
+    fs::write(&bundle, &original).unwrap();
+    let first = fake.app_with_bundle(&bundle);
+    assert!(enable(&first, "Debian").enabled);
+    drop(first);
+
+    let rebuilt = format!("{original}# rebuilt agent\n");
+    fs::write(&bundle, &rebuilt).unwrap();
+    let state = fake.app_with_bundle(&bundle);
+    let path = fake.installed_agent();
+    let mut before_reinstall = fs::File::open(&path).unwrap();
+    let before_list = fake.calls().len();
+    let listed = list_environments(&state, false).unwrap();
+    let debian = entry(&listed, "Debian");
+    assert!(!debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
+    assert_eq!(fake.calls().len(), before_list);
+
+    let scanned = rescan_environments(&state, false).unwrap();
+    let debian = entry(&scanned, "Debian");
+    assert!(!debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(true));
+    assert_eq!(debian.git, None);
+    let calls = fake.calls();
+    assert!(calls.len() > before_list);
+    for call in &calls[before_list..] {
+        let (distro, program) = call.split_once(' ').unwrap();
+        assert_eq!(distro, "Debian");
+        assert!(READ_ONLY.contains(&program), "{call}");
+    }
+
+    let (token, will_start) = install_plan(&state, "Debian", None);
+    assert!(!will_start);
+    assert_eq!(fake.calls(), calls);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let InstallAgentDto::Installed { environment } =
+        install_agent(&state, "Debian".into(), Some(token)).unwrap()
+    else {
+        panic!("expected the confirmed reinstall to succeed");
+    };
+    assert!(!environment.enabled);
+    assert_eq!(environment.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(environment.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(environment.agent_update_available, Some(false));
+    assert_eq!(fs::read_to_string(&path).unwrap(), rebuilt);
+    let mut old_bytes = String::new();
+    before_reinstall.read_to_string(&mut old_bytes).unwrap();
+    assert_eq!(
+        old_bytes, original,
+        "the old file must not be overwritten in place"
+    );
+
+    let rescanned = rescan_environments(&fake.app_with_bundle(&bundle), false).unwrap();
+    assert_eq!(
+        entry(&rescanned, "Debian").agent_update_available,
+        Some(false)
+    );
+}
+
+#[test]
 fn nothing_installed_in_a_running_distribution_is_not_installed_not_unchecked() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
@@ -1831,18 +1898,18 @@ fn the_check_happens_on_rescan_and_the_list_reuses_it_until_the_next_one() {
     list_environments(&state, false).unwrap();
     assert!(fake.calls().is_empty());
     rescan_environments(&state, false).unwrap();
-    let after_first = fake.calls().len();
-    assert!(after_first > 0);
+    assert!(!fake.calls().is_empty());
 
-    // The same detection answers again: nothing is run again.
-    leave_installed(&fake, AGENT_VERSION);
+    // Another app installs the current agent; this list still reuses its scan.
+    install(&fake.app(), "Debian");
+    let after_install = fake.calls().len();
     let entries = list_environments(&state, false).unwrap();
-    assert_eq!(fake.calls().len(), after_first);
+    assert_eq!(fake.calls().len(), after_install);
     assert_unknown_agent(entry(&entries, "Debian"));
 
     // A rescan looks again and sees what is there now.
     let entries = rescan_environments(&state, false).unwrap();
-    assert!(fake.calls().len() > after_first);
+    assert!(fake.calls().len() > after_install);
     let debian = entry(&entries, "Debian");
     assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
     assert_eq!(debian.agent_update_available, Some(false));

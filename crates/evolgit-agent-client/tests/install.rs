@@ -979,7 +979,7 @@ fn tree(dir: &Path) -> Vec<String> {
 fn the_installed_version_is_the_newest_one_the_installer_owns_and_nothing_is_written() {
     let fixture = Fixture::new();
     old_version(&fixture, "0.0.9");
-    old_version(&fixture, "0.1.0");
+    let installed = old_version(&fixture, "0.1.0");
     // Not the installer's: no marker, then a marker that does not match.
     let foreign = fixture.agents().join("0.2.0");
     fs::create_dir_all(&foreign).unwrap();
@@ -990,10 +990,10 @@ fn the_installed_version_is_the_newest_one_the_installer_owns_and_nothing_is_wri
 
     let found = fixture
         .installer("Debian", "0.1.0")
-        .installed_version()
+        .installed_agent()
         .unwrap();
 
-    assert_eq!(found.as_deref(), Some("0.1.0"));
+    assert_eq!(found, Some(("0.1.0".into(), marker_of(&installed).1)));
     assert_eq!(tree(&fixture.home()), before, "the probe wrote something");
     // Only reading programs ran.
     for call in fixture.calls() {
@@ -1007,14 +1007,14 @@ fn the_installed_version_is_the_newest_one_the_installer_owns_and_nothing_is_wri
 #[test]
 fn an_owned_version_older_than_the_bundled_one_is_reported_as_it_is() {
     let fixture = Fixture::new();
-    old_version(&fixture, "0.0.9");
+    let installed = old_version(&fixture, "0.0.9");
 
     let found = fixture
         .installer("Debian", "0.1.0")
-        .installed_version()
+        .installed_agent()
         .unwrap();
 
-    assert_eq!(found.as_deref(), Some("0.0.9"));
+    assert_eq!(found, Some(("0.0.9".into(), marker_of(&installed).1)));
 }
 
 #[test]
@@ -1022,14 +1022,14 @@ fn nothing_installed_is_none_and_does_not_create_the_directories() {
     let fixture = Fixture::new();
     let installer = fixture.installer("Debian", "0.1.0");
 
-    assert_eq!(installer.installed_version().unwrap(), None);
+    assert_eq!(installer.installed_agent().unwrap(), None);
     assert!(!fixture.home().join(".local").exists());
 
     // A directory that is not the installer's is not an installation either.
     let foreign = fixture.agents().join("0.1.0");
     fs::create_dir_all(&foreign).unwrap();
     fs::write(foreign.join("evolgit-agent"), "not ours").unwrap();
-    assert_eq!(installer.installed_version().unwrap(), None);
+    assert_eq!(installer.installed_agent().unwrap(), None);
 }
 
 #[test]
@@ -1042,7 +1042,7 @@ fn a_check_that_fails_is_an_error_not_an_absence() {
 
         let error = fixture
             .installer("Debian", "0.1.0")
-            .installed_version()
+            .installed_agent()
             .unwrap_err();
 
         assert_eq!(error.code, "agent_failed", "{program}");
@@ -1062,7 +1062,7 @@ fn a_test_that_cannot_answer_does_not_make_the_agent_absent() {
     // Nothing is installed, but `test` failing is not how absence is told.
     let error = fixture
         .installer("Debian", "0.1.0")
-        .installed_version()
+        .installed_agent()
         .unwrap_err();
     assert_eq!(error.code, "agent_failed");
 }
@@ -1078,7 +1078,7 @@ fn a_check_that_hangs_is_an_error_not_an_absence() {
             .with_timeouts(Duration::from_millis(300), Duration::from_secs(30));
         let started = Instant::now();
 
-        let error = installer.installed_version().unwrap_err();
+        let error = installer.installed_agent().unwrap_err();
 
         assert!(started.elapsed() < Duration::from_secs(10), "{program}");
         assert!(
@@ -1095,22 +1095,18 @@ fn a_directory_without_agent_or_marker_is_not_ours_but_not_an_error() {
     let empty = fixture.agents().join("0.1.0");
     fs::create_dir_all(&empty).unwrap();
     let installer = fixture.installer("Debian", "0.1.0");
-    assert_eq!(installer.installed_version().unwrap(), None);
+    assert_eq!(installer.installed_agent().unwrap(), None);
 
     // The agent without its marker.
     fs::write(empty.join("evolgit-agent"), "x").unwrap();
-    assert_eq!(installer.installed_version().unwrap(), None);
+    assert_eq!(installer.installed_agent().unwrap(), None);
 }
 
 #[test]
 fn the_probe_reports_a_missing_distribution_and_stops_at_its_deadline() {
     let fixture = Fixture::new();
     assert_eq!(
-        code(
-            fixture
-                .installer("NoSuchDistro", "0.1.0")
-                .installed_version()
-        ),
+        code(fixture.installer("NoSuchDistro", "0.1.0").installed_agent()),
         "distro_not_found"
     );
 
@@ -1121,7 +1117,7 @@ fn the_probe_reports_a_missing_distribution_and_stops_at_its_deadline() {
         .installer("Debian", "0.1.0")
         .with_timeouts(Duration::from_millis(300), Duration::from_secs(30));
     let started = Instant::now();
-    let error = installer.installed_version().unwrap_err();
+    let error = installer.installed_agent().unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(error.code, "agent_failed");
     assert!(error.message.contains("timed out"), "{}", error.message);
@@ -1135,7 +1131,7 @@ fn a_scan_that_fails_after_the_directory_exists_is_an_error_not_an_absence() {
 
     let error = fixture
         .installer("Debian", "0.1.0")
-        .installed_version()
+        .installed_agent()
         .unwrap_err();
 
     assert_eq!(error.code, "agent_failed");
@@ -1145,7 +1141,7 @@ fn a_scan_that_fails_after_the_directory_exists_is_an_error_not_an_absence() {
     assert_eq!(
         fixture
             .installer("Debian", "0.1.0")
-            .installed_version()
+            .installed_agent()
             .unwrap(),
         None
     );
@@ -1167,7 +1163,7 @@ fn the_marker_is_read_with_a_bound_and_an_oversized_one_is_not_ours() {
     fs::write(&marker, format!("{digest}\n{}", "x".repeat(1 << 20))).unwrap();
     let installer = fixture.installer("Debian", "0.1.0");
 
-    assert_eq!(installer.installed_version().unwrap(), None);
+    assert_eq!(installer.installed_agent().unwrap(), None);
     assert!(installer.prune(None).unwrap().is_empty());
 
     let reads: Vec<String> = fixture
@@ -1197,7 +1193,7 @@ fn a_marker_padded_with_blanks_up_to_the_cap_is_malformed_and_rewritten() {
     let (marker, digest) = marker_of(&fixture.agents().join("0.1.0"));
     // The digest, blanks through byte 128, then something else.
     fs::write(&marker, format!("{digest}{}x", " ".repeat(64))).unwrap();
-    assert_eq!(installer.installed_version().unwrap(), None);
+    assert_eq!(installer.installed_agent().unwrap(), None);
 
     let again = installer.install(&bundle).unwrap();
 
@@ -1252,7 +1248,7 @@ fn a_marker_that_is_not_a_regular_file_is_rejected_without_being_read() {
             .with_timeouts(Duration::from_millis(500), Duration::from_secs(30));
         let started = Instant::now();
 
-        assert_eq!(installer.installed_version().unwrap(), None, "{kind}");
+        assert_eq!(installer.installed_agent().unwrap(), None, "{kind}");
         assert!(installer.prune(None).unwrap().is_empty(), "{kind}");
 
         assert!(started.elapsed() < Duration::from_secs(5), "{kind}");

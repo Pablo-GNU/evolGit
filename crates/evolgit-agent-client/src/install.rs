@@ -311,13 +311,13 @@ impl Installer {
         Ok(self.remove_older(&agents, running))
     }
 
-    /// The agent version installed in the distribution, read-only: the newest
-    /// version directory this installer owns (its marker matches the agent next
-    /// to it, see [`Installer::prune`]), the bundled version first when it is
-    /// one of them. `None` when there is none. It writes nothing and every
-    /// command has the request deadline, the home lookup too: it never waits
-    /// for a distribution to start, so call it only for a running one.
-    pub fn installed_version(&self) -> Result<Option<String>, IpcError> {
+    /// The installed agent's version and SHA-256, read-only: the newest version
+    /// directory this installer owns (its marker matches the agent next to it,
+    /// see [`Installer::prune`]), the bundled version first when it is one of
+    /// them. `None` when there is none. It writes nothing and every command has
+    /// the request deadline, the home lookup too: it never waits for a
+    /// distribution to start, so call it only for a running one.
+    pub fn installed_agent(&self) -> Result<Option<(String, String)>, IpcError> {
         let home = self.home(self.request_timeout)?;
         let agents = format!("{home}/{INSTALL_DIR}");
         // Only a directory that is confirmed missing means nothing is installed.
@@ -347,14 +347,16 @@ impl Installer {
             let Some(name) = entry.strip_prefix(&prefix) else {
                 continue;
             };
-            if is_plain_version(name) && self.is_ours(&format!("{agents}/{name}"))? {
-                owned.push(name.to_owned());
+            if is_plain_version(name) {
+                if let Some(sha256) = self.owned_checksum(&format!("{agents}/{name}"))? {
+                    owned.push((name.to_owned(), sha256));
+                }
             }
         }
-        let bundled = owned.iter().position(|name| *name == self.version);
+        let bundled = owned.iter().position(|(name, _)| *name == self.version);
         Ok(match bundled {
             Some(at) => Some(owned.swap_remove(at)),
-            None => owned.into_iter().max_by_key(|name| version_key(name)),
+            None => owned.into_iter().max_by_key(|(name, _)| version_key(name)),
         })
     }
 
@@ -621,7 +623,7 @@ impl Installer {
             let target = format!("{agents}/{name}");
             // Only a directory that holds nothing but the agent and marker is ours;
             // anything else (a checkout with a file of that name) is left alone.
-            if !self.is_ours(&target).unwrap_or(false) {
+            if !self.owned_checksum(&target).is_ok_and(|sum| sum.is_some()) {
                 continue;
             }
             let guard = format!("! {OURS} -print");
@@ -673,29 +675,29 @@ impl Installer {
         }
     }
 
-    /// True when the marker of `dir` records the SHA-256 of the agent in it.
+    /// The agent's SHA-256, only when the marker of `dir` records it.
     /// A missing agent or marker means "not ours"; a command that fails for any
     /// other reason, or hits its deadline, is an error: it says nothing.
-    fn is_ours(&self, dir: &str) -> Result<bool, IpcError> {
+    fn owned_checksum(&self, dir: &str) -> Result<Option<String>, IpcError> {
         let step = "check an older version";
         let agent = format!("{dir}/{BINARY_NAME}");
         let sum = self.run_checked(step, &["sha256sum", &agent])?;
         if !sum.success && self.confirmed_absent("-e", &agent, dir)? {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(agent) = digest(&require(step, sum)?) else {
-            return Ok(false);
+            return Ok(None);
         };
         let step = "read the install marker";
         let marker = format!("{dir}/{MARKER}");
         // Not a regular file: not a marker, and not read.
         let Some(text) = self.read_marker(&marker)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if !text.success && self.confirmed_absent("-e", &marker, dir)? {
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(require(step, text)?.text() == agent)
+        Ok((require(step, text)?.text() == agent).then_some(agent))
     }
 
     /// True only when `path` is confirmed not to be there: `test <flag> path`

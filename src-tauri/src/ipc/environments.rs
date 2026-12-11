@@ -79,8 +79,12 @@ enum Operation {
 }
 
 /// The outcome of looking, read-only, for the installed agent.
+#[derive(Clone)]
 enum Probe {
-    Installed(String),
+    Installed {
+        version: String,
+        rebuilt: bool,
+    },
     NotInstalled,
     /// It could not be checked (the distribution did not answer in time...).
     Failed,
@@ -127,11 +131,7 @@ impl Environments {
             .probes
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(distro))
-            .map(|(_, probe)| match probe {
-                Probe::Installed(version) => Probe::Installed(version.clone()),
-                Probe::NotInstalled => Probe::NotInstalled,
-                Probe::Failed => Probe::Failed,
-            })
+            .map(|(_, probe)| probe.clone())
     }
 
     fn installed_version(&self, distro: &str) -> Option<String> {
@@ -771,14 +771,24 @@ fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64, began: I
                 remaining.min(DEFAULT_REQUEST_TIMEOUT),
                 remaining.min(DEFAULT_REQUEST_TIMEOUT),
             );
+        let bundle_path = state.agent_bundle.clone();
         let (done, result) = mpsc::channel();
         thread::spawn(move || {
-            let _ = done.send(installer.installed_version());
+            let probe = match installer.installed_agent() {
+                Ok(Some((version, sha256))) => {
+                    let rebuilt = version == AGENT_VERSION
+                        && bundle_path
+                            .and_then(|path| AgentBundle::open(path).ok())
+                            .is_some_and(|bundle| bundle.sha256() != sha256);
+                    Probe::Installed { version, rebuilt }
+                }
+                Ok(None) => Probe::NotInstalled,
+                Err(_) => Probe::Failed,
+            };
+            let _ = done.send(probe);
         });
         let probe = match result.recv_timeout(remaining) {
-            Ok(Ok(Some(version))) => Probe::Installed(version),
-            Ok(Ok(None)) => Probe::NotInstalled,
-            Ok(Err(_)) => Probe::Failed,
+            Ok(probe) => probe,
             // The budget ended with this probe still running.
             Err(_) => return,
         };
@@ -900,7 +910,7 @@ fn wsl_entry(
         agent_update_available: facts
             .version
             .as_deref()
-            .map(|version| version != AGENT_VERSION),
+            .map(|version| version != AGENT_VERSION || facts.rebuilt),
         agent_version: facts.version,
         hidden_tool_owned: None,
         wsl_problem: None,
@@ -912,19 +922,21 @@ fn wsl_entry(
 /// "not checked" (stopped, or the check failed), except a tool-owned
 /// distribution, which never gets an agent and is never checked.
 fn not_enabled_facts(state: &AppState, name: &str, installed: Option<String>) -> AgentFacts {
-    let (status, version) = match (installed, state.environments.probe(name)) {
-        (Some(version), _) | (None, Some(Probe::Installed(version))) => {
-            (AgentStatusDto::NotEnabled, Some(version))
+    let (status, version, rebuilt) = match (installed, state.environments.probe(name)) {
+        (Some(version), _) => (AgentStatusDto::NotEnabled, Some(version), false),
+        (None, Some(Probe::Installed { version, rebuilt })) => {
+            (AgentStatusDto::NotEnabled, Some(version), rebuilt)
         }
-        (None, Some(Probe::NotInstalled)) => (AgentStatusDto::NotEnabled, None),
-        (None, Some(Probe::Failed)) => (AgentStatusDto::NotChecked, None),
-        (None, None) if tool_owner(name).is_some() => (AgentStatusDto::NotEnabled, None),
-        (None, None) => (AgentStatusDto::NotChecked, None),
+        (None, Some(Probe::NotInstalled)) => (AgentStatusDto::NotEnabled, None, false),
+        (None, Some(Probe::Failed)) => (AgentStatusDto::NotChecked, None, false),
+        (None, None) if tool_owner(name).is_some() => (AgentStatusDto::NotEnabled, None, false),
+        (None, None) => (AgentStatusDto::NotChecked, None, false),
     };
     AgentFacts {
         status,
         git: None,
         version,
+        rebuilt,
     }
 }
 
@@ -935,6 +947,8 @@ struct AgentFacts {
     /// What the ready agent reported in its `hello`.
     git: Option<GitDto>,
     version: Option<String>,
+    /// The installed bytes differ from the bundle even at the same version.
+    rebuilt: bool,
 }
 
 /// Waits for a request of that distribution's agent that is in flight (at most
@@ -948,6 +962,7 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
         status,
         git: None,
         version: installed.clone(),
+        rebuilt: false,
     };
     if state.environments.is_enabling(name) {
         return without_agent(AgentStatusDto::Starting);
@@ -962,6 +977,7 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
             status: AgentStatusDto::Ready,
             git: snapshot.git,
             version: snapshot.agent_version.or(installed),
+            rebuilt: false,
         },
         AgentState::Stopped => without_agent(AgentStatusDto::Starting),
         AgentState::Dead => match snapshot.last_error {
@@ -976,6 +992,7 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
                     status: AgentStatusDto::InstallNeeded,
                     git: None,
                     version: None,
+                    rebuilt: false,
                 }
             }
             Some(error) => without_agent(AgentStatusDto::Failed {

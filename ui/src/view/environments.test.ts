@@ -129,6 +129,15 @@ describe("environment rows", () => {
     expect(row("Ubuntu-24.04").suggested).toBe(false);
   });
 
+  it("offers Reinstall agent for a rebuilt agent even with the same version and the switch off", () => {
+    const rebuilt: EnvironmentEntryDto = {
+      ...entry("Debian"), enabled: false, agent: { status: "not_enabled" }, agentUpdateAvailable: true,
+    };
+    expect(environmentRows([rebuilt], new Set())).toMatchObject([{
+      agent: "Update available", repair: "Reinstall agent", repairLabel: "Reinstall agent (Debian)", enabled: false,
+    }]);
+  });
+
   it("offers Install agent when there is no agent, Reinstall agent when it failed or is out of date, none when current", () => {
     expect(row("Ubuntu-24.04")).toMatchObject({ repair: "Install agent", repairLabel: "Install agent (Ubuntu-24.04)" });
     expect(row("kali-linux").repair).toBe("Install agent");
