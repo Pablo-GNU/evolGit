@@ -81,7 +81,10 @@ impl Fixture {
     fn new(route: Route) -> Self {
         let fixture = Self::without_identity(route);
         git(&fixture.repo, &["config", "user.name", "Example User"]);
-        git(&fixture.repo, &["config", "user.email", "user@example.invalid"]);
+        git(
+            &fixture.repo,
+            &["config", "user.email", "user@example.invalid"],
+        );
         fixture
     }
 
@@ -232,7 +235,10 @@ fn a_commit_starts_at_once_and_finishes_with_the_new_head(route: Route) {
     };
     assert_eq!(oid, fixture.head());
     assert_ne!(oid, before);
-    assert_eq!(fixture.log("%an <%ae>"), "Example User <user@example.invalid>\n");
+    assert_eq!(
+        fixture.log("%an <%ae>"),
+        "Example User <user@example.invalid>\n"
+    );
     let body = fixture.log("%B");
     assert!(body.starts_with("Add staged\n\nA body with é.\n"), "{body}");
     assert!(body.contains("Co-authored-by: Other User <other@example.invalid>"));
@@ -422,7 +428,10 @@ fn a_second_commit_of_the_same_repository_is_busy(route: Route) {
     let elsewhere = TempDir::new();
     let other_repo = elsewhere.committed_repo();
     git(&other_repo, &["config", "user.name", "Other User"]);
-    git(&other_repo, &["config", "user.email", "other@example.invalid"]);
+    git(
+        &other_repo,
+        &["config", "user.email", "other@example.invalid"],
+    );
     fs::write(other_repo.join("other.txt"), "other\n").unwrap();
     git(&other_repo, &["add", "other.txt"]);
     let other = open_repository(&fixture.state, route.location(&other_repo))

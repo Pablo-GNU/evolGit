@@ -179,7 +179,7 @@ await inChrome(async ({open,size,ev,key,call,events,errors})=>{
     assert.ok(await shown('#accounts-title'),'#accounts shows the Accounts section');
     const count=()=>ev(selector=>document.querySelectorAll(selector).length,cards);
     const installed=await count();assert.equal(installed,2);
-    for(const [card,name,host,login,method] of [[github,'GitHub','github.com','pablo-gnu','Browser sign-in'],[self,'Self-hosted Gitea','git.example.test:8443/dev/git','example-user','Access token']]){
+    for(const [card,name,host,login,method] of [[github,'GitHub','github.com','project-user','Browser sign-in'],[self,'Self-hosted Gitea','git.example.test:8443/dev/git','example-user','Access token']]){
       for(const [field,expected] of Object.entries({name,host,login,method,status:'✓ Connected'}))assert.equal(await text(`${card} [data-connection-${field}]`),expected);
       assert.deepEqual(await ev(card=>[...document.querySelectorAll(`${card} .connection-chips li`)].map(li=>[li.innerText.trim(),li.querySelector('[aria-hidden=true]')?.innerText]),card),
         [[`Pull requests & Issues · read · ${detected}`,'✓'],[`CI status · ${unknown}`,'?'],[`Profile picture · ${detected}`,'✓']]);
@@ -225,7 +225,7 @@ await inChrome(async ({open,size,ev,key,call,events,errors})=>{
     await select('auth-demo','denied');assert.equal(await text('#connection-auth-status'),'Access denied');
     await next();assert.equal(await currentStep(),'2. Connect');
     await select('auth-demo','authorized');assert.equal(await text('#connection-auth-status'),'Authorized');
-    await next();assert.equal(await text('#connection-check-identity'),'Connected as pablo-gnu');await back();
+    await next();assert.equal(await text('#connection-check-identity'),'Connected as project-user');await back();
 
     await select('method','token');await passwordField();
     const ghScopes=await text('#connection-github-scopes');
@@ -322,7 +322,7 @@ await inChrome(async ({open,size,ev,key,call,events,errors})=>{
 
     const test=`${github} [data-connection-test]`, edit=`${github} [data-connection-edit]`;
     await click(test);assert.equal(await text('#connection-guide-title'),'Test connection');
-    assert.equal(await text('#connection-check-identity'),'Connected as pablo-gnu');
+    assert.equal(await text('#connection-check-identity'),'Connected as project-user');
     assert.equal(await shown('#connection-next'),false);await key('Escape');await modalClosed(test);
     await click(edit);assert.equal(await text('#connection-guide-title'),'Edit connection');
     assert.equal(await text('#connection-authorize'),'Reconnect');assert.equal(await text('#connection-sign-out'),'Sign out');

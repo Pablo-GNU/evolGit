@@ -1039,7 +1039,8 @@ fn commit_context_fixture() {
         tip: Some(TipCommit {
             sha: "0123456789abcdef0123456789abcdef01234567".into(),
             subject: "Add the parser".into(),
-            body: "It reads the input.\n\nSigned-off-by: Example User <user@example.invalid>".into(),
+            body: "It reads the input.\n\nSigned-off-by: Example User <user@example.invalid>"
+                .into(),
             published: true,
         }),
         identity: Ok(evolgit_core::commit_context::AuthorIdentity {

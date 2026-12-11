@@ -93,7 +93,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   assert.deepEqual(await ev(()=>['stage-target','detail-heading','feedback'].map(id=>document.getElementById(id).textContent)),
     [branch,'Working tree',`Switched to ${web.name} · ${branch}`],'the staging worktree opens as the working tree, not read-only history');
   await openDialog();
-  const debian=`\\\\wsl.localhost\\Debian\\home\\example-author\\src\\${legacy.name}`;
+  const debian=`\\\\wsl.localhost\\Debian\\home\\user\\src\\${legacy.name}`;
   await validate(debian,/Debian is not enabled/,false);
   checkLink(await ev(()=>document.querySelector('#open-validation a').href));
   assert.equal(await ev(()=>document.querySelector('#open-environment option:checked').disabled),true);

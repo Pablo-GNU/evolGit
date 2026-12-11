@@ -66,10 +66,10 @@ describe("what blocks the commit", () => {
 
 describe("co-authors", () => {
   it("accepts Name <email> and returns the form Rust re-validates", () => {
-    expect(parseCoAuthor("Example User <user@example.invalid>")).toBe("Example User <user@example.invalid>");
-    expect(parseCoAuthor("  Example User   <user@example.invalid>  ")).toBe("Example User <user@example.invalid>");
+    expect(parseCoAuthor("Example User <user@example.test>")).toBe("Example User <user@example.test>");
+    expect(parseCoAuthor("  Example Usér   <user@example.invalid>  ")).toBe("Example Usér <user@example.invalid>");
   });
-  it.each(["", "Not an email", "<a@b.c>", "Example User <user>", "Example User <a b@c.d>", "Example User <a@b.c> extra", "A<na <a@b.c>", "Example User\u0007 <a@b.c>", "Example User <a@b.c\u0000>"])(
+  it.each(["", "Not an email", "<a@b.c>", "Example User <user>", "Example User <a b@c.d>", "Example User <a@b.c> extra", "Example <User <a@b.c>", "Example User\u0007 <a@b.c>", "Example User <a@b.c\u0000>"])(
     "refuses %j", (text) => expect(parseCoAuthor(text)).toBeUndefined());
 });
 
@@ -266,9 +266,9 @@ describe("what the editor shows while a commit runs", () => {
 
 describe("co-author badge", () => {
   it("takes the initials of the first two words, as the board's avatar", () => {
-    expect(avatarBadge("Example User").initials).toBe("TL");
-    expect(avatarBadge("  example user ").initials).toBe("AM");
-    expect(avatarBadge("Example").initials).toBe("M");
+    expect(avatarBadge("Example User").initials).toBe("EU");
+    expect(avatarBadge("  example usér label ").initials).toBe("EU");
+    expect(avatarBadge("Example").initials).toBe("E");
     expect(avatarBadge("1234").initials).toBe("U");
   });
   it("is stable for a name and picks black or white ink for contrast", () => {

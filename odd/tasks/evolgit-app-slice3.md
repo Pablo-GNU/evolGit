@@ -289,7 +289,7 @@ Where things are in the app: the trigger **Commit…** is at the foot of the Com
     gwsl log -1 --format=%B
     gw config --unset trailer.co-authored-by.ifexists; gwsl config --unset trailer.co-authored-by.ifexists
     ```
-    Expect: after a blank line, the message ends with `Co-authored-by: Example User <user@example.invalid>` and the same for Other User, in order, and the co-author is still there with the trailer configuration set ([D16](#d16)). Report: the printed messages on A and B, and how the invalid co-author was shown.
+    Expect: after a blank line, the message ends with `Co-authored-by: Example User <user@example.invalid>` and the same for the other user, in order, and the co-author is still there with the trailer configuration set ([D16](#d16)). Report: the printed messages on A and B, and how the invalid co-author was shown.
 11. Reword only. Stage `m3.txt`. Open the composer, choose **Amend**, then reword only (include nothing), change the subject, commit.
     ```powershell
     gw show --stat --format='%h %s' HEAD; gw status --short; gw reflog -3

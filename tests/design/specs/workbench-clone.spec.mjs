@@ -106,7 +106,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   await path(`${root}\\missing-parent\\${fresh}`);await destination(/Parent folder is missing · It will be created/,true);
   await environment('ubuntu');await keysLine('WSL · Ubuntu');
   await path(`/mnt/c/src/${fresh}`);await destination(/Slow path.*mounted Windows drives/,true);
-  await path(`\\\\wsl.localhost\\Debian\\home\\example-author\\src\\${fresh}`);await destination(/Debian is not enabled/,false);
+  await path(`\\\\wsl.localhost\\Debian\\home\\user\\src\\${fresh}`);await destination(/Debian is not enabled/,false);
   await keysLine('WSL · Debian');
   await url('https://gitea.evolcampus.example/evolcampus/evolcampus-docs.git');
   await environment('windows');

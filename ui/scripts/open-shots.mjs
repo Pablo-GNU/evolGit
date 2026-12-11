@@ -102,7 +102,7 @@ await inChrome(async ({ open, size, ev, call }) => {
     }],
     ["not-enabled", async (side) => {
       await side.openDialog();
-      await side.type(side.app ? "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo" : "\\\\wsl.localhost\\Debian\\home\\example-author\\src\\legacy");
+      await side.type(side.app ? "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo" : "\\\\wsl.localhost\\Debian\\home\\user\\src\\legacy");
       await side.snap("Open dialog, a distribution that is not enabled", [...dialogParts, ...statusParts, ...linkParts], "not-enabled");
     }],
   ];

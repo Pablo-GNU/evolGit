@@ -11,12 +11,12 @@ const signing = (gpgsign: boolean): SigningConfigDto => ({ gpgsign, format: { ki
 
 describe("Amend previous commit", () => {
   it("loads the tip's message and keeps what was typed, so turning Amend off brings it back", () => {
-    const typed = draft({ subject: "wip", body: "notes", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Bo" });
+    const typed = draft({ subject: "wip", body: "notes", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Other" });
     const amending = enableAmend(typed, tip);
     expect(amending).toMatchObject({ subject: "Add the parser", body: "It reads the input.", coAuthors: [], coAuthorInput: "" });
-    expect(amending.amend).toEqual({ sha: tip.sha, stash: { subject: "wip", body: "notes", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Bo" } });
+    expect(amending.amend).toEqual({ sha: tip.sha, stash: { subject: "wip", body: "notes", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Other" } });
     const back = withoutAmend({ ...amending, reword: true, resetAuthor: true, subject: "edited" });
-    expect(back).toMatchObject({ subject: "wip", body: "notes", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Bo", amend: null, reword: false, resetAuthor: false });
+    expect(back).toMatchObject({ subject: "wip", body: "notes", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Other", amend: null, reword: false, resetAuthor: false });
   });
   it("does nothing without a tip, when already amending, or when not amending", () => {
     expect(enableAmend(draft({ subject: "x" }), undefined)).toEqual(draft({ subject: "x" }));

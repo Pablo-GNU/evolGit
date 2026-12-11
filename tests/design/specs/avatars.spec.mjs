@@ -5,10 +5,10 @@ import {boardURL,mouseClick,mouseDemoEvent,press,renderedControlIssues,revealAnd
 
 const workbench='01-workbench.html', settings='02-settings.html', conflicts='03-conflicts.html', inbox='04-notifications.html';
 const themes=['evolgit','latte','frappe','macchiato','mocha'];
-const photos=new Set(['Example Author','Example Reviewer','Example User','pablo-gnu']);
-const initials=new Map([['Example Author','LM'],['Example Reviewer','NV'],['Example User','AR'],['pablo-gnu','PG'],
-  ['Example Contributor','MR'],['Example Builder','DP'],['Example Maintainer','IS'],['EvolGit Demo','ED']]);
-const aliases={example-author:'Example Author',example-reviewer:'Example Reviewer',example-contributor:'Example Contributor',example-maintainer:'Example Maintainer',example-builder:'Example Builder','example-user':'Example User'};
+const photos=new Set(['Example Author','Example Reviewer','Example User','project-user']);
+const initials=new Map([['Example Author','EA'],['Example Reviewer','ER'],['Example User','EU'],['project-user','PU'],
+  ['Example Contributor','EC'],['Example Builder','EB'],['Example Maintainer','EM'],['EvolGit Demo','ED']]);
+const aliases={'example-author':'Example Author','example-reviewer':'Example Reviewer','example-contributor':'Example Contributor','example-maintainer':'Example Maintainer','example-builder':'Example Builder','example-user':'Example User'};
 const identity=label=>aliases[label]??label.split(' <')[0];
 
 await inChrome(async ({open,size,ev,call,events,errors})=>{
@@ -186,12 +186,12 @@ await inChrome(async ({open,size,ev,call,events,errors})=>{
     await offline(inbox);
     await visit(conflicts);await inspect('#editor',['Example Reviewer','Example Contributor']);
     await reveal('.center-switch [data-view=base]');await inspect('#base-author',['Example Reviewer']);await offline(conflicts);
-    await visit(settings);await area('accounts');await inspect('#account-instances',['pablo-gnu','Example User']);
+    await visit(settings);await area('accounts');await inspect('#account-instances',['project-user','Example User']);
     await area('git');await inspect('#effective-author',['Example User']);await offline(settings);
   });
 
   await scenario('Settings Appearance switch removes and restores pictures in its connection cards',async()=>{
-    await visit(settings);await area('accounts');const on=await inspect('#account-instances',['pablo-gnu','Example User']);
+    await visit(settings);await area('accounts');const on=await inspect('#account-instances',['project-user','Example User']);
     const toggle=async checked=>{
       await area('appearance');
       const control='label:has(#show-profile-pictures)';
@@ -202,7 +202,7 @@ await inChrome(async ({open,size,ev,call,events,errors})=>{
       await area('accounts');
     };
     await toggle(false);await hidden('#account-instances');await toggle(true);
-    assert.deepEqual(await inspect('#account-instances',['pablo-gnu','Example User']),on);await offline(settings);
+    assert.deepEqual(await inspect('#account-instances',['project-user','Example User']),on);await offline(settings);
   });
 
   for(const [width,height] of [[1440,900],[1024,640]]){

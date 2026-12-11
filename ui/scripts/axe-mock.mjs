@@ -369,7 +369,7 @@ const scenarios = [
     await composer(ev, "/demo/main");
     await typeInto(ev, "#commit-message", "fix: round course progress");
     await typeInto(ev, "#commit-body", "Keep fractional values until rendering.");
-    await typeInto(ev, "#commit-coauthor", "Example User <user@example.invalid>");
+    await typeInto(ev, "#commit-coauthor", "Example User <user@example.test>");
     await click(ev, "#commit-add-coauthor");
     await typeInto(ev, "#commit-message", "x".repeat(80));
     await click(ev, "#commit-command-details summary");

@@ -260,7 +260,7 @@ fn validation_rejects_what_git_would_misread() {
         co_author("Example User", ""),
         co_author("Example User <x>", "a@example.invalid"),
         co_author(
-            "Example User\nSigned-off-by: Signing User <e@example.invalid>",
+            "Example User\nSigned-off-by: Signing User <signer@example.invalid>",
             "a@example.invalid",
         ),
         co_author("Example User", "a@example.invalid>"),
@@ -286,7 +286,7 @@ fn validation_rejects_what_git_would_misread() {
 fn validation_accepts_unicode_text_and_a_message_without_final_newline() {
     let plan = CommitPlan {
         message: "Añadir 日本語 ✓".into(),
-        co_authors: vec![co_author("Other User", "other@example.invalid")],
+        co_authors: vec![co_author("Other Usér", "othér@example.invalid")],
         ..CommitPlan::default()
     };
     assert_eq!(plan.validate(), Ok(()));
@@ -305,7 +305,7 @@ fn co_author_parses_name_and_email() {
         "Example User <>",
         "Example User user@example.invalid",
         "Example User <user@example.invalid> trailing",
-        "Example User <a@x.invalid>\nBob <b@x.invalid>",
+        "Example User <a@x.invalid>\nOther User <b@x.invalid>",
     ] {
         assert_eq!(
             CoAuthor::parse(bad),
@@ -337,24 +337,24 @@ fn the_final_message_is_the_typed_message_when_there_are_no_co_authors() {
 
 #[test]
 fn co_authors_form_a_trailer_block_after_the_body() {
-    let (example, other) = (
+    let (example_trailer, other_trailer) = (
         "Co-authored-by: Example User <x@example.invalid>",
         "Co-authored-by: Other User <x@example.invalid>",
     );
     for (message, expected) in [
-        ("subject", format!("subject\n\n{example}\n{other}\n")),
-        ("s\n\nbody\n\n\n", format!("s\n\nbody\n\n{example}\n{other}\n")),
+        ("subject", format!("subject\n\n{example_trailer}\n{other_trailer}\n")),
+        ("s\n\nbody\n\n\n", format!("s\n\nbody\n\n{example_trailer}\n{other_trailer}\n")),
         // A first paragraph that looks like a trailer is still a subject.
-        ("Fixes: 1", format!("Fixes: 1\n\n{example}\n{other}\n")),
+        ("Fixes: 1", format!("Fixes: 1\n\n{example_trailer}\n{other_trailer}\n")),
         // An existing trailer block is extended, not followed by a second one.
         (
-            "s\n\nbody\n\nSigned-off-by: Signing User <e@example.invalid>\n  more",
-            format!("s\n\nbody\n\nSigned-off-by: Signing User <e@example.invalid>\n  more\n{example}\n{other}\n"),
+            "s\n\nbody\n\nSigned-off-by: Signing User <signer@example.invalid>\n  more",
+            format!("s\n\nbody\n\nSigned-off-by: Signing User <signer@example.invalid>\n  more\n{example_trailer}\n{other_trailer}\n"),
         ),
         // Prose in the last paragraph is not a trailer block.
         (
             "s\n\nSee Fixes: 1 now",
-            format!("s\n\nSee Fixes: 1 now\n\n{example}\n{other}\n"),
+            format!("s\n\nSee Fixes: 1 now\n\n{example_trailer}\n{other_trailer}\n"),
         ),
     ] {
         assert_eq!(
@@ -367,33 +367,39 @@ fn co_authors_form_a_trailer_block_after_the_body() {
 
 #[test]
 fn leading_blank_lines_never_make_the_subject_part_of_the_trailer_block() {
-    let example = "Co-authored-by: Example User <x@example.invalid>";
+    let example_trailer = "Co-authored-by: Example User <x@example.invalid>";
     // Git strips leading blank lines, so "Fix: crash" is the subject.
     for message in ["\nFix: crash", "\n\n  \nFix: crash\n", "\r\nFix: crash"] {
         assert_eq!(
             with_authors(message, &["Example User"]),
-            format!("Fix: crash\n\n{example}\n"),
+            format!("Fix: crash\n\n{example_trailer}\n"),
             "{message:?}"
         );
     }
     assert_eq!(
         with_authors("\n\ns\n\nSigned-off-by: E <e@x.invalid>", &["Example User"]),
-        format!("s\n\nSigned-off-by: E <e@x.invalid>\n{example}\n")
+        format!("s\n\nSigned-off-by: E <e@x.invalid>\n{example_trailer}\n")
     );
     // Indentation of the first line is the user's, not a blank line.
     assert_eq!(
         with_authors("\n  indented", &["Example User"]),
-        format!("  indented\n\n{example}\n")
+        format!("  indented\n\n{example_trailer}\n")
     );
 }
 
 #[test]
 fn a_co_author_line_is_added_once() {
-    let example = "Co-authored-by: Example User <x@example.invalid>";
+    let example_trailer = "Co-authored-by: Example User <x@example.invalid>";
     // Already in the message, and requested twice: nothing to add, so it is sent as typed.
-    let typed = format!("s\n\nb\n\n{example}");
-    assert_eq!(with_authors(&typed, &["Example User", "Example User"]), typed);
-    assert_eq!(with_authors("s", &["Example User", "Example User"]), format!("s\n\n{example}\n"));
+    let typed = format!("s\n\nb\n\n{example_trailer}");
+    assert_eq!(
+        with_authors(&typed, &["Example User", "Example User"]),
+        typed
+    );
+    assert_eq!(
+        with_authors("s", &["Example User", "Example User"]),
+        format!("s\n\n{example_trailer}\n")
+    );
 }
 
 #[test]

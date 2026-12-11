@@ -75,7 +75,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   const checked=selector=>ev(selector=>document.querySelector(selector).checked,selector);
   const pick=(group,name)=>`#pr-${group} button[value="${name}"]`;
   const more='#pr-more summary';
-  const example-author=pick('reviewers','example-author'), example-reviewer=pick('reviewers','example-reviewer'), bug=pick('labels','bug');
+  const exampleAuthor=pick('reviewers','example-author'), exampleReviewer=pick('reviewers','example-reviewer'), bug=pick('labels','bug');
   const webTitle='#pr-card-title', feedback='#feedback';
   const noHidden=async label=>assert.deepEqual(await ev(()=>[...document.querySelectorAll('[hidden]')]
     .filter(el=>el.getClientRects().length).map(el=>el.id||el.localName)),[],`${label}: elements with [hidden] must not render`);
@@ -298,8 +298,8 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   await scenario('reviewer and label selections update GitHub request preview; a published head offers the draft action',async()=>{
     await demoEvent(ev,'Pull request: permission denied');await showForm();
     await submitOutcome(deniedOutcome());
-    await click(more);await click(example-author);await click(example-reviewer);await click(bug);
-    assert.equal(await pressed(example-author),'true');assert.equal(await pressed(example-reviewer),'true');assert.equal(await pressed(bug),'true');
+    await click(more);await click(exampleAuthor);await click(exampleReviewer);await click(bug);
+    assert.equal(await pressed(exampleAuthor),'true');assert.equal(await pressed(exampleReviewer),'true');assert.equal(await pressed(bug),'true');
     const preview=await requestText();
     assert.ok(preview.includes(`${webPost}/pulls/{n}/requested_reviewers {"reviewers":["example-author","example-reviewer"]}`),preview);
     assert.ok(preview.includes(`${webPost}/issues/{n}/labels {"labels":["bug"]}`),preview);
@@ -464,7 +464,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
 
   await scenario('partial failure retries only the selected reviewer, leaving just one PR #57',async()=>{
     await demoEvent(ev,'Pull request: reviewers failed');await showForm();await click(more);
-    assert.equal(await pressed(example-author),'true','demo already selected example-author');
+    assert.equal(await pressed(exampleAuthor),'true','demo already selected example-author');
     await submitOutcome(partial);await expectText('#pr-card-note',partial);
     await expectText('#pr-retry-reviewers','Retry reviewers');
     assert.equal(await text('#pr-reviewer-request'),`${webPost}/pulls/57/requested_reviewers {"reviewers":["example-author"]}`);
@@ -587,20 +587,20 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   await scenario('title, body, template and selected options belong to their own repository tab',async()=>{
     await showForm();await choose('ArrowDown',40);await bodyStarts(/^## Bug/);
     await type(title,'Web draft');await setBody(draftBody,'markdown');
-    await click(more);await click(example-reviewer);await click(bug);await click('#pr-draft');
+    await click(more);await click(exampleReviewer);await click(bug);await click('#pr-draft');
     await selectRepo(1);await branchMenu(apiBranch);
     assert.notEqual(await value(title),'Web draft');await bodyStarts(/^## Description/);
     assert.match(await text(source),/\.gitea\/PULL_REQUEST_TEMPLATE.md/);
-    await click(more);assert.equal(await pressed(example-reviewer),'false');assert.equal(await pressed(bug),'false');
+    await click(more);assert.equal(await pressed(exampleReviewer),'false');assert.equal(await pressed(bug),'false');
     assert.equal(await checked('#pr-draft'),false);
-    await type(title,'API draft');await setBody('Trace request IDs.');await click(example-author);
+    await type(title,'API draft');await setBody('Trace request IDs.');await click(exampleAuthor);
     await selectRepo(0);
     assert.deepEqual(await fields(),['Web draft',draftBody,'bugfix']);
-    assert.equal(await pressed(example-reviewer),'true');assert.equal(await pressed(bug),'true');assert.equal(await pressed(example-author),'false');
+    assert.equal(await pressed(exampleReviewer),'true');assert.equal(await pressed(bug),'true');assert.equal(await pressed(exampleAuthor),'false');
     assert.equal(await checked('#pr-draft'),true);
     await selectRepo(1);
     assert.deepEqual((await fields()).slice(0,2),['API draft','Trace request IDs.']);
-    assert.equal(await pressed(example-author),'true');assert.equal(await pressed(example-reviewer),'false');assert.equal(await pressed(bug),'false');
+    assert.equal(await pressed(exampleAuthor),'true');assert.equal(await pressed(exampleReviewer),'false');assert.equal(await pressed(bug),'false');
     assert.equal(await checked('#pr-draft'),false);
   });
 

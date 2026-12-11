@@ -119,7 +119,7 @@ await inChrome(async ({ open, size, ev, call }) => {
     ["not-enabled", async (side) => {
       await side.openDialog();
       await side.type("#clone-url", "https://git.example.test/owner/sample.git");
-      await side.type("#clone-path", side.app ? "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\sample" : "\\\\wsl.localhost\\Debian\\home\\example-author\\src\\sample");
+      await side.type("#clone-path", side.app ? "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\sample" : "\\\\wsl.localhost\\Debian\\home\\user\\src\\sample");
       await side.snap("Clone dialog, a distribution that is not enabled", [...dialogParts, ...statusParts, "#clone-environment-settings"],
         "not-enabled");
     }],

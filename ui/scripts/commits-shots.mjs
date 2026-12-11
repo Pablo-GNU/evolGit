@@ -63,7 +63,7 @@ const draftIn = () => {
   const set = (selector, value) => { const f = document.querySelector(selector); f.value = value; f.dispatchEvent(new Event("input", { bubbles: true })); };
   set("#commit-message", "fix: round course progress");
   set("#commit-body", "Keep fractional values until rendering.");
-  set("#commit-coauthor", "Example User <user@example.invalid>");
+  set("#commit-coauthor", "Example User <user@example.test>");
   document.querySelector("#commit-add-coauthor").click();
 };
 

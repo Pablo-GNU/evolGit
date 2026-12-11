@@ -229,10 +229,10 @@ fn every_variant() -> Vec<CommitPlan> {
         with(|p| p.signing = Signing::Sign),
         with(|p| p.signing = Signing::NoSign),
         with(|p| p.allow_empty = true),
-        with(|p| p.co_authors = vec![co_author("Example User", "user@example.invalid")]),
+        with(|p| p.co_authors = vec![co_author("Example Usér's Alias", "user@example.invalid")]),
         with(|p| {
             p.co_authors = vec![
-                co_author("Example User", "user@example.invalid"),
+                co_author("Example Usér", "user@example.invalid"),
                 co_author("日本語", "other@example.invalid"),
             ]
         }),
@@ -243,7 +243,7 @@ fn every_variant() -> Vec<CommitPlan> {
             p.sign_off = true;
             p.signing = Signing::NoSign;
             p.allow_empty = true;
-            p.co_authors = vec![co_author("Example User", "user@example.invalid")];
+            p.co_authors = vec![co_author("Example Usér", "user@example.invalid")];
         }),
     ]
 }
@@ -271,14 +271,14 @@ fn the_preview_is_the_executed_argv_for_every_plan_variant() {
 fn the_preview_shows_the_final_message_with_co_authors_and_no_trailer_arguments() {
     let fixture = Fixture::new();
     let mut with_authors = plan("secret subject\n\nsecret body");
-    with_authors.co_authors = vec![co_author("Example User", "user@example.invalid")];
+    with_authors.co_authors = vec![co_author("Example Usér", "user@example.invalid")];
     let preview = fixture
         .service
         .commit_preview(&fixture.repository, &fixture.root, &with_authors)
         .unwrap();
     assert_eq!(
         preview.message,
-        "secret subject\n\nsecret body\n\nCo-authored-by: Example User <user@example.invalid>\n"
+        "secret subject\n\nsecret body\n\nCo-authored-by: Example Usér <user@example.invalid>\n"
     );
     assert_eq!(
         Some(preview.message.clone()),

@@ -425,7 +425,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await text("#commit-coauthors"), "");
     await announcements("invalid co-author", ["Enter a name and email: Name <email>."], [modalAnnouncement]);
     await noHidden("invalid co-author");
-    const coauthor = "Example User <user@example.invalid>";
+    const coauthor = "Example User <user@example.test>";
     await set("#commit-coauthor", coauthor);
     await click("#commit-add-coauthor");
     assert.equal(await active(), "#commit-coauthor");
@@ -433,9 +433,9 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await value("#commit-coauthor"), "");
     assert.equal(await text("#commit-coauthors button"), coauthor);
     assert.equal(await ev(() => document.querySelector("#commit-coauthors button").getAttribute("aria-label")), `Remove co-author ${coauthor}`);
-    assert.equal(await ev(() => document.querySelector("#commit-coauthors .profile-avatar").dataset.initials), "TL");
+    assert.equal(await ev(() => document.querySelector("#commit-coauthors .profile-avatar").dataset.initials), "EU");
     await noHidden("valid co-author");
-    await set("#commit-coauthor", "Other User <other@example.invalid>");
+    await set("#commit-coauthor", "Other User <other@example.test>");
     await focus("#commit-coauthor");
     await key("Enter");
     assert.equal(await modalOpen(), true, "Enter in the co-author field adds it and never commits");
