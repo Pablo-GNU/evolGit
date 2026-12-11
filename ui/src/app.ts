@@ -5,13 +5,14 @@ import { createEnvironmentsView } from "./components/environments";
 import { createCommitSettingsGroup } from "./components/commit-settings";
 import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
-import { createMainPanel } from "./components/main-panel";
+import { createMainPanel, type PanelModel } from "./components/main-panel";
 import { createCloneDialog } from "./components/clone-dialog";
 import { createHostKeyDialog } from "./components/host-key-dialog";
 import { createOpenDialog } from "./components/open-dialog";
+import { createRepoTabs } from "./components/repo-tabs";
 import { createSidebar } from "./components/sidebar";
 import { renderError, renderLocationBanners } from "./components/banners";
-import { h } from "./dom";
+import { downloadIcon, folderIcon, h, repoIcon } from "./dom";
 import { createWriteGuard, installInputGate, type WriteGuard } from "./guard";
 import { ipc } from "./ipc";
 import type { CommitContextDto, IpcError, PathDto, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
@@ -21,18 +22,48 @@ import { commitContextErrorBanner, commitsModel, isCommitShortcut } from "./view
 import { createCommitSettings, draftDefaults } from "./view/commit-settings";
 import { createDraftStore } from "./view/drafts";
 import { errorMessage, locationBanners, openErrorMessage } from "./view/messages";
+import { createTabModel } from "./view/tabs";
 import { directoryName, initialSelection, worktreeItems } from "./view/worktrees";
 
+// One open repository and everything its tab keeps while another tab is shown (S6, D9): the environment is the
+// repository's own, and the worktree, the changes, the commit context and what the panel says belong to this tab
+// alone. Drafts stay keyed per repository in the draft store, so a tab gets its own draft back as slice 3 had it.
+interface TabSession {
+  repository: RepositoryDto;
+  worktrees: WorktreeDto[];
+  selected: string | undefined;
+  shownStatus: WorktreeStatusDto | undefined;
+  shownContext: CommitContextDto | undefined;
+  panel: PanelModel;
+  // The worktree list has answered for this tab: until it has, the sidebar says it is being read.
+  listed: boolean;
+  // A newer read of this tab's worktrees or status supersedes an older one.
+  listEpoch: number;
+  statusEpoch: number;
+}
+
 export function startApp(root: HTMLElement) {
-  let repository: RepositoryDto | undefined;
-  let worktrees: WorktreeDto[] = [];
-  let selected: string | undefined;
+  // The open repositories are tabs in the order they were opened (S4, D19); each owns one session, so switching
+  // restores that tab exactly and never reuses another tab's state.
+  const tabs = createTabModel<TabSession>();
+  // A repository is being opened, cloned or read: the Open dialog waits for it (S13).
   let opening = false;
   // Distributions known to be enabled (from the environments view), for the repository notes.
   let enabledDistros: string[] = [];
-  // Stale-response guards: a newer open/refresh supersedes list work; any newer status request supersedes status work.
-  let listEpoch = 0;
-  let statusEpoch = 0;
+
+  const sessionOf = (): TabSession | undefined => tabs.active()?.session;
+  const repositoryOf = (): RepositoryDto | undefined => sessionOf()?.repository;
+  const newSession = (repository: RepositoryDto): TabSession => ({
+    repository,
+    worktrees: [],
+    selected: undefined,
+    shownStatus: undefined,
+    shownContext: undefined,
+    panel: { kind: "message", title: "Reading worktrees…" },
+    listed: false,
+    listEpoch: 0,
+    statusEpoch: 0,
+  });
 
   const header = createHeader({
     onOpen: (from) => void openDialog.open(from),
@@ -40,15 +71,17 @@ export function startApp(root: HTMLElement) {
     onRefresh: () => void refresh(),
     onSettings: () => settings.toggle(header.settingsButton),
   });
+  const repoTabs = createRepoTabs({
+    onSelect: (id) => switchTo(id),
+    // T13 puts the board's #close-repository-dialog behind this one entry point; until then it closes nothing.
+    onClose: (id) => requestClose(id),
+  });
   const sidebar = createSidebar((key) => void select(key));
   const panel = createMainPanel();
   // Drafts are in memory only; the composer writes them (D14).
   // The Commits settings, in memory for the session only (Q6): Settings writes them, the composer and new drafts read them.
   const commitSettings = createCommitSettings();
   const drafts = createDraftStore(() => draftDefaults(commitSettings.get()));
-  // What the Commits column shows for the selected worktree: its status and the commit context the composer opens with.
-  let shownStatus: WorktreeStatusDto | undefined;
-  let shownContext: CommitContextDto | undefined;
   // The write guards: the input gate sits on the whole document (M1); the cooldown and the pointer confirmation are the
   // composer's (M2, P2/P3).
   const guard: WriteGuard = { ...createWriteGuard(), fresh: installInputGate(document, window).fresh };
@@ -58,18 +91,25 @@ export function startApp(root: HTMLElement) {
     settings: commitSettings.get,
     guard,
     onDraft: () => renderCommits(),
-    onContext: (context) => { shownContext = context; renderCommits(); },
+    onContext: (context) => {
+      const session = sessionOf();
+      if (session) session.shownContext = context;
+      renderCommits();
+    },
     onCommitted: (outcome) => {
-      // The staged set changed: read the worktree again, then put focus back on the trigger it was hidden under.
-      void loadStatus(`${outcome.announcement.replace(/\.$/, "")}. `).then(() => {
+      // The staged set changed: read that tab's worktree again, then put focus back on the trigger it was hidden under.
+      const session = sessionOf();
+      if (!session) return;
+      void loadStatus(session, `${outcome.announcement.replace(/\.$/, "")}. `).then(() => {
         if (!commits.trigger.hidden && document.activeElement === document.body) commits.opener.focus({ preventScroll: true });
       });
     },
     announce: (text) => announce(text),
   });
   const openComposer = (opener: HTMLElement): void => {
-    if (!repository || !selected || !shownContext) return;
-    composer.open(opener, { repositoryId: repository.id, worktreeRaw: selected, context: shownContext });
+    const session = sessionOf();
+    if (!session || !session.selected || !session.shownContext) return;
+    composer.open(opener, { repositoryId: session.repository.id, worktreeRaw: session.selected, context: session.shownContext });
   };
   const commits = createCommitsColumn(openComposer);
   const locations = h("section", { class: "banners", "aria-label": "Notices" });
@@ -80,18 +120,17 @@ export function startApp(root: HTMLElement) {
     ask: (plan, purpose, opener) => dialog.ask(plan, purpose, opener),
     onEntries: (entries) => {
       enabledDistros = entries.filter((entry) => entry.kind === "wsl" && entry.enabled).map((entry) => entry.name);
-      renderNotes();
+      renderNotes(sessionOf());
     },
   });
   const settings = createSettings({
     section: environments.element, git: createCommitSettingsGroup(commitSettings).element, onOpen: () => void environments.refresh(),
   });
   // Open is a dialog from slice 4 on (D1): it owns the path, checks it without opening anything and opens the
-  // repository the check found. The tab strip and the close confirmation are T12 and T13, so this view still shows
-  // one repository and app.ts still closes the previous one on a new Open (T12 replaces that).
+  // repository the check found. A successful Open adds a tab or focuses the tab that already has it (D2).
   const openDialog = createOpenDialog({
     api: ipc,
-    current: () => repository,
+    current: repositoryOf,
     busy: () => opening,
     onOpen: (path) => void open(path),
     onEnableSettings: (from) => settings.open(from, true),
@@ -115,171 +154,277 @@ export function startApp(root: HTMLElement) {
     onHostKey: (report, _source, environmentLabel) => hostKeyDialog.open(report, cloneDialog.retryButton, environmentLabel),
     onSettings: (from) => settings.open(from, true),
   });
-  const workspace = h("div", { class: "workspace" }, sidebar.element, commits.element, panel.element);
+  const workspace = h("div", {
+    class: "workspace", id: "repo-workspace", role: "tabpanel", "aria-label": "Active repository",
+  }, sidebar.element, commits.element, panel.element);
+  // The board's empty state (#repo-empty): Open and Clone, shown instead of the workspace when no tab is open (S4).
+  const emptyOpen = h("button", {
+    type: "button", class: "control outline", id: "empty-open", "aria-haspopup": "dialog",
+    "aria-controls": "open-repository-dialog",
+    onclick: (event: Event) => {
+      if (event.currentTarget instanceof HTMLElement) void openDialog.open(event.currentTarget);
+    },
+  }, folderIcon(), "Open repository");
+  const emptyClone = h("button", {
+    type: "button", class: "control outline", id: "empty-clone", "aria-haspopup": "dialog",
+    "aria-controls": "clone-repository-dialog",
+    onclick: (event: Event) => {
+      if (event.currentTarget instanceof HTMLElement) void cloneDialog.open(event.currentTarget);
+    },
+  }, downloadIcon(), "Clone repository");
+  const emptyIcon = repoIcon();
+  emptyIcon.setAttribute("class", "icon muted");
+  const empty = h("div", { class: "repo-empty", id: "repo-empty", hidden: true },
+    emptyIcon, h("h2", {}, "No repository open"), h("div", { class: "tools" }, emptyOpen, emptyClone));
+  // The board's <main class="repo-panel"> holds the workspace and its empty state, and is the app's main landmark.
+  const repositoryPanel = h("main", { class: "repo-panel", "aria-label": "Git workbench" }, workspace, empty);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
+  // The title bar and the repository strip share the board's header band.
+  const headerBand = h("header", { class: "app-header" }, header.element, repoTabs.element);
   root.replaceChildren(
-    header.element, locations, errors, workspace, live, settings.element, openDialog.element, cloneDialog.element,
+    headerBand, locations, errors, repositoryPanel, live, settings.element, openDialog.element, cloneDialog.element,
     hostKeyDialog.element, dialog.element, composer.element);
 
   const announce = (text: string) => { live.textContent = text; };
-  const renderNotes = () => {
+  function renderNotes(session: TabSession | undefined) {
     renderLocationBanners(
       locations,
-      repository ? locationBanners(repository.warnings, repository.environment, enabledDistros) : [],
+      session ? locationBanners(session.repository.warnings, session.repository.environment, enabledDistros) : [],
       (opener) => settings.open(opener, true));
-  };
+  }
   const dismissError = () => renderError(errors, undefined, dismissError);
   function showError(error: IpcError, path?: string) {
     renderError(errors, errorMessage(error, path), dismissError);
   }
-  const renderSidebar = () => sidebar.render({
-    items: worktreeItems(worktrees, selected), loading: opening, hasRepository: repository !== undefined,
-  });
-  const titleOf = (raw: string | undefined) =>
-    worktreeItems(worktrees, raw).find((item) => item.key === raw)?.title ?? "worktree";
+  const renderSidebar = () => {
+    const session = sessionOf();
+    sidebar.render({
+      items: worktreeItems(session?.worktrees ?? [], session?.selected),
+      loading: session !== undefined && !session.listed,
+      hasRepository: session !== undefined,
+    });
+  };
 
   // The Working tree row shows while a worktree is selected; the trigger waits for the commit context.
   const renderCommits = () => {
-    commits.render(repository && selected
+    const session = sessionOf();
+    commits.render(session && session.selected
       ? commitsModel({
-        ...(shownStatus && { status: shownStatus }), ...(shownContext && { context: shownContext }),
-        draftSubject: drafts.get(repository.id).subject,
+        ...(session.shownStatus && { status: session.shownStatus }), ...(session.shownContext && { context: session.shownContext }),
+        draftSubject: drafts.get(session.repository.id).subject,
       })
       : undefined);
   };
-
-  async function loadStatus(prefix: string, said?: string) {
-    const current = repository;
-    const key = selected;
-    shownStatus = shownContext = undefined;
-    if (!current || !key) {
-      panel.render(current ? { kind: "message", title: "No worktree selected" } : { kind: "empty" });
-      renderCommits();
-      return;
-    }
-    const epoch = ++statusEpoch;
-    panel.render({ kind: "message", title: "Reading changes…" });
+  const renderPanel = () => {
+    const session = sessionOf();
+    panel.render(session ? session.panel : { kind: "empty" });
+  };
+  // Whatever belongs to the active tab's session and to no other tab.
+  function renderSession() {
+    renderSidebar();
     renderCommits();
-    const result = await ipc.worktreeStatus(current.id, key);
-    if (epoch !== statusEpoch || current !== repository || key !== selected) return;
-    if (!result.ok) {
-      showError(result.error, current.root.display);
-      panel.render({ kind: "message", title: "Changes unavailable", detail: titleOf(key) });
-      announce(said ?? prefix.trim());
-      return;
-    }
-    panel.render({ kind: "status", status: result.value });
-    shownStatus = result.value;
-    renderCommits();
-    announce(said ?? `${prefix}Showing ${titleOf(key)}: ${changeSummary(result.value)}`);
-    const context = await ipc.commitContext(current.id, key);
-    if (epoch !== statusEpoch || current !== repository || key !== selected) return;
-    if (!context.ok) {
-      const notes = locationBanners(current.warnings, current.environment, enabledDistros);
-      if (commitContextErrorBanner(context.error, notes)) showError(context.error, current.root.display);
-      return;
-    }
-    shownContext = context.value;
-    renderCommits();
+    renderPanel();
+  }
+  // Whatever belongs to the tab strip rather than to one session: its selection, the header, the workspace and the
+  // empty state (S4). Called only when the tabs or their selection change, so the strip never redraws under a read.
+  function renderTabChrome() {
+    const session = sessionOf();
+    repoTabs.render(tabs.list().map((tab, index) => ({
+      id: tab.id,
+      name: directoryName(tab.session.repository.root.display),
+      environment: environmentLabel(tab.session.repository.environment, tab.session.repository.root.display),
+      selected: index === tabs.index(),
+    })));
+    header.setRepository(session ? directoryName(session.repository.root.display) : undefined);
+    header.setEnvironment(session ? environmentLabel(session.repository.environment, session.repository.root.display) : undefined);
+    renderNotes(session);
+    workspace.hidden = session === undefined;
+    empty.hidden = session !== undefined;
+    if (session) workspace.setAttribute("aria-labelledby", `repo-tab-${tabs.index()}`);
+    else workspace.removeAttribute("aria-labelledby");
+  }
+  // Puts the active tab on screen from its own session alone, and focuses its tab when the selection moved.
+  function showActive(focusTab = false): void {
+    dismissError();
+    renderTabChrome();
+    renderSession();
+    if (!focusTab) return;
+    const active = tabs.active();
+    if (active) repoTabs.focus(active.id);
   }
 
-  // The header, the notes and the worktrees of the repository the app shows now. Open and Clone both end here: the
-  // backend registers the repository (D2) and this puts it on screen. False when the worktrees could not be read.
-  async function showRepository(epoch: number): Promise<boolean> {
-    const shown = repository;
-    if (!shown) return false;
-    header.setRepository(directoryName(shown.root.display));
-    header.setEnvironment(environmentLabel(shown.environment, shown.root.display));
-    renderNotes();
-    worktrees = [];
-    selected = undefined;
-    shownStatus = shownContext = undefined;
-    renderCommits();
-    panel.render({ kind: "message", title: "Reading worktrees…" });
-    renderSidebar();
-    const listed = await ipc.listWorktrees(shown.id);
-    if (epoch !== listEpoch) return false;
-    opening = false;
+  function titleOf(session: TabSession, raw: string | undefined): string {
+    return worktreeItems(session.worktrees, raw).find((item) => item.key === raw)?.title ?? "worktree";
+  }
+
+  // Reads the worktrees of one session and selects its worktree; a newer read of that session supersedes this one.
+  async function readWorktrees(session: TabSession): Promise<boolean> {
+    const epoch = ++session.listEpoch;
+    session.worktrees = [];
+    session.selected = undefined;
+    session.shownStatus = session.shownContext = undefined;
+    session.listed = false;
+    session.panel = { kind: "message", title: "Reading worktrees…" };
+    if (session === sessionOf()) renderSession();
+    const listed = await ipc.listWorktrees(session.repository.id);
+    if (epoch !== session.listEpoch) return false;
+    session.listed = true;
     if (!listed.ok) {
-      showError(listed.error, shown.root.display);
-      renderSidebar();
-      panel.render({ kind: "message", title: "Worktrees unavailable" });
+      session.panel = { kind: "message", title: "Worktrees unavailable" };
+      if (session === sessionOf()) {
+        showError(listed.error, session.repository.root.display);
+        renderSession();
+      }
       return false;
     }
-    worktrees = listed.value;
-    selected = initialSelection(worktrees);
-    renderSidebar();
+    session.worktrees = listed.value;
+    session.selected = initialSelection(session.worktrees);
+    if (session === sessionOf()) renderSession();
     return true;
   }
+
+  // Reads what the selected worktree of one session shows, then the commit context the composer starts from.
+  async function loadStatus(session: TabSession, prefix: string, said?: string) {
+    const key = session.selected;
+    session.shownStatus = session.shownContext = undefined;
+    if (!key) {
+      session.panel = { kind: "message", title: "No worktree selected" };
+      if (session === sessionOf()) renderSession();
+      return;
+    }
+    const epoch = ++session.statusEpoch;
+    session.panel = { kind: "message", title: "Reading changes…" };
+    if (session === sessionOf()) renderSession();
+    const result = await ipc.worktreeStatus(session.repository.id, key);
+    if (epoch !== session.statusEpoch) return;
+    if (!result.ok) {
+      session.panel = { kind: "message", title: "Changes unavailable", detail: titleOf(session, key) };
+      if (session === sessionOf()) {
+        showError(result.error, session.repository.root.display);
+        announce(said ?? prefix.trim());
+        renderSession();
+      }
+      return;
+    }
+    session.panel = { kind: "status", status: result.value };
+    session.shownStatus = result.value;
+    if (session === sessionOf()) {
+      renderSession();
+      announce(said ?? `${prefix}Showing ${titleOf(session, key)}: ${changeSummary(result.value)}`);
+    }
+    const context = await ipc.commitContext(session.repository.id, key);
+    if (epoch !== session.statusEpoch) return;
+    if (!context.ok) {
+      session.shownContext = undefined;
+      if (session === sessionOf()) {
+        const notes = locationBanners(session.repository.warnings, session.repository.environment, enabledDistros);
+        if (commitContextErrorBanner(context.error, notes)) showError(context.error, session.repository.root.display);
+        renderCommits();
+      }
+      return;
+    }
+    session.shownContext = context.value;
+    if (session === sessionOf()) renderCommits();
+  }
+
+  // Selecting another tab restores that tab's own session (S6, D9) and focuses the tab the board would focus.
+  function switchTo(id: string) {
+    const index = tabs.list().findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+    if (index !== tabs.index()) {
+      tabs.focus(index);
+      showActive(true);
+      return;
+    }
+    repoTabs.focus(id);
+  }
+
+  function cycle(step: number) {
+    if (!tabs.cycle(step)) return;
+    showActive(true);
+  }
+
+  // The one close entry point the close button, Delete on a focused tab and Ctrl+W all call (D17). The board's
+  // #close-repository-dialog and the only call to the tab model's close belong to T13: until it exists this hook
+  // opens no dialog and closes nothing, so no repository is ever closed without its confirmation (S4, S13).
+  const requestClose = (_tabId: string): void => {};
 
   async function open(typed: string) {
     const path = typed.trim();
     if (!path) return;
-    const epoch = ++listEpoch;
-    statusEpoch++;
     dismissError();
+    // Open waits until the repository it opened has been registered and its worktrees read (S13).
     opening = true;
-    renderSidebar();
-    panel.render({ kind: "message", title: "Reading worktrees…" });
     const opened = await ipc.openRepository(path);
-    if (epoch !== listEpoch) {
-      if (opened.ok) void ipc.closeRepository(opened.value.id);
-      return;
-    }
     if (!opened.ok) {
       opening = false;
       // A refused Open speaks the Open flow's own words (the board's "Distribution not enabled"), never the commit
       // path's copy of the code the two flows share; every other banner of this view keeps showError's message.
       renderError(errors, openErrorMessage(opened.error, path), dismissError);
-      renderSidebar();
-      void loadStatus("");
       return;
     }
-    const previous = repository;
-    repository = opened.value;
-    if (previous && previous.id !== repository.id) void ipc.closeRepository(previous.id);
-    // An Open of a repository the app already has registers nothing (D2): the board calls that "Switched to".
-    const verb = opened.value.outcome === "alreadyOpen" ? "Switched to" : "Opened";
-    if (await showRepository(epoch)) await loadStatus(`${verb} ${directoryName(repository.root.display)}. `);
+    const existing = tabs.list().some((tab) => tab.id === opened.value.id);
+    // Opening a repository that already has a tab focuses that tab and keeps it as it was (D2): the board's
+    // "Go to tab" reads the tab, it does not read the repository again.
+    const tab = tabs.open(opened.value.id, () => newSession(opened.value));
+    showActive(true);
+    const name = directoryName(opened.value.root.display);
+    if (existing) {
+      opening = false;
+      announce(`Switched to ${name}. `);
+      return;
+    }
+    // An Open of a repository the app already has registers nothing (D2); a new one is read now. Once its worktrees
+    // are known the repository is open, and Open is free again while its status and commit context arrive.
+    const listed = await readWorktrees(tab.session);
+    opening = false;
+    if (listed) await loadStatus(tab.session, `Opened ${name}. `);
   }
 
-  // A clone the backend finished: the repository it wrote is registered already (D2), so the app shows it and says
-  // where it went, as the board's #feedback does. Closing the previous one is the single-tab behaviour T12 replaces.
+  // A clone the backend finished: the repository it wrote is registered already (D2), so its tab joins the strip and
+  // the app says where it went, as the board's #feedback does.
   async function cloned(clone: RepositoryDto, destination: PathDto) {
-    const epoch = ++listEpoch;
-    statusEpoch++;
     dismissError();
+    const existing = tabs.list().some((tab) => tab.id === clone.id);
+    const tab = tabs.open(clone.id, () => newSession(clone));
+    showActive(true);
+    const said = `Cloned ${directoryName(clone.root.display)} to ${destination.display}`;
+    if (existing) {
+      announce(said);
+      return;
+    }
     opening = true;
-    const previous = repository;
-    repository = clone;
-    if (previous && previous.id !== clone.id) void ipc.closeRepository(previous.id);
-    if (!(await showRepository(epoch))) return;
-    await loadStatus("", `Cloned ${directoryName(clone.root.display)} to ${destination.display}`);
+    const listed = await readWorktrees(tab.session);
+    opening = false;
+    if (listed) await loadStatus(tab.session, "", said);
   }
 
   async function refresh() {
-    const current = repository;
-    if (!current || opening) return;
-    const epoch = ++listEpoch;
+    const session = sessionOf();
+    if (!session || opening) return;
     dismissError();
-    const listed = await ipc.listWorktrees(current.id);
-    if (epoch !== listEpoch || current !== repository) return;
+    const epoch = ++session.listEpoch;
+    const listed = await ipc.listWorktrees(session.repository.id);
+    if (epoch !== session.listEpoch) return;
     if (!listed.ok) {
-      showError(listed.error, current.root.display);
+      if (session === sessionOf()) showError(listed.error, session.repository.root.display);
       return;
     }
-    worktrees = listed.value;
-    if (!worktrees.some((item) => item.path.raw === selected)) selected = initialSelection(worktrees);
-    renderSidebar();
-    await loadStatus("Refreshed. ");
+    session.worktrees = listed.value;
+    if (!session.worktrees.some((item) => item.path.raw === session.selected)) {
+      session.selected = initialSelection(session.worktrees);
+    }
+    if (session === sessionOf()) renderSidebar();
+    await loadStatus(session, "Refreshed. ");
   }
 
   async function select(key: string) {
-    if (!repository || key === selected || opening) return;
-    selected = key;
+    const session = sessionOf();
+    if (!session || key === session.selected || opening) return;
+    session.selected = key;
     dismissError();
     renderSidebar();
-    await loadStatus("");
+    await loadStatus(session, "");
   }
 
   document.addEventListener("keydown", (event) => {
@@ -299,6 +444,18 @@ export function startApp(root: HTMLElement) {
     } else if (event.key === "F5") {
       event.preventDefault();
       void refresh();
+    } else if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && (event.key === "PageUp" || event.key === "PageDown")) {
+      // Alt+PageUp and Alt+PageDown switch tabs, as the board's global shortcut does (D8, D19).
+      event.preventDefault();
+      if (!event.repeat) cycle(event.key === "PageUp" ? -1 : 1);
+    } else if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing
+      && event.key.toLowerCase() === "w") {
+      // Ctrl+W asks to close the current tab through the same entry point as Delete and the close button (D17).
+      const active = tabs.active();
+      if (!active) return;
+      event.preventDefault();
+      if (!event.repeat) requestClose(active.id);
     } else if (event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.key.toLowerCase() === "o") {
       // Ctrl+Shift+O clones and Ctrl+O opens (D1): Open ran the folder picker before slice 4.
       event.preventDefault();
@@ -312,6 +469,6 @@ export function startApp(root: HTMLElement) {
     }
   });
 
-  renderSidebar();
-  panel.render({ kind: "empty" });
+  // The app starts with no tab open (D15): the board's empty state, never a stale repository.
+  showActive();
 }

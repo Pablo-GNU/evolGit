@@ -127,6 +127,16 @@ const scenarios = [
   ["repository conflicts", "", async (ev) => { await open(ev, "/demo/conflict"); }],
   ["error banner from a Recent row that is no longer a repository", "", async (ev) => { await openRecent(ev, "evolgit"); }],
   ["repository served by the Debian agent (WSL · Debian)", "", async (ev) => { await open(ev, "/demo/wsl"); }],
+  ["repository strip with several open repositories and their close buttons", "", async (ev) => {
+    // `open()` returns as soon as a repository reads; each tab is awaited until it is read, so the next Open is not
+    // refused while the previous repository is still opening (S13).
+    for (const [path, name] of [["/demo/main", "main"], ["/demo/clean", "clean"], ["/demo/conflict", "conflict"], ["/demo/wsl", "repo"]]) {
+      const before = await ev(() => document.querySelectorAll("#repo-tabs [role=tab]").length);
+      await open(ev, path);
+      await until(ev, (n, wanted) => document.querySelectorAll("#repo-tabs [role=tab]").length === n
+        && document.querySelector("#status")?.textContent.startsWith(`Opened ${wanted}.`), before + 1, name);
+    }
+  }],
   ["Open dialog, the Recent list with a distribution that is not enabled", "", async (ev) => {
     await environments(ev); await toggle(ev, "Debian");
     await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));

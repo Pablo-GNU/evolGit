@@ -11,7 +11,10 @@ export type PanelModel =
 
 export function createMainPanel() {
   const changes = createChanges();
-  const element = h("main", { class: "main", id: "main", tabindex: "-1", "aria-label": "Selected worktree" });
+  // A named region inside the workbench's main landmark (app.ts), as the board's workspace holds no second main.
+  const element = h("div", {
+    class: "main", id: "main", tabindex: "-1", role: "region", "aria-label": "Selected worktree",
+  });
 
   function branchBar(status: WorktreeStatusDto) {
     const branch = branchSummary(status.branch);

@@ -32,7 +32,8 @@ export function createHeader(handlers: HeaderHandlers) {
     type: "button", id: "settings-link", class: "control", "aria-haspopup": "dialog", "aria-controls": "settings",
     "aria-label": "Settings", "aria-keyshortcuts": "Control+,", title: "Settings (Ctrl+,)", onclick: handlers.onSettings,
   }, settingsIcon(), h("span", { class: "global-label" }, "Settings"));
-  const element = h("header", { class: "titlebar" },
+  // The board's title bar is a row inside the header band, which owns the repository strip too (S11).
+  const element = h("div", { class: "titlebar" },
     h("div", { class: "identity" }, h("h1", { class: "brand" }, "EvolGit"), repoName, environment),
     h("div", { class: "global-actions" },
       open,
@@ -41,7 +42,11 @@ export function createHeader(handlers: HeaderHandlers) {
       settings));
   return {
     element,
-    setRepository(name: string | undefined) { repoName.textContent = name ?? "No repository open"; },
+    // The board hides the title bar's caption while no repository tab is open; #repo-empty says it in its place.
+    setRepository(name: string | undefined) {
+      repoName.hidden = name === undefined;
+      repoName.textContent = name ?? "";
+    },
     // The environment that serves the open repository ("Windows", "Linux" or "WSL · <distro>").
     setEnvironment(label: string | undefined) {
       environment.hidden = label === undefined;

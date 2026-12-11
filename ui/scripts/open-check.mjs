@@ -75,8 +75,12 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     });
     assert.equal(await ev(() => document.querySelector("#repo-path")), null, "the header path form of slices 1–3 is gone");
     assert.equal(await ev(() => document.querySelector(".path-form")), null);
-    // The empty view no longer points at a control that does not exist.
-    assert.match(await text("#main .empty"), /Use Open \(Ctrl\+O\) to choose a repository\./);
+    // With no tab open the board's empty state stands in for the workspace (slice 4 T12).
+    assert.equal(await ev(() => document.querySelector("#repo-empty").hidden), false, "the empty state shows");
+    assert.equal(await text("#repo-empty h2"), "No repository open");
+    assert.equal(await ev(() => document.querySelector("#repo-workspace").hidden), true, "the workspace is hidden");
+    assert.equal(await ev(() => document.querySelector("#repo-strip").hidden), true, "the strip is hidden");
+    assert.equal(await ev(() => document.querySelector("#repo-name").hidden), true, "the caption is hidden while no tab is open");
   });
 
   await scenario("opens as the only modal, titled Open repository, on the first enabled Recent row", async () => {
@@ -279,7 +283,8 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.doesNotMatch(banner, /commit/i, "the commit path's copy never reaches the Open flow");
     assert.match(banner, /The path is in a WSL distribution that is not enabled for EvolGit, so nothing was opened\./);
     assert.match(banner, /Enable the distribution in Settings, under SSH & Environments, then open the repository again\./);
-    assert.equal(await ev(() => document.querySelector("#repo-name").textContent), "No repository open");
+    assert.equal(await ev(() => document.querySelector("#repo-empty").hidden), false, "nothing was opened");
+    assert.equal(await ev(() => document.querySelector("#repo-tabs [role=\"tab\"]")), null);
   });
 
   await scenario("Browse… is the native folder picker: it fills the path and validates it", async () => {
@@ -307,7 +312,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close after a row", dialog);
     await waitFor(ev, () => document.querySelector(".banner.error"), "the refused open");
     assert.match(await text(".banner.error"), /Not a Git repository/);
-    assert.equal(await ev(() => document.querySelector("#repo-name").textContent), "No repository open");
+    assert.equal(await ev(() => document.querySelector("#repo-empty").hidden), false, "nothing was opened");
   });
 
   await scenario("Enter submits a ready path and the repository opens", async () => {
@@ -317,7 +322,8 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await key("Enter");
     await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close", dialog);
     await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened clean"), "the repository to open");
-    assert.equal(await active(), "#open-repository", "focus returns to the Open control");
+    // The opened repository is a tab, and the board focuses the tab it switched to.
+    assert.equal(await active(), "#repo-tab-0", "the opened tab takes focus");
     assert.match(await text("#repo-name"), /^clean$/);
     assert.equal(await errors.length, 0, "no page errors");
   });
