@@ -16,5 +16,7 @@ mod commit_tests;
 mod environment_tests;
 #[cfg(test)]
 mod fixtures;
+#[cfg(all(test, unix))]
+mod slice4_probe_tests;
 #[cfg(test)]
 mod tests;

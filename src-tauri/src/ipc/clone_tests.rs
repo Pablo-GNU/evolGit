@@ -30,14 +30,14 @@ use super::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Where a clone's destination is, and where its source reads from.
-struct Fixture {
-    temp: TempDir,
-    home: PathBuf,
-    parent: PathBuf,
+pub(super) struct Fixture {
+    pub(super) temp: TempDir,
+    pub(super) home: PathBuf,
+    pub(super) parent: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let temp = TempDir::new();
         let home = temp.0.join("home");
         fs::create_dir_all(home.join(".ssh")).unwrap();
@@ -47,7 +47,7 @@ impl Fixture {
     }
 
     /// A repository to clone from, with one commit.
-    fn source(&self, name: &str) -> PathBuf {
+    pub(super) fn source(&self, name: &str) -> PathBuf {
         git(&self.temp.0, &["init", "--template=", "-b", "main", name]);
         let repo = self.temp.0.join(name);
         fs::write(repo.join("tracked.txt"), "base\n").unwrap();
@@ -56,13 +56,13 @@ impl Fixture {
         repo
     }
 
-    fn user_known_hosts(&self) -> PathBuf {
+    pub(super) fn user_known_hosts(&self) -> PathBuf {
         self.home.join(".ssh").join("known_hosts")
     }
 
     /// The state a clone runs in: `git` is the program the clone runner starts, and
     /// the host-key tools are the environment's own, pointed at this HOME.
-    fn state(&self, git: &Path) -> Arc<AppState> {
+    pub(super) fn state(&self, git: &Path) -> Arc<AppState> {
         let host_keys = self.host_keys();
         Arc::new(
             self.with_recent(
@@ -78,13 +78,13 @@ impl Fixture {
     }
 
     /// The Recent list of the app data directory of this fixture, never the real one.
-    fn with_recent(&self, state: AppState) -> AppState {
+    pub(super) fn with_recent(&self, state: AppState) -> AppState {
         state.with_recent(RecentStore::in_directory(self.temp.0.join("app data")))
     }
 
     /// The state a clone runs in, with a `kill` helper that is not there: Stop cannot
     /// signal Git's tree, so whatever Git started is still running when it is over.
-    fn state_without_kill_helper(&self, git: &Path) -> Arc<AppState> {
+    pub(super) fn state_without_kill_helper(&self, git: &Path) -> Arc<AppState> {
         let host_keys = self.host_keys();
         Arc::new(
             self.with_recent(
@@ -101,7 +101,7 @@ impl Fixture {
     }
 
     /// A state whose clone runs the real Git, isolated from this machine's config.
-    fn real_git_state(&self) -> Arc<AppState> {
+    pub(super) fn real_git_state(&self) -> Arc<AppState> {
         let wrapper = self.temp.0.join("git-isolated.sh");
         write_executable(
             &wrapper,
@@ -123,7 +123,7 @@ impl Fixture {
         )
     }
 
-    fn plan(&self, url: &str, folder: &str) -> ClonePlanDto {
+    pub(super) fn plan(&self, url: &str, folder: &str) -> ClonePlanDto {
         ClonePlanDto {
             parent: path_string(&self.parent),
             folder: folder.into(),
@@ -133,7 +133,7 @@ impl Fixture {
 
     /// The host-key inspector of this HOME: stand-in `ssh` and `ssh-keyscan`, the
     /// real `ssh-keygen` for fingerprints and `known_hosts` lookups.
-    fn host_keys(&self) -> SshHostKeys {
+    pub(super) fn host_keys(&self) -> SshHostKeys {
         SshHostKeys::new()
             .with_home(&self.home)
             .with_timeout(Duration::from_secs(10))
@@ -146,7 +146,12 @@ impl Fixture {
 
     /// A home whose `known_hosts` holds `known`, whose `ssh -G` resolves that file,
     /// and whose server presents `presented`. Both are `type base64` public keys.
-    fn ssh_environment(&self, host: &str, known: &[String], presented: &[String]) -> PathBuf {
+    pub(super) fn ssh_environment(
+        &self,
+        host: &str,
+        known: &[String],
+        presented: &[String],
+    ) -> PathBuf {
         let known_hosts = self.user_known_hosts();
         fs::write(&known_hosts, known.concat()).unwrap();
         let globals = self.temp.0.join("system_known_hosts");
@@ -188,7 +193,7 @@ impl Fixture {
         known_hosts
     }
 
-    fn start(
+    pub(super) fn start(
         &self,
         state: &Arc<AppState>,
         plan: ClonePlanDto,
@@ -202,7 +207,9 @@ impl Fixture {
 }
 
 /// Everything up to and including `Finished`; it must be the last event.
-fn finish(receiver: &mpsc::Receiver<CloneEventDto>) -> (Vec<CloneEventDto>, CloneFinalDto) {
+pub(super) fn finish(
+    receiver: &mpsc::Receiver<CloneEventDto>,
+) -> (Vec<CloneEventDto>, CloneFinalDto) {
     let mut events = Vec::new();
     loop {
         match receiver.recv_timeout(TIMEOUT).unwrap() {
@@ -236,7 +243,7 @@ fn error_code(result: &CloneFinalDto) -> &str {
 }
 
 /// A SHA-256 fingerprint of a `type base64` line, as the real `ssh-keygen` prints it.
-fn fingerprint(public_key: &str) -> String {
+pub(super) fn fingerprint(public_key: &str) -> String {
     let mut child = Command::new("ssh-keygen")
         .args(["-E", "sha256", "-lf", "-"])
         .stdin(Stdio::piped())
@@ -262,7 +269,7 @@ fn fingerprint(public_key: &str) -> String {
 }
 
 /// A disposable ed25519 key pair; the `type base64` public line.
-fn keypair(directory: &Path, name: &str) -> String {
+pub(super) fn keypair(directory: &Path, name: &str) -> String {
     fs::create_dir_all(directory).unwrap();
     let output = Command::new("ssh-keygen")
         .args(["-t", "ed25519", "-N", "", "-C", name, "-f"])
@@ -278,25 +285,25 @@ fn keypair(directory: &Path, name: &str) -> String {
         .join(" ")
 }
 
-fn presented_line(host: &str, public_key: &str) -> String {
+pub(super) fn presented_line(host: &str, public_key: &str) -> String {
     format!("{host} {public_key}\n")
 }
 
 /// A `known_hosts` line for the host and port of the SSH plan.
-fn known_hosts_line(host: &str, port: u16, public_key: &str) -> String {
+pub(super) fn known_hosts_line(host: &str, port: u16, public_key: &str) -> String {
     format!("[{host}]:{port} {public_key}\n")
 }
 
-const SSH_HOST: &str = "git.example.invalid";
-const SSH_PORT: u16 = 2222;
+pub(super) const SSH_HOST: &str = "git.example.invalid";
+pub(super) const SSH_PORT: u16 = 2222;
 
-fn ssh_url() -> String {
+pub(super) fn ssh_url() -> String {
     format!("ssh://git@{SSH_HOST}:{SSH_PORT}/owner/repo.git")
 }
 
 /// A Git that records that it ran and stops there: the host-key cases must never
 /// reach it.
-fn marker_git(fixture: &Fixture) -> (PathBuf, PathBuf) {
+pub(super) fn marker_git(fixture: &Fixture) -> (PathBuf, PathBuf) {
     let marker = fixture.temp.0.join("git-ran");
     let program = fixture.temp.0.join("git-marker");
     write_executable(&program, &format!("touch '{}'", marker.display()));
@@ -305,7 +312,7 @@ fn marker_git(fixture: &Fixture) -> (PathBuf, PathBuf) {
 
 /// A Git that writes what a half-received clone leaves behind, prints one progress
 /// line and then waits for Cancel.
-fn slow_git(fixture: &Fixture, pid_file: &Path) -> PathBuf {
+pub(super) fn slow_git(fixture: &Fixture, pid_file: &Path) -> PathBuf {
     let program = fixture.temp.0.join("git-slow");
     write_executable(
         &program,
