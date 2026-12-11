@@ -1,8 +1,8 @@
 import { alertIcon, checkIcon, folderIcon, h, infoIcon, repoIcon, fill } from "../dom";
 import type { IpcClient } from "../ipc/client";
 import { parseIpcError } from "../ipc/guards";
-import type { EnvironmentDto, EnvironmentEntryDto, LocationCheckDto, RecentRepositoryDto, RepositoryDto } from "../ipc/types";
-import { errorMessage } from "../view/messages";
+import type { EnvironmentDto, EnvironmentEntryDto, IpcError, LocationCheckDto, RecentRepositoryDto, RepositoryDto } from "../ipc/types";
+import { openErrorMessage } from "../view/messages";
 import {
   environmentOptions, locatedPath, optionValue, recentRows, validationView, type StatusItem, type Validation,
 } from "../view/open-dialog";
@@ -31,7 +31,7 @@ export function createOpenDialog(deps: OpenDialogDeps) {
   // distribution and the select offers no environment.
   let environments: EnvironmentEntryDto[] | undefined;
   let check: LocationCheckDto | undefined;
-  let failure: string | undefined;
+  let failure: { message: string; settings?: true } | undefined;
   let pending = false;
   // The path the current answer is about, as the environment reaches it: the one Open would open.
   let checkedPath: string | undefined;
@@ -66,6 +66,13 @@ export function createOpenDialog(deps: OpenDialogDeps) {
 
   const iconOf = (symbol: StatusItem["symbol"]) =>
     symbol === "check" ? checkIcon() : symbol === "info" ? infoIcon() : alertIcon();
+
+  // A refused path in the Open flow's own words: a distribution that is not enabled is the board's state, with its
+  // Enable in Settings link, never the commit path's words for the code the two flows share.
+  function openFailure(error: IpcError, typed: string): { message: string; settings?: true } {
+    const { title, settings } = openErrorMessage(error, typed);
+    return settings ? { message: title, settings } : { message: title };
+  }
 
   // The board's themed "Enable in Settings": a distribution that is not enabled is enabled in Settings, never from
   // here. It leaves this dialog the way the board leaves the page, and returns to the control that opened it.
@@ -151,7 +158,7 @@ export function createOpenDialog(deps: OpenDialogDeps) {
     if (epoch !== checkEpoch) return;
     pending = false;
     if (!result.ok) {
-      failure = errorMessage(result.error).title;
+      failure = openFailure(result.error, resolved);
     } else {
       check = result.value;
       checkedPath = resolved;
@@ -169,9 +176,9 @@ export function createOpenDialog(deps: OpenDialogDeps) {
       checkedPath = undefined;
       pending = false;
       try {
-        failure = errorMessage(parseIpcError(error)).title;
+        failure = openFailure(parseIpcError(error), path.value);
       } catch {
-        failure = "Folder picker failed";
+        failure = { message: "Folder picker failed" };
       }
       renderValidation();
       return;

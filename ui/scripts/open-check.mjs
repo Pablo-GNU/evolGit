@@ -257,6 +257,31 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await ev(() => document.activeElement.querySelector("strong")?.textContent), "evolgit", "the arrows wrap over the rows only");
   });
 
+  await scenario("a distribution turned off after the Recent list was read refuses that Open in the Open flow's own words", async () => {
+    // The app reads the Recent list and the environments when the dialog opens; a distribution disabled afterwards
+    // (Settings opens over the dialog, which keeps its list) leaves that row enabled, and the backend refuses the
+    // path with wsl_commit_unavailable. That failed Open speaks the Open flow's words, never the commit path's.
+    await openDialog();
+    assert.equal(await ev(() => [...document.querySelectorAll("#recent-repositories li")]
+      .find((li) => li.textContent.includes("parser")).querySelector("button").disabled), false);
+    await click("#settings-link");
+    await waitFor(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li"), "Settings over the dialog");
+    await ev(() => document.querySelector('input[data-name="Debian"]').click());
+    await waitFor(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"), "Debian to be turned off");
+    await key("Escape");
+    await waitFor(ev, (s) => !document.querySelector("#settings").open && document.querySelector(s).open === true, "the dialog back on top", dialog);
+    await ev(() => [...document.querySelectorAll("#recent-repositories li")]
+      .find((li) => li.textContent.includes("parser")).querySelector("button").click());
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close", dialog);
+    await waitFor(ev, () => document.querySelector(".banner.error"), "the refused open");
+    const banner = await text(".banner.error");
+    assert.match(banner, /^WSL · Debian is not enabled\./);
+    assert.doesNotMatch(banner, /commit/i, "the commit path's copy never reaches the Open flow");
+    assert.match(banner, /The path is in a WSL distribution that is not enabled for EvolGit, so nothing was opened\./);
+    assert.match(banner, /Enable the distribution in Settings, under SSH & Environments, then open the repository again\./);
+    assert.equal(await ev(() => document.querySelector("#repo-name").textContent), "No repository open");
+  });
+
   await scenario("Browse… is the native folder picker: it fills the path and validates it", async () => {
     await openDialog();
     assert.equal(await ev(() => document.querySelector("#open-browse").hasAttribute("aria-controls")), false, "no #open-folders list exists");

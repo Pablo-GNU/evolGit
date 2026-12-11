@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import { parseIpcError } from "../ipc/guards";
 import { ipcErrorCodes, type IpcError } from "../ipc/types";
-import { errorMessage, locationBanners, safeDirectoryCommand } from "./messages";
+import { errorMessage, locationBanners, openErrorMessage, safeDirectoryCommand } from "./messages";
 
 const fixture = Array.from(errors, parseIpcError);
 const forCode = (code: IpcError["code"]) => {
@@ -128,6 +128,31 @@ it("explains each commit error with its own title and next step", () => {
     expect(message.detail.replaceAll("\n", " "), code).toBe(error.message);
   }
   expect(forCode("identity_unset").message).toContain("git config --global user.name");
+});
+
+it("words the Open flow's refusal of a distribution that is not enabled as the board does", () => {
+  const error = forCode("wsl_commit_unavailable");
+  const open = openErrorMessage(error, "\\\\wsl.localhost\\Debian\\home\\u\\repo");
+  // The board's #open-validation says "<environment> is not enabled." and offers Enable in Settings.
+  expect(open.title).toBe("WSL · Debian is not enabled.");
+  expect(open.hint).toMatch(/enable the distribution in settings, under ssh & environments.*open the repository again/i);
+  // The core's message is about committing; the Open flow says what its own refusal did.
+  expect(open.detail).toBe("The path is in a WSL distribution that is not enabled for EvolGit, so nothing was opened.");
+  expect(open.settings).toBe(true);
+  // The same distribution under the \\wsl$ spelling, under doubled separators, and a path that names none at all.
+  expect(openErrorMessage(error, "\\\\wsl$\\Ubuntu-24.04\\home\\u").title).toBe("WSL · Ubuntu-24.04 is not enabled.");
+  expect(openErrorMessage(error, String.raw`\\wsl.localhost\\Debian\\home\\u`).title).toBe("WSL · Debian is not enabled.");
+  expect(openErrorMessage(error).title).toBe("This WSL distribution is not enabled.");
+  expect(openErrorMessage(error, "C:\\dev\\notes").title).toBe("This WSL distribution is not enabled.");
+  // The commit path keeps its own text, byte for byte (PRESERVE).
+  expect(errorMessage(error).title).toBe("Enable this WSL distribution to commit here");
+  expect(errorMessage(error).detail).toBe(error.message);
+});
+
+it("gives the rest of the codes the same words in the Open flow as everywhere else", () => {
+  for (const code of ipcErrorCodes.filter((name) => name !== "wsl_commit_unavailable")) {
+    expect(openErrorMessage({ code, message: "m" }), code).toEqual(errorMessage({ code, message: "m" }));
+  }
 });
 
 it("puts each git config command of identity_unset on its own line", () => {

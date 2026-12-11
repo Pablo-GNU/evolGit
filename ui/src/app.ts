@@ -19,7 +19,7 @@ import { changeSummary } from "./view/status";
 import { commitContextErrorBanner, commitsModel, isCommitShortcut } from "./view/commits";
 import { createCommitSettings, draftDefaults } from "./view/commit-settings";
 import { createDraftStore } from "./view/drafts";
-import { errorMessage, locationBanners } from "./view/messages";
+import { errorMessage, locationBanners, openErrorMessage } from "./view/messages";
 import { directoryName, initialSelection, worktreeItems } from "./view/worktrees";
 
 export function startApp(root: HTMLElement) {
@@ -219,7 +219,9 @@ export function startApp(root: HTMLElement) {
     }
     if (!opened.ok) {
       opening = false;
-      showError(opened.error, path);
+      // A refused Open speaks the Open flow's own words (the board's "Distribution not enabled"), never the commit
+      // path's copy of the code the two flows share; every other banner of this view keeps showError's message.
+      renderError(errors, openErrorMessage(opened.error, path), dismissError);
       renderSidebar();
       void loadStatus("");
       return;

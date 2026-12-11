@@ -61,3 +61,14 @@ it("serves a distribution's path with its agent, and answers a distribution that
 it("keeps Open's path rules: a relative path is an error", async () => {
   expect(await mock.checkLocation("demo/main")).toMatchObject({ ok: false, error: { code: "invalid_path" } });
 });
+
+it("refuses an Open of a distribution that is not enabled, as the backend does since 199a061", async () => {
+  for (const typed of ["\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo", "\\\\wsl$\\Ubuntu-24.04\\home\\u\\repo"]) {
+    expect(await mock.openRepository(typed), typed).toMatchObject({ ok: false, error: { code: "wsl_commit_unavailable" } });
+  }
+  // Nothing was registered by the refusal, and an enabled distribution still opens through its agent.
+  expect(await mock.listWorktrees("mock-1")).toMatchObject({ ok: false, error: { code: "unknown_repository" } });
+  expect(await mock.openRepository("\\\\wsl.localhost\\Debian\\home\\u\\repo")).toMatchObject({
+    ok: true, value: { outcome: "opened", environment: { kind: "wsl", distro: "Debian" } },
+  });
+});

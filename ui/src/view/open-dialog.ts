@@ -22,8 +22,9 @@ export interface ValidationInput {
   typed: string;
   // The answer of check_location for `typed`, once it has arrived.
   check?: LocationCheckDto;
-  // Why the check could not answer at all (a path the IPC refuses, for instance).
-  failure?: string;
+  // Why the check could not answer at all (a path the IPC refuses, for instance), in the Open flow's own words
+  // (openErrorMessage); `settings` is the refusal that only enabling a distribution fixes.
+  failure?: { message: string; settings?: true };
   // A check is in flight: no answer for this path is known yet.
   pending?: boolean;
 }
@@ -182,7 +183,7 @@ export function validationView(input: ValidationInput): Validation {
     return { items: [{ symbol: "info", message: "Choose a recent repository or enter a path." }], enabled: false, label: "Open" };
   }
   if (input.failure !== undefined) {
-    return { items: [{ symbol: "alert", message: input.failure }], enabled: false, label: "Open" };
+    return { items: [{ symbol: "alert", ...input.failure }], enabled: false, label: "Open" };
   }
   if (input.pending || !input.check) return { items: [], enabled: false, label: "Open" };
   const { items, enabled, label } = found(input.check);

@@ -1,6 +1,9 @@
 import type { EnvironmentDto, IpcError, WarningDto } from "../ipc/types";
+import { environmentLabel } from "./environments";
 
 export interface ErrorMessage { title: string; detail: string; hint?: string; command?: string }
+// An Open-flow message may also offer the board's themed "Enable in Settings" link of #open-validation.
+interface OpenErrorMessage extends ErrorMessage { settings?: true }
 // `enable` is the distribution the banner offers to enable (D8 2).
 export interface LocationBanner { id: WarningDto["code"]; message: string; enable?: string }
 
@@ -188,6 +191,40 @@ const messages: Record<string, Entry> = {
 export function errorMessage(error: IpcError, path?: string): ErrorMessage {
   const entry = Object.hasOwn(messages, error.code) ? messages[error.code] : undefined;
   if (!entry) return { title: "Something went wrong", detail: error.message };
+  const { detail, ...rest } = entry(error, path);
+  return { ...rest, detail: detail ?? error.message };
+}
+
+// The distribution a `\\wsl.localhost\<distro>\…` or `\\wsl$\<distro>\…` path names, however many separators follow
+// the host (the backend accepts the doubled spelling).
+const wslDistro = (path: string | undefined): string | undefined =>
+  /^\\\\wsl(?:\.localhost|\$)\\+([^\\/]+)/i.exec(path ?? "")?.[1];
+
+type OpenEntry = (error: IpcError, path: string | undefined) =>
+  { title: string; detail?: string; hint?: string; command?: string; settings?: true };
+
+// The Open flow words the codes it shares with the commit path its own way (S2): a path in a distribution that is not
+// enabled is the board's "Distribution not enabled" state there, never a commit that cannot be made, and
+// #open-validation offers Enable in Settings. Every other code keeps `errorMessage`'s words.
+const openMessages: Record<string, OpenEntry> = {
+  wsl_commit_unavailable: (_error, path) => {
+    const distro = wslDistro(path);
+    return {
+      title: distro
+        ? `${environmentLabel({ kind: "wsl", distro }, "")} is not enabled.`
+        : "This WSL distribution is not enabled.",
+      detail: "The path is in a WSL distribution that is not enabled for EvolGit, so nothing was opened.",
+      hint: "Enable the distribution in Settings, under SSH & Environments, then open the repository again. EvolGit never opens a distribution's files with Windows Git.",
+      settings: true,
+    };
+  },
+};
+
+// What the Open flow says about a refused path (the check's failure, or an Open that failed): the same message as
+// everywhere else, except where the board words the refusal for Open.
+export function openErrorMessage(error: IpcError, path?: string): OpenErrorMessage {
+  const entry = Object.hasOwn(openMessages, error.code) ? openMessages[error.code] : undefined;
+  if (!entry) return errorMessage(error, path);
   const { detail, ...rest } = entry(error, path);
   return { ...rest, detail: detail ?? error.message };
 }

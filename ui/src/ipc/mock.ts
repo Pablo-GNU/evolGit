@@ -259,6 +259,10 @@ function commitRefusal(found: Scenario, worktreePathRaw: string, plan: CommitPla
 export const mockIpcClient: IpcClient = {
   async openRepository(path) {
     await delay();
+    // A distribution that is not enabled has no agent, and no host Git reads its files over the UNC path: the backend
+    // refuses such a path before any read (199a061), so the mock refuses it too, with the same code.
+    const unc = uncPath(path.trim().replace(/[\\/]+$/, ""));
+    if (unc && !environments().isEnabled(unc.distro)) return fail(errorFor("wsl_commit_unavailable"));
     const found = scenario(path);
     if (!found.ok) return found;
     // One repository is one handle (D2): an open of an open repository answers that tab as

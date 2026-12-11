@@ -108,8 +108,18 @@ it("asks for a repository while the path is empty or being checked", () => {
 });
 
 it("says a refused path in the check's own words and opens nothing", () => {
-  expect(validationView({ typed: "relative/path", failure: "Invalid path" })).toEqual({
+  expect(validationView({ typed: "relative/path", failure: { message: "Invalid path" } })).toEqual({
     items: [{ symbol: "alert", message: "Invalid path" }], enabled: false, label: "Open",
+  });
+});
+
+it("offers the board's Enable in Settings link for a refusal that only enabling a distribution fixes", () => {
+  // The Open flow words the refused path itself (openErrorMessage): the board's #open-validation carries the link.
+  expect(validationView({
+    typed: "\\\\wsl.localhost\\Debian\\home\\u\\repo",
+    failure: { message: "WSL · Debian is not enabled.", settings: true },
+  })).toEqual({
+    items: [{ symbol: "alert", message: "WSL · Debian is not enabled.", settings: true }], enabled: false, label: "Open",
   });
 });
 
