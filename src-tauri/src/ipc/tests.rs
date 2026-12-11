@@ -484,7 +484,7 @@ fn opening_a_plain_unc_path_with_a_doubled_separator_is_refused_on_either_host()
         // A leading `//` is a UNC path's forward-slash spelling on Windows, never a
         // Unix root: the same share is refused in the same words, not with WSL advice.
         if host == Host::Windows {
-            paths.push("//server//share/repo");
+            paths.extend(["//server//share/repo", "//home", "//wsl.localhost"]);
         }
         for path in paths {
             let refused = open_repository(&state, path.into()).unwrap_err();
@@ -493,6 +493,14 @@ fn opening_a_plain_unc_path_with_a_doubled_separator_is_refused_on_either_host()
                 refused.message, "Invalid path: expected an absolute Unix, drive, or UNC path",
                 "{host:?} {path:?}"
             );
+            // The read-only check refuses the spelling without reading anything.
+            if path.starts_with("//") {
+                assert_eq!(
+                    check_location(&state, path.into()).unwrap_err().code,
+                    "invalid_path",
+                    "{host:?} {path:?}"
+                );
+            }
         }
     }
 }

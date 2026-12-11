@@ -393,6 +393,11 @@ fn a_windows_host_refuses_a_forward_slash_unc_that_names_no_share() {
         // No share at all, like `\\home`: it is not an absolute path on Windows.
         "//home",
         "//wsl.localhost",
+        // Nothing after the leading `//`: a doubled or tripled separator names no
+        // host, and a WSL host without a distribution names no share either.
+        "//",
+        "///",
+        "//wsl.localhost/",
     ] {
         let error = on(Host::Windows, path, &["Debian"]).expect_err(path);
         assert!(
@@ -408,6 +413,15 @@ fn a_windows_host_refuses_a_forward_slash_unc_that_names_no_share() {
     // A share, canonical or with a doubled separator after a WSL host, keeps its answer.
     for path in ["//server/share/repo", "//wsl.localhost//Debian/home/u"] {
         assert!(on(Host::Windows, path, &["Debian"]).is_ok(), "{path:?}");
+    }
+    // The other side of the boundary: a forward-slash share keeps its native answer,
+    // a trailing doubled separator included, because it still names a share.
+    for path in ["//home/user/repo", "//server/share//"] {
+        assert_eq!(
+            on(Host::Windows, path, &["Debian"]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
     }
     // A Linux host keeps every `//` path a local one, as slice 1 did.
     for path in ["//server//share/repo", "//home", "//wsl.localhost"] {

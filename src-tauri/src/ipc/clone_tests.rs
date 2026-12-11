@@ -1152,6 +1152,36 @@ fn a_plain_unc_parent_with_a_doubled_separator_is_refused_before_git_runs() {
     assert!(!marker.exists());
 }
 
+/// A `//` parent of a Windows host that names no UNC share is refused in the words
+/// of a path that is not absolute, before any Git runs (`T7`).
+#[test]
+fn a_forward_slash_parent_that_names_no_unc_share_is_refused_before_git_runs() {
+    let fixture = Fixture::new();
+    let (program, marker) = marker_git(&fixture);
+    let state = Arc::new(
+        AppState::default()
+            .with_host(Host::Windows)
+            .with_clone_runner(CloneRunner::new().with_program(program)),
+    );
+    for parent in ["//server//share/repo", "//home", "//wsl.localhost"] {
+        let refused = fixture
+            .start(
+                &state,
+                ClonePlanDto {
+                    parent: parent.into(),
+                    ..fixture.plan("https://git.example.invalid/owner/repo.git", "repo")
+                },
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "invalid_path", "{parent:?}");
+        assert_eq!(
+            refused.message, "Invalid path: expected an absolute Unix, drive, or UNC path",
+            "{parent:?}"
+        );
+    }
+    assert!(!marker.exists());
+}
+
 #[test]
 fn a_distribution_destination_of_a_distribution_that_is_not_enabled_is_refused() {
     let fixture = Fixture::new();
