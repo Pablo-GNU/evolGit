@@ -233,6 +233,12 @@ const scenarios = [
     await until(ev, () => document.querySelector("#clone-submit").textContent === "Try again"
       && document.querySelector("#clone-result").textContent.trim() !== "");
   }],
+  ["Clone dialog, a network failure with Try again", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/network/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-submit").textContent === "Try again"
+      && document.querySelector("#clone-result").textContent.includes("Network unreachable"));
+  }],
   ["Clone dialog, a stopped clone", "", async (ev) => {
     await cloneReady(ev, "https://git.example.test/slow/sample.git", "/demo/axe-clone");
     await click(ev, "#clone-submit");

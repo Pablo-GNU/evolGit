@@ -135,6 +135,12 @@ it("keeps every input of a refused clone and its typed failure", async () => {
   });
   const notFound = await cloned(plan("https://git.example.invalid/notfound/parser.git"));
   expect(notFound.result).toMatchObject({ outcome: "failed", code: "clone_repository_not_found" });
+  // The board's third demo failure: the destination environment cannot reach the host.
+  const network = await cloned(plan("https://git.example.invalid/network/parser.git"));
+  expect(network.result).toMatchObject({
+    outcome: "failed", code: "clone_network_unreachable", destination: { display: "/demo/dev/parser" },
+    disk: { state: "nothing" },
+  });
 });
 
 it("stops a running clone and reports what it left at the destination", async () => {

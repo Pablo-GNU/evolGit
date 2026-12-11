@@ -502,6 +502,22 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.deepEqual(await ev(() => [...document.querySelectorAll(".banner.error")].length), 0);
   });
 
+  await scenario("Ctrl+, opens the themed Settings overlay and Escape returns focus to the header", async () => {
+    await openPath("/demo/main");
+    const before = await ev(() => location.href);
+    const theme = await ev(() => document.documentElement.dataset.theme);
+    await ev(() => document.body.focus());
+    await press(call, ",", "Comma", 188, 2);
+    await waitFor(ev, () => document.querySelector("#settings")?.open === true, "Settings from Ctrl+,");
+    assert.equal(await ev(() => document.documentElement.dataset.theme), theme, "the overlay keeps the app's theme");
+    assert.equal(await ev(() => location.href), before, "Settings never navigates the app");
+    assert.equal(await ev(() => document.querySelector("#settings .category-rail [aria-controls=\"ssh-environments\"]").getAttribute("aria-current")), "true");
+    await key("Escape");
+    await waitFor(ev, () => document.querySelector("#settings").open === false && document.activeElement.id === "settings-link",
+      "focus back on Settings");
+    assert.deepEqual(await names(), ["main"], "Settings opens over the tab and closes nothing");
+  });
+
   assert.deepEqual(errors, [], "page errors");
   if (failures.length) {
     console.error(`\n${failures.length} scenario(s) failed: ${failures.join(" | ")}`);

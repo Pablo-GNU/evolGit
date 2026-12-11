@@ -13,7 +13,7 @@
 // /demo/commit/nopreview (the command preview fails) and /demo/commit/many (40 staged files). Every other path commits with a few
 // output events. /demo/errors/<code>, /demo/wsl and /demo/wsl-unc also reach the composer's states: no trigger, and no commit.
 // The read-only check behind Open answers the same paths: `/demo/main` is ready, a folder below it is a
-// subfolder, `/demo/worktree` is a linked worktree of `/demo/main`, `/demo/missing` is a folder that is not
+// subfolder, `/demo/worktree` is a linked worktree of `/demo/main`, `/demo/missing` (and a folder inside it) is not
 // there, `/demo/errors/<code>` is not a repository, an enabled distribution's `\\wsl.localhost` path is
 // served by its agent, and `/mnt/c` carries the slow-path note.
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
@@ -243,7 +243,7 @@ function checkedLocation(typed: string): IpcResult<LocationCheckDto> {
   }
   if (unc) return ok({ state: "ready", environment: { kind: "wsl", distro: unc.distro }, root: pathDto(folder), warnings });
   const environment = { kind: "native" as const };
-  if (folder === "/demo/missing") return ok({ state: "missingFolder", environment, warnings });
+  if (folder === "/demo/missing" || folder.startsWith("/demo/missing/")) return ok({ state: "missingFolder", environment, warnings });
   if (folder === "/demo/worktree") return ok({ state: "worktree", environment, root: pathDto("/demo/main"), warnings });
   if (folder.startsWith("/demo/main/")) return ok({ state: "subfolder", environment, root: pathDto("/demo/main"), warnings });
   const found = scenario(folder);

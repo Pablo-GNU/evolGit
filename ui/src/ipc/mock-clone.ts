@@ -1,12 +1,12 @@
 // Mock clone runs (build:mock / dev:mock only): the events a real clone sends, on timers, so the Clone dialog and
 // the host-key confirmation can be exercised without Git. The scenario is chosen by the source URL's first path
 // segment: `/ok/` (the default), `/hostkey/`, `/changedkey/`, `/keywrite/` (the key cannot be written), `/auth/`,
-// `/notfound/` and `/slow/` (waits for Stop). A host key accepted in the confirmation is remembered, so retrying an
-// SSH URL that reported an unknown key clones.
+// `/network/`, `/notfound/` and `/slow/` (waits for Stop). A host key accepted in the confirmation is remembered, so
+// retrying an SSH URL that reported an unknown key clones.
 import type { AcceptHostKeyDto, CloneEventDto, CloneFailureCode, CloneFinalDto, ClonePlanDto, CloneStartedDto, HostKeyReportDto, IpcError, PathDto, RepositoryDto } from "./types";
 import type { AcceptHostKeyRequest } from "./client";
 
-export const cloneKinds = ["ok", "hostkey", "changedkey", "keywrite", "auth", "notfound", "slow"] as const;
+export const cloneKinds = ["ok", "hostkey", "changedkey", "keywrite", "auth", "network", "notfound", "slow"] as const;
 export type CloneKind = (typeof cloneKinds)[number];
 
 // The fingerprint the mock's stand-in server presents, and the one the confirmation shows.
@@ -147,6 +147,11 @@ export function startMockClone(
     case "auth":
       out("remote: Invalid username or password.\n", "stderr");
       send(() => ({ event: "finished", result: failed("clone_authentication_failed", plan, destination, tools.errorFor) }));
+      break;
+    case "network":
+      // The board's third demo failure: Git cannot reach the host from the destination environment.
+      out("fatal: unable to access the repository: Could not resolve host\n", "stderr");
+      send(() => ({ event: "finished", result: failed("clone_network_unreachable", plan, destination, tools.errorFor) }));
       break;
     case "notfound":
       out("remote: Repository not found.\n", "stderr");

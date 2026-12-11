@@ -18,7 +18,10 @@ it("answers the mock's location states without opening a repository", async () =
   expect(await mock.checkLocation("/demo/worktree")).toMatchObject({
     ok: true, value: { state: "worktree", root: { display: "/demo/main" } },
   });
+  // A folder that is not there, and one inside a parent that is not there either: both are missing, as the real check
+  // answers for a destination whose parent Git would have to create.
   expect(await mock.checkLocation("/demo/missing")).toMatchObject({ ok: true, value: { state: "missingFolder" } });
+  expect(await mock.checkLocation("/demo/missing/clone-target")).toMatchObject({ ok: true, value: { state: "missingFolder" } });
   expect(await mock.checkLocation("/notes")).toMatchObject({ ok: true, value: { state: "notARepository" } });
   // Nothing was registered by any of those checks.
   expect(await mock.listWorktrees("mock-1")).toMatchObject({ ok: false, error: { code: "unknown_repository" } });

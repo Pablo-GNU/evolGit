@@ -174,6 +174,10 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     const ready = await typeInto(path, "C:\\dev\\clone-target");
     assert.equal(ready.text, "Destination available.");
     assert.deepEqual([ready.enabled, ready.label, ready.role, ready.atomic], [true, "Clone", "status", "true"]);
+    // A folder Git would create inside a parent that is not there says so, as the board does.
+    const missingParent = await typeInto(path, "/demo/missing/clone-target");
+    assert.equal(missingParent.text, "Parent folder is missing · It will be created.");
+    assert.deepEqual([missingParent.enabled, missingParent.label], [true, "Clone"]);
     // A destination that is a repository already has something in it.
     const existing = await typeInto(path, "C:\\demo\\main");
     assert.equal(existing.text, "Folder exists and is not empty · Nothing is overwritten.");
@@ -261,6 +265,12 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await ev(() => document.querySelector("#status").getAttribute("role")), "status");
     assert.equal(await text("#repo-name"), "clone-target");
     assert.equal(await ev(() => document.querySelector("#main").textContent.includes("clone-target")), true);
+    // The cloned repository joins the strip as one selected tab. The board also gives that tab the focus right after a
+    // successful clone; the app returns it to the Clone control when the dialog closes, a deviation recorded in the
+    // slice tracker's Log (T14, L17).
+    assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((name) => name.textContent)),
+      ["clone-target"]);
+    assert.equal(await ev(() => document.querySelector("#repo-tabs [role=\"tab\"]").getAttribute("aria-selected")), "true");
     assert.deepEqual(errors, [], "no page errors");
   });
 
@@ -341,8 +351,10 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
   });
 
   await scenario("a failed clone keeps the inputs, explains what happened and holds Try again for 600 ms", async () => {
+    // The board's three demo failures (auth, network, not found) are the ones the mock can reach through the URL.
     for (const [kind, expected, link] of [
       ["auth", /^Authentication failed for git\.example\.test/, "Check account in Settings"],
+      ["network", /^Network unreachable\. Check your connection, then try again\./, ""],
       ["notfound", /^Repository not found or no access\. Check the URL or select another repository\./, ""],
     ]) {
       await openDialog();
