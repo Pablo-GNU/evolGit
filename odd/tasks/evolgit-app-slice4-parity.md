@@ -8,8 +8,9 @@ the slice 4 screenshots (`ui/scripts/slice4-shots.mjs`). The status is one of:
 - `reproduced` — an app check or unit test asserts the same observable behaviour on the app.
 - `out of scope` — [S14](evolgit-app-slice4.md#s14) or [D16](evolgit-app-slice4.md#d16) leaves it to another row
   (palette, context menus, permissions, notifications, missing-repository state, demo scaffolding, staging).
-- `deviation` — the board and the app differ; the entry names the difference and where it is recorded. The
-  deviations that need an app fix are listed in [L17](evolgit-app-slice4.md#log) and keep T14 open.
+- `deviation` — the board and the app differ; the entry names the difference and where it is recorded. The two
+  deviations that kept [T14](evolgit-app-slice4.md#t14) open are fixed ([L18](evolgit-app-slice4.md#log)); what remains
+  are the differences the app keeps on purpose.
 
 The board writes a `PASS:` line per group of assertions; the rows below follow those groups and name the individual
 assertions inside them. Repeated assertions that a check reproduces once (an empty `errors` array, a dialog being the
@@ -62,9 +63,9 @@ only modal) are named where they first appear.
 | `Parent folder is missing · It will be created.` | `clone-check.mjs` — "the destination speaks the board's states, one muted keys line and the not-enabled note" (`/demo/missing/clone-target`); `ui/src/view/clone-dialog.test.ts` — "speaks every destination state of the board, and only enables a clone it can describe" | reproduced (the mock answers a folder inside `/demo/missing` as missing, as the real check does) |
 | The `/mnt/c` destination carries the slow-path line | `clone-check.mjs` — "the destination speaks the board's states …" | reproduced |
 | A destination in a distribution that is not enabled is refused with its themed link | `clone-check.mjs` — "the destination speaks the board's states …" | reproduced |
-| `Already cloned here` with the button reading `Open`, and submitting it opens that clone without cloning again | — | deviation — **not implemented**: the app answers `Folder exists and is not empty · Nothing is overwritten.` and the button only ever reads `Clone`/`Try again` (`ui/src/view/clone-dialog.ts:170`, `:241-246`). Needs an app fix; [L17](evolgit-app-slice4.md#log) |
+| `Already cloned here` with the button reading `Open`, and submitting it opens that clone without cloning again | `clone-check.mjs` — "Already cloned here: the destination holds that clone, and Open shows it without cloning" (both the first Open and the second, which goes to that tab and adds none); `ui/src/view/clone-dialog.test.ts` — "speaks every destination state of the board …" (the state, the `Open` label and that it survives a failure of the source); `src-tauri/src/ipc/tests.rs` — "a clone destination that already holds that clone answers already_cloned" (the read-only, native decision) | reproduced on the native route ([L18](evolgit-app-slice4.md#log)). A destination inside an enabled distribution keeps the refusal below, because the agent's read-only probes report no remote |
 | The board's `Demo outcome` selector in the footer | — | out of scope — demo scaffolding that never ships ([S11](evolgit-app-slice4.md#s11)) |
-| A successful clone opens a new tab, selects it and focuses it, announces `Cloned <name> to <path>` politely, and adds it to Open Recent | `clone-check.mjs` — "cloned: the dialog closes, the new repository is shown and its path is announced" (tab, selection, `#status` role and text) and `open-check.mjs` — "a repository open in a background tab reads Open tab in Recent" (the Recent row) | deviation for the focus only — the app returns focus to the Clone control, not to the new tab; recorded in [L17](evolgit-app-slice4.md#log) |
+| A successful clone opens a new tab, selects it and focuses it, announces `Cloned <name> to <path>` politely, and adds it to Open Recent | `clone-check.mjs` — "cloned: the dialog closes, the new repository is shown and its path is announced" (tab, selection, the selected tab's focus, `#status` role and text) and `open-check.mjs` — "a repository open in a background tab reads Open tab in Recent" (the Recent row) | reproduced ([L18](evolgit-app-slice4.md#log)) |
 | An authentication failure keeps every input, says what happened and offers the next step and `Try again` | `clone-check.mjs` — "a failed clone keeps the inputs, explains what happened and holds Try again for 600 ms" | reproduced |
 | A network failure keeps every input, says `Network unreachable. Check your connection, then try again.` and offers `Try again` | `clone-check.mjs` — the same scenario (`/network/` URL), `ui/src/ipc/mock-clone.test.ts` — "keeps every input of a refused clone and its typed failure" | reproduced (the mock scenario was added by T14) |
 | A not-found failure keeps every input and says `Repository not found or no access. …` | `clone-check.mjs` — the same scenario | reproduced |
@@ -122,28 +123,35 @@ only modal) are named where they first appear.
 
 ## Deviations this map found
 
-New in [L17](evolgit-app-slice4.md#log) — the two that need an app fix keep T14 open:
+New in [L17](evolgit-app-slice4.md#log) and **fixed** in the [T14](evolgit-app-slice4.md#t14) app fixes
+([L18](evolgit-app-slice4.md#log)) — they no longer keep T14 open:
 
-1. **`Already cloned here` / `Open` is not implemented** — `ui/src/view/clone-dialog.ts:170` (the label is only
-   `Clone`/`Try again`) and `:241-246` (a repository destination is always refused). Board:
+1. **`Already cloned here` / `Open` is not implemented** — `ui/src/view/clone-dialog.ts` (the label was only
+   `Clone`/`Try again`) and `:241-246` (a repository destination was always refused). Board:
    `design/evolgit-desktop/01-workbench.html:9565`, `:9578-9579`; [S11](evolgit-app-slice4.md#s11) footer labels and
-   [T10](evolgit-app-slice4.md#t10). Needs a `check_location` answer that says the destination is the same clone, so
-   the app can offer `Open` and go to that tab.
-2. **A successful clone loses the new tab's focus** — `ui/src/components/clone-dialog.ts:296-300` closes the dialog
-   before `onCloned`, so the dialog's `close` event puts focus back on `#clone-repository` after `showActive(true)` in
-   `ui/src/app.ts:432-445` focused the tab. Board assertion: `workbench-clone.spec.mjs` — "successful clone opens and
-   focuses a new tab"; [T10](evolgit-app-slice4.md#t10).
+   [T10](evolgit-app-slice4.md#t10). Fixed: `check_location` carries the Clone dialog's URL, the native backend reads
+   the destination's `origin` remote read-only and answers `alreadyCloned`, and the app offers the clone with `Open`.
+2. **A successful clone loses the new tab's focus** — `ui/src/components/clone-dialog.ts` closed the dialog before
+   `onCloned`, so the dialog's `close` event put focus back on `#clone-repository` after `showActive(true)` in
+   `ui/src/app.ts` focused the tab. Board assertion: `workbench-clone.spec.mjs` — "successful clone opens and focuses a
+   new tab"; [T10](evolgit-app-slice4.md#t10). Fixed: the `cloned` outcome no longer returns the focus to the opener.
 
 Recorded without an app fix:
 
-3. The app announces Git's real extra phases (`Updating files`, and `Compressing objects` when Git prints it) beyond
+3. `Already cloned here` is answered on the native route only. A destination inside an enabled distribution keeps
+   `Folder exists and is not empty · Nothing is overwritten.`, because the agent's read-only probes
+   (`open_repository`, `path_state`, protocol 4) report no remote; a protocol change was out of scope, so the agent
+   protocol stays 4 ([L18](evolgit-app-slice4.md#log)).
+4. The app announces Git's real extra phases (`Updating files`, and `Compressing objects` when Git prints it) beyond
    the board's three (`ui/src/view/clone-dialog.ts:269-278`).
-4. The board always shows the `#clone-environment-settings` note because its fixture names a disabled distribution;
+5. The board always shows the `#clone-environment-settings` note because its fixture names a disabled distribution;
    the app shows it only when the chosen environment is a distribution that is not enabled.
-5. The app's `.control` sets `white-space: nowrap` where the board's controls do not; no text wraps in these states.
-6. The app's `.repo-tab-close` has `padding: 0` where the board's has `padding: 3px 9px`; both are 26 × 26 px and the
+6. The app's `.control` sets `white-space: nowrap` where the board's controls do not; no text wraps in these states.
+7. The app's `.repo-tab-close` has `padding: 0` where the board's has `padding: 3px 9px`; both are 26 × 26 px and the
    icon is centred in both.
-7. The app names the host environment by the path form: on a Linux host the tab and the credentials line say `Linux`
+8. The app names the host environment by the path form: on a Linux host the tab and the credentials line say `Linux`
    where the board's fixture says `Windows` (the same difference already recorded for the host-key screen in L16).
-8. The app's body has a 900 px minimum width (`ui/src/styles/app.css:5`), so below 900 px the document scrolls where
+9. The app's body has a 900 px minimum width (`ui/src/styles/app.css:5`), so below 900 px the document scrolls where
    the board is fluid; the strip itself scrolls and keeps every tab reachable on both.
+10. Opening a clone that is already open announces `Switched to <name>.`, where the board's Open dialog would read
+    `Go to tab`; the tab itself is the same one, selected and focused.
