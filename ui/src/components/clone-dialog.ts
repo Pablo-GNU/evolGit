@@ -49,6 +49,9 @@ export function createCloneDialog(deps: CloneDialogDeps) {
   let checkEpoch = 0;
   let listEpoch = 0;
   let opener: HTMLElement | undefined;
+  // Whether closing the dialog returns the focus to the control that opened it. A successful clone does not: the app
+  // shows and focuses the new tab, and the dialog's queued close event must not take that focus away (T10, T14).
+  let returnFocus = true;
 
   const urlTab = h("button", {
     type: "button", class: "control outline", id: "clone-url-tab", role: "tab", "aria-selected": "true", "aria-controls": "clone-url-panel",
@@ -296,6 +299,9 @@ export function createCloneDialog(deps: CloneDialogDeps) {
     operation.hidden = false;
     let view: ReturnType<typeof resultView> = resultView(result_, source, runLabel);
     if (view.kind === "cloned") {
+      // The clone's own tab is what gets the focus (T10): onCloned shows and focuses it, so the close that the app
+      // performs here must leave the focus where the app put it.
+      returnFocus = false;
       hide();
       deps.onCloned(view.repository, view.destination);
       return;
@@ -405,6 +411,7 @@ export function createCloneDialog(deps: CloneDialogDeps) {
     // Several dialogs never open at once, and the app's shortcuts stay inert behind one.
     if (document.querySelector("dialog[open]")) return;
     opener = from;
+    returnFocus = true;
     const epoch = ++listEpoch;
     const known = await deps.api.listEnvironments(false);
     if (epoch !== listEpoch || element.open) return;
@@ -463,7 +470,7 @@ export function createCloneDialog(deps: CloneDialogDeps) {
     else hide();
   });
   element.addEventListener("close", () => {
-    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    if (returnFocus && opener?.isConnected) opener.focus({ preventScroll: true });
   });
 
   return {

@@ -265,12 +265,14 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await ev(() => document.querySelector("#status").getAttribute("role")), "status");
     assert.equal(await text("#repo-name"), "clone-target");
     assert.equal(await ev(() => document.querySelector("#main").textContent.includes("clone-target")), true);
-    // The cloned repository joins the strip as one selected tab. The board also gives that tab the focus right after a
-    // successful clone; the app returns it to the Clone control when the dialog closes, a deviation recorded in the
-    // slice tracker's Log (T14, L17).
+    // The cloned repository joins the strip as one selected tab, and that tab holds the focus right after a successful
+    // clone, as workbench-clone.spec.mjs asserts: the dialog's queued close event must not take the focus back to the
+    // Clone control.
     assert.deepEqual(await ev(() => [...document.querySelectorAll('#repo-tabs [role="tab"] strong')].map((name) => name.textContent)),
       ["clone-target"]);
     assert.equal(await ev(() => document.querySelector("#repo-tabs [role=\"tab\"]").getAttribute("aria-selected")), "true");
+    assert.equal(await ev(() => document.activeElement.matches('#repo-tabs [role="tab"][aria-selected="true"]')
+      && document.activeElement.querySelector("strong").textContent), "clone-target", "the selected cloned tab has the focus");
     assert.deepEqual(errors, [], "no page errors");
   });
 
