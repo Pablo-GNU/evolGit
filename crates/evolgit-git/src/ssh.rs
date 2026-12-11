@@ -254,6 +254,7 @@ impl SshHostKeys {
 /// | `tool_failed` | [`SshError::ToolFailed`] |
 /// | `timeout` | [`SshError::Timeout`] |
 /// | `unreachable` | [`SshError::Unreachable`] |
+/// | `unsupported_key_exchange` | [`SshError::UnsupportedKeyExchange`] |
 /// | `host_key_changed` | [`SshError::ChangedKey`] |
 /// | `fingerprint_mismatch` | [`SshError::FingerprintMismatch`] |
 /// | `external_trust_required` | [`SshError::ExternalTrustRequired`] |
@@ -280,6 +281,8 @@ pub enum SshError {
     Timeout { tool: String, after: Duration },
     /// `ssh-keyscan` presented no key for the host.
     Unreachable { detail: String },
+    /// The local `ssh-keyscan` does not support the server's key exchange method.
+    UnsupportedKeyExchange,
     /// The environment knows a different key for this host and key type; an
     /// acceptance of it is refused and nothing is written.
     ChangedKey {
@@ -321,6 +324,7 @@ impl SshError {
             Self::ToolFailed { .. } => "tool_failed",
             Self::Timeout { .. } => "timeout",
             Self::Unreachable { .. } => "unreachable",
+            Self::UnsupportedKeyExchange => "unsupported_key_exchange",
             Self::ChangedKey { .. } => "host_key_changed",
             Self::FingerprintMismatch { .. } => "fingerprint_mismatch",
             Self::NoKnownHostsFile => "no_known_hosts_file",
@@ -351,6 +355,9 @@ impl fmt::Display for SshError {
             },
             Self::Timeout { tool, after } => write!(f, "{tool} timed out after {after:?}"),
             Self::Unreachable { detail } => write!(f, "No host key was presented: {detail}"),
+            Self::UnsupportedKeyExchange => f.write_str(
+                "The installed ssh-keyscan does not support the server's SSH key exchange method. Update OpenSSH in this environment and try again.",
+            ),
             Self::ChangedKey {
                 host,
                 port,
@@ -632,14 +639,16 @@ impl SshHostKeys {
             });
         }
         if presented.is_empty() {
-            let stderr = tools::first_line(&output.stderr);
-            return Err(SshError::Unreachable {
-                detail: if stderr.is_empty() {
-                    format!("ssh-keyscan presented no key for {}", config.host_name)
-                } else {
-                    stderr
-                },
-            });
+            return Err(tools::keyscan_error(&output.stderr).unwrap_or_else(|| {
+                SshError::Unreachable {
+                    detail: tools::keyscan_diagnostics(&output.stderr)
+                        .next()
+                        .map_or_else(
+                            || format!("ssh-keyscan presented no key for {}", config.host_name),
+                            str::to_owned,
+                        ),
+                }
+            }));
         }
         Ok(presented)
     }

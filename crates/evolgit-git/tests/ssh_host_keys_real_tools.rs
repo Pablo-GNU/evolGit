@@ -1020,26 +1020,38 @@ fn fails_with_a_timeout_when_ssh_keyscan_never_answers() {
         false,
     );
     let _ssh = fake_ssh(&dir.bin(), &config);
-    write_executable(&dir.bin().join("ssh-keyscan"), "sleep 30");
+    let scan = dir.bin().join("ssh-keyscan");
+    write_executable(&scan, "exec sleep 30");
 
-    let error = SshHostKeys::new()
+    let inspector = SshHostKeys::new()
         .with_home(dir.home())
         .with_timeout(Duration::from_millis(200))
         .with_tools(SshTools {
             keyscan: dir.bin().join("ssh-keyscan"),
             keygen: PathBuf::from("ssh-keygen"),
             ssh: dir.bin().join("ssh"),
-        })
-        .inspect(&remote("git@git.example.invalid:owner/repo.git"))
-        .unwrap_err();
-
+        });
+    let source = remote("git@git.example.invalid:owner/repo.git");
     assert_eq!(
-        error,
+        inspector.inspect(&source).unwrap_err(),
         SshError::Timeout {
             tool: "ssh-keyscan".into(),
             after: Duration::from_millis(200),
         }
     );
+
+    let unchanged = fs::read(&known_hosts).unwrap();
+    write_executable(
+        &scan,
+        "echo 'read (localhost): Connection refused' >&2; exec sleep 30",
+    );
+    assert_eq!(
+        inspector.inspect(&source).unwrap_err(),
+        SshError::Unreachable {
+            detail: "ssh-keyscan: Connection refused".into()
+        }
+    );
+    assert_eq!(fs::read(&known_hosts).unwrap(), unchanged);
 }
 
 // ----------------------------------------------------------- acceptance (T5)

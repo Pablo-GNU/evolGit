@@ -143,6 +143,124 @@ fn the_argv_is_one_array_with_the_url_and_the_folder_after_a_separator() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn git_for_windows_selector_is_replaced_without_losing_other_helpers() {
+    use super::{CancelToken, CloneStatus, DestinationAfter};
+    use std::{fs, os::unix::fs::PermissionsExt, time::SystemTime};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = Scratch(std::env::temp_dir().join(format!("evolgit-selector-{nonce}")));
+    fs::create_dir(&scratch.0).unwrap();
+    let git = scratch.0.join("git");
+    let url = "https://github.com/git/evolgit-example-missing-repo.git";
+    let plan = ClonePlan::new(url, &scratch.0, "repo").unwrap();
+    let cases: [(&str, &str, &[&str]); 7] = [
+        (
+            "credential.helper\\nhelper-selector\\000",
+            "",
+            &["credential.helper="],
+        ),
+        ("", "", &[]),
+        ("credential.helper\\nmanager\\000", "", &[]),
+        (
+            "credential.helper\\nhelper-selector\\000credential.helper\\n\\000credential.helper\\nstore\\000",
+            "",
+            &[],
+        ),
+        (
+            "credential.helper\\nhelper-selector\\000",
+            "<no helper>\\000",
+            &["credential.helper="],
+        ),
+        (
+            "credential.helper\\nhelper-selector\\000",
+            "manager\\000",
+            &[
+                "credential.helper=",
+                "--config-env=credential.helper=EVOLGIT_CLONE_HELPER_0",
+                "EVOLGIT_CLONE_HELPER_0='manager'",
+            ],
+        ),
+        (
+            "credential.helper\\nhelper-selector\\000credential.helper\\nstore\\000credential.https://github.com.helper\\ncache --timeout=90\\000",
+            "",
+            &[
+                "credential.helper=",
+                "--config-env=credential.helper=EVOLGIT_CLONE_HELPER_0",
+                "--config-env=credential.https://github.com.helper=EVOLGIT_CLONE_HELPER_1",
+                "EVOLGIT_CLONE_HELPER_0=store",
+                "EVOLGIT_CLONE_HELPER_1=cache --timeout=90",
+            ],
+        ),
+    ];
+    for (helpers, selected, expected) in cases {
+        let body = format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *' config --null --get-regexp '*)\n\
+                 [ -n '{helpers}' ] || exit 1\n\
+                 printf '{helpers}'; exit 0;;\n\
+               *' config --null --get credential.helperselector.selected')\n\
+                 [ -n '{selected}' ] || exit 1\n\
+                 printf '{selected}'; exit 0;;\n\
+               *' config '*) exit 42;;\n\
+             esac\n\
+             printf '%s\\n' \"$@\"\n\
+             for key in GIT_TERMINAL_PROMPT GCM_INTERACTIVE EVOLGIT_CLONE_HELPER_0 EVOLGIT_CLONE_HELPER_1; do\n\
+                 value=$(printenv \"$key\") && printf '%s=%s\\n' \"$key\" \"$value\"\n\
+             done\n\
+             echo 'fatal: unable to get password from user' >&2\nexit 128\n"
+        );
+        fs::write(&git, &body).unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        let outcome = CloneRunner::new()
+            .with_program(git.clone())
+            .clone(&plan, &CancelToken::new(), |_| {})
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&outcome.output.stdout);
+        let overrides: Vec<_> = stdout
+            .lines()
+            .filter(|line| {
+                line.starts_with("credential.helper=")
+                    || line.starts_with("--config-env=")
+                    || line.starts_with("EVOLGIT_CLONE_HELPER_")
+            })
+            .collect();
+        assert_eq!(overrides, expected, "{helpers:?}, {selected:?}: {stdout}");
+        assert!(stdout.contains("-c\ncredential.interactive=never\n"));
+        assert!(stdout.ends_with(&format!(
+            "--no-pager\n-C\n{}\nclone\n--progress\n--\n{url}\nrepo\nGIT_TERMINAL_PROMPT=0\nGCM_INTERACTIVE=never\n{}",
+            scratch.0.display(),
+            expected.iter().filter(|line| line.starts_with("EVOLGIT_")).map(|line| format!("{line}\n")).collect::<String>()
+        )));
+        assert_eq!(
+            outcome.output.stderr,
+            b"fatal: unable to get password from user\n"
+        );
+        assert_eq!(
+            outcome.status,
+            CloneStatus::Failed {
+                failure: CloneFailure::NotFound,
+                code: Some(128),
+            }
+        );
+        assert_eq!(outcome.disk, DestinationAfter::Nothing);
+        assert_eq!(fs::read_to_string(&git).unwrap(), body);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+}
+
 #[test]
 fn parses_the_progress_lines_git_prints() {
     let mut parser = Parser::new();

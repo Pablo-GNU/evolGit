@@ -139,10 +139,15 @@ pub(super) fn run(
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if tool == "ssh-keyscan" {
+                    // A scan can report a failure while other attempts are
+                    // pending. Keep that diagnostic even when we stop waiting.
+                    break None;
+                }
                 return Err(SshError::Timeout {
                     tool: tool.to_owned(),
                     after: timeout,
@@ -166,11 +171,18 @@ pub(super) fn run(
             Err(_) => break,
         }
     }
+    let stderr = String::from_utf8_lossy(&captured[1]);
+    let Some(status) = status else {
+        return Err(keyscan_error(&stderr).unwrap_or_else(|| SshError::Timeout {
+            tool: tool.to_owned(),
+            after: timeout,
+        }));
+    };
     Ok(Output {
         success: status.success(),
         code: status.code(),
         stdout: String::from_utf8_lossy(&captured[0]).into_owned(),
-        stderr: String::from_utf8_lossy(&captured[1]).trim_end().to_owned(),
+        stderr: stderr.trim_end().to_owned(),
     })
 }
 
@@ -196,14 +208,26 @@ fn spawn_reader(
     });
 }
 
-/// The first non-empty line of a tool's complaint, for a message that is shown.
-pub(super) fn first_line(stderr: &str) -> String {
+/// `ssh-keyscan` prints the server's identification as a comment on stderr.
+pub(super) fn keyscan_diagnostics(stderr: &str) -> impl Iterator<Item = &str> {
     stderr
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
-        .to_owned()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// Prefer a reported negotiation failure over a refused connection from
+/// another attempt. Neither diagnostic requires forwarding raw server text.
+pub(super) fn keyscan_error(stderr: &str) -> Option<SshError> {
+    if keyscan_diagnostics(stderr).any(|line| line.contains("choose_kex: unsupported KEX method")) {
+        Some(SshError::UnsupportedKeyExchange)
+    } else if keyscan_diagnostics(stderr).any(|line| line.ends_with(": Connection refused")) {
+        Some(SshError::Unreachable {
+            detail: "ssh-keyscan: Connection refused".into(),
+        })
+    } else {
+        None
+    }
 }
 
 /// Whether `text` is a `type base64` pair safe to compare and to write into a

@@ -35,8 +35,9 @@
 //!
 //! - `GIT_TERMINAL_PROMPT=0`: a missing credential fails at once instead of
 //!   waiting for a terminal nobody can answer ([`CloneFailure::Authentication`]).
-//!   `credential.interactive=never` and `GCM_INTERACTIVE=never` keep credential
-//!   helpers from opening a window, without disabling stored credentials.
+//!   `credential.interactive=never` and `GCM_INTERACTIVE=never` disable Git
+//!   Credential Manager prompts. Git for Windows' helper selector is bypassed
+//!   for HTTP(S) clones without changing the configured credential stores.
 //! - `LC_ALL=C`, `LANG=C`: the progress lines and the failure texts are parsed,
 //!   so Git must print the English text. This is the one place where the crate
 //!   overrides the caller's locale (the commit path keeps it, because nothing
@@ -75,6 +76,8 @@
 //! reported as one, and the failure kind says what Git refused or could not
 //! reach.
 
+#[cfg(any(windows, all(unix, test)))]
+mod credentials;
 mod progress;
 #[cfg(test)]
 mod tests;
@@ -587,7 +590,7 @@ impl CloneRunner {
         argv
     }
 
-    /// The environment is shared by the clone and the probe of Git's SSH settings.
+    /// The environment is shared by the clone and its Git config probes.
     fn git(&self) -> Command {
         let mut command = Command::new(&self.program);
         command
@@ -597,6 +600,41 @@ impl CloneRunner {
             .env("GCM_INTERACTIVE", "never");
         remove_repository_environment(&mut command);
         command
+    }
+
+    fn config_probe(
+        &self,
+        parent: &Path,
+        git_dir: &Path,
+        args: &[&OsStr],
+        failed: impl FnOnce(Option<i32>) -> CloneError,
+    ) -> Result<Vec<u8>, CloneError> {
+        let mut command = self.git();
+        command
+            .arg("-C")
+            .arg(existing_parent(parent))
+            .arg("--git-dir")
+            .arg(git_dir)
+            .arg("config")
+            .args(args)
+            // git config (unlike git clone) honours this deprecated override.
+            .env_remove("GIT_CONFIG")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let (status, output) =
+            runner::process::run(&mut command, Duration::from_secs(5), 64 * 1024)
+                .map_err(CloneError::Git)?;
+        match status.code() {
+            Some(0) => Ok(output.stdout),
+            Some(1) if output.stderr.is_empty() && output.stdout.is_empty() => Ok(Vec::new()),
+            code => Err(failed(code)),
+        }
     }
 
     fn has_custom_ssh(&self, destination: &Path, parent: &Path) -> Result<bool, CloneError> {
@@ -614,36 +652,13 @@ impl CloneRunner {
             .find(|path| path.parent().is_some_and(Path::is_dir))
             .ok_or(CloneError::Ssh(SshError::ReviewStale))?;
         let probe = |args: &[&OsStr]| {
-            let mut command = self.git();
-            command
-                .arg("-C")
-                .arg(existing_parent(parent))
-                .arg("--git-dir")
-                .arg(git_dir)
-                .arg("config")
-                .args(args)
-                // git config (unlike git clone) honours this deprecated override.
-                .env_remove("GIT_CONFIG")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x0800_0000);
-            }
-            let (status, output) =
-                runner::process::run(&mut command, Duration::from_secs(5), 64 * 1024)
-                    .map_err(CloneError::Git)?;
-            match status.code() {
-                Some(0) => Ok(output.stdout),
-                Some(1) if output.stderr.is_empty() && output.stdout.is_empty() => Ok(Vec::new()),
-                code => Err(CloneError::Ssh(SshError::ToolFailed {
+            self.config_probe(parent, git_dir, args, |code| {
+                CloneError::Ssh(SshError::ToolFailed {
                     tool: "git config".into(),
                     code,
                     stderr: "Could not determine whether Git uses a custom SSH command".into(),
-                })),
-            }
+                })
+            })
         };
         let get_ssh = ["--get", "core.sshCommand"].map(OsStr::new);
         if !probe(&get_ssh)?.is_empty() {
@@ -721,6 +736,10 @@ impl CloneRunner {
         let destination = plan.destination();
         let before = Self::destination_before(&destination)?;
         let mut command = self.git();
+        #[cfg(any(windows, all(unix, test)))]
+        if matches!(plan.source.transport, Transport::Http | Transport::Https) {
+            credentials::bypass_selector(self, plan, &destination, &mut command)?;
+        }
         command.args(self.argv(plan));
         let mut custom_ssh = false;
         // The host key comes first on the managed path: nothing is created for
@@ -807,7 +826,11 @@ impl CloneRunner {
             Exit::CancelIncomplete => CloneStatus::CancelIncomplete,
             Exit::Exited(status) if status.success() => CloneStatus::Cloned,
             Exit::Exited(status) => {
-                let failure = classify(&output.stderr);
+                let failure = if github_access_hidden(&plan.source, &output.stderr) {
+                    CloneFailure::NotFound
+                } else {
+                    classify(&output.stderr)
+                };
                 CloneStatus::Failed {
                     failure: if custom_ssh && failure == CloneFailure::HostKey {
                         CloneFailure::ExternalHostTrust
@@ -988,6 +1011,25 @@ fn classify(stderr: &[u8]) -> CloneFailure {
     } else {
         CloneFailure::Other
     }
+}
+
+/// GitHub returns the same 401 for a missing repository and one without access.
+/// Git can ask for credentials before it displays the HTTP response body.
+fn github_access_hidden(source: &CloneSource, stderr: &[u8]) -> bool {
+    if source.transport != Transport::Https {
+        return false;
+    }
+    let authority = source
+        .url
+        .split_once("://")
+        .map_or("", |(_, rest)| rest.split('/').next().unwrap_or_default());
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    (host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("github.com:443"))
+        && String::from_utf8_lossy(stderr).lines().any(|line| {
+            line == "fatal: unable to get password from user"
+                || (line.starts_with("fatal: could not read Username for ")
+                    && line.ends_with(": terminal prompts disabled"))
+        })
 }
 
 fn custom_ssh_environment() -> bool {

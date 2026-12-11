@@ -1015,6 +1015,44 @@ fn an_unknown_host_key_is_reported_before_git_runs_and_the_acceptance_writes_onl
 }
 
 #[test]
+fn host_key_scan_distinguishes_a_refused_connection_from_an_unsupported_kex() {
+    for (diagnostic, code, message) in [
+        (
+            "connect (`localhost'): Connection refused",
+            "clone_network_unreachable",
+            "No host key was presented: ssh-keyscan: Connection refused",
+        ),
+        (
+            "choose_kex: unsupported KEX method sntrup761x25519-sha512",
+            "clone_host_key_check_failed",
+            "The installed ssh-keyscan does not support the server's SSH key exchange method. Update OpenSSH in this environment and try again.",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let known_hosts = fixture.ssh_environment("localhost", &[], &[]);
+        write_executable(
+            &fixture.temp.0.join("ssh-keyscan"),
+            &format!("echo '# localhost:2222 SSH-2.0-OpenSSH' >&2\ncat >&2 <<'EOF'\n{diagnostic}\nEOF\nexit 1"),
+        );
+        let (program, marker) = marker_git(&fixture);
+        let state = fixture.state(&program);
+        let (_, receiver) = fixture
+            .start(&state, fixture.plan("ssh://git@localhost:2222/owner/repo.git", "repo"))
+            .unwrap();
+        let (events, result) = finish(&receiver);
+        assert!(events.is_empty());
+        assert_eq!(error_code(&result), code);
+        let CloneFinalDto::Error { message: detail, .. } = result else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(detail, message);
+        assert_eq!(fs::read_to_string(&known_hosts).unwrap(), "");
+        assert!(!marker.exists());
+        assert!(!fixture.parent.join("repo").exists());
+    }
+}
+
+#[test]
 fn an_ambiguous_known_hosts_list_is_not_used_for_review() {
     let fixture = Fixture::new();
     let host_key = keypair(&fixture.temp.0.join("keys"), "host");
