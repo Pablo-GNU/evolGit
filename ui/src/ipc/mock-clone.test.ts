@@ -7,7 +7,7 @@ beforeEach(resetMockIpc);
 
 const plan = (url: string, folder = "parser"): ClonePlanDto => ({ parent: "/demo/dev", folder, url });
 const FINGERPRINT = "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n";
-const CHANGED = "SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x";
+const CHANGED = "SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5";
 
 // Runs a clone and resolves with every event and the terminal result.
 async function cloned(clonePlan: ClonePlanDto) {
@@ -68,17 +68,38 @@ it("reports an unknown host key, writes only after the confirmation and then clo
   expect((await cloned(ssh)).result.outcome).toBe("cloned");
 });
 
-it("never accepts a changed host key", async () => {
+it("never accepts a changed host key, and shows the key type the server presents", async () => {
   const changed = await cloned(plan("git@git.example.invalid:changedkey/parser.git"));
   expect(changed.result.outcome).toBe("hostKeyChanged");
   if (changed.result.outcome !== "hostKeyChanged") return;
   expect(changed.result.report.state).toBe("changed");
+  // The board's changed-key screen draws an RSA key: the report names the key it presents, not one the UI chose.
+  expect(changed.result.report.keys[0]?.keyType).toBe("ssh-rsa");
+  expect(changed.result.report.keys[0]?.fingerprintSha256).toBe(CHANGED);
   const refused = await mock.acceptHostKey({
     environment: changed.result.report.environment, host: "git.example.invalid", port: 22,
-    keyType: "ssh-ed25519", fingerprintSha256: CHANGED,
+    keyType: "ssh-rsa", fingerprintSha256: CHANGED,
   });
   const value = refused.ok ? refused.value : undefined;
   expect(value).toMatchObject({ outcome: "refused", code: "clone_host_key_changed" });
+});
+
+it("reports a known_hosts write failure without trusting the key, and the clone stays retryable", async () => {
+  const ssh = plan("git@readonly.example.invalid:keywrite/parser.git");
+  const first = await cloned(ssh);
+  expect(first.result.outcome).toBe("hostKeyRequired");
+  if (first.result.outcome !== "hostKeyRequired") return;
+  const { report } = first.result;
+  const refused = await mock.acceptHostKey({
+    environment: report.environment, host: report.host, port: report.port,
+    keyType: report.keys[0]?.keyType ?? "", fingerprintSha256: report.keys[0]?.fingerprintSha256 ?? "",
+  });
+  const value = refused.ok ? refused.value : undefined;
+  expect(value).toMatchObject({ outcome: "refused", code: "clone_host_key_write_failed" });
+  // Nothing was trusted, so cloning the same source again asks for the key again and writes no tab.
+  const again = await cloned(ssh);
+  expect(again.result.outcome).toBe("hostKeyRequired");
+  expect((await mock.listWorktrees("mock-1")).ok).toBe(false);
 });
 
 it("refuses a fingerprint the server does not present", async () => {

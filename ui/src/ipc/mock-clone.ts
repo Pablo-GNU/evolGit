@@ -1,17 +1,20 @@
 // Mock clone runs (build:mock / dev:mock only): the events a real clone sends, on timers, so the Clone dialog and
 // the host-key confirmation can be exercised without Git. The scenario is chosen by the source URL's first path
-// segment: `/ok/` (the default), `/hostkey/`, `/changedkey/`, `/auth/`, `/notfound/` and `/slow/` (waits for Stop).
-// A host key accepted in the confirmation is remembered, so retrying an SSH URL that reported an unknown key clones.
+// segment: `/ok/` (the default), `/hostkey/`, `/changedkey/`, `/keywrite/` (the key cannot be written), `/auth/`,
+// `/notfound/` and `/slow/` (waits for Stop). A host key accepted in the confirmation is remembered, so retrying an
+// SSH URL that reported an unknown key clones.
 import type { AcceptHostKeyDto, CloneEventDto, CloneFailureCode, CloneFinalDto, ClonePlanDto, CloneStartedDto, HostKeyReportDto, IpcError, PathDto, RepositoryDto } from "./types";
 import type { AcceptHostKeyRequest } from "./client";
 
-export const cloneKinds = ["ok", "hostkey", "changedkey", "auth", "notfound", "slow"] as const;
+export const cloneKinds = ["ok", "hostkey", "changedkey", "keywrite", "auth", "notfound", "slow"] as const;
 export type CloneKind = (typeof cloneKinds)[number];
 
 // The fingerprint the mock's stand-in server presents, and the one the confirmation shows.
 const FINGERPRINT = "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n";
-const CHANGED_FINGERPRINT = "SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x";
+const CHANGED_FINGERPRINT = "SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5";
 const KNOWN_HOSTS = "/home/demo/.ssh/known_hosts";
+// The mock host whose known_hosts cannot be written: the acceptance reports a write failure and trusts nothing.
+const READ_ONLY_HOST = "readonly.example.invalid";
 
 export interface MockCloneTools {
   // A path as the mock shows it.
@@ -41,12 +44,16 @@ export function sshHostOf(url: string): { host: string; port: number } | undefin
 }
 
 function report(state: "unknown" | "changed", host: string, port: number, tools: MockCloneTools): HostKeyReportDto {
+  // The board draws ED25519 for a first-time key and RSA for the changed one; the report names the key it presents.
+  const key = state === "changed"
+    ? { keyType: "ssh-rsa", fingerprintSha256: CHANGED_FINGERPRINT }
+    : { keyType: "ssh-ed25519", fingerprintSha256: FINGERPRINT };
   return {
     host,
     port,
     user: "git",
     state,
-    keys: [{ keyType: "ssh-ed25519", fingerprintSha256: state === "changed" ? CHANGED_FINGERPRINT : FINGERPRINT }],
+    keys: [key],
     environment: { kind: "native" },
     knownHosts: tools.path(KNOWN_HOSTS),
   };
@@ -139,6 +146,7 @@ export function startMockClone(
       send(() => ({ event: "finished", result: failed("clone_repository_not_found", plan, destination, tools.errorFor) }));
       break;
     case "hostkey":
+    case "keywrite":
       send(() => ({
         event: "finished",
         result: {
@@ -186,6 +194,8 @@ export function mockAcceptHostKey(request: AcceptHostKeyRequest, tools: MockClon
   const shown = request.fingerprintSha256 === FINGERPRINT || request.fingerprintSha256 === CHANGED_FINGERPRINT;
   if (!shown) return refused("clone_host_key_fingerprint_mismatch");
   if (request.fingerprintSha256 === CHANGED_FINGERPRINT) return refused("clone_host_key_changed");
+  // This host models a known_hosts file that cannot be written: nothing is trusted, so a retry asks again.
+  if (request.host === READ_ONLY_HOST) return refused("clone_host_key_write_failed");
   const key = `${request.host}:${request.port}`;
   if (accepted.has(key)) return { outcome: "alreadyKnown" };
   accepted.add(key);

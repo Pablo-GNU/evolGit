@@ -355,7 +355,7 @@ export function resultView(result: CloneFinalDto, source: CloneSource, destinati
       // The board names the destination environment: that is where the clone ran and whose known_hosts a key writes.
       const label = destinationLabel ?? environmentLabel(report.environment, report.knownHosts?.display ?? "");
       const word = result.outcome === "hostKeyRequired" ? "not known" : "changed";
-      return { kind: "hostKey", report, items: [{ symbol: "alert", message: `The host key for ${report.host} is ${word} by ${label}.` }] };
+      return { kind: "hostKey", report, items: [{ symbol: "alert", message: `The host key for ${report.host}:${report.port} is ${word} by ${label}.` }] };
     }
     case "failed": {
       const host = source.host ?? parseCloneSource(result.plan.url).host ?? result.plan.url;

@@ -7,6 +7,7 @@ import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
 import { createMainPanel } from "./components/main-panel";
 import { createCloneDialog } from "./components/clone-dialog";
+import { createHostKeyDialog } from "./components/host-key-dialog";
 import { createOpenDialog } from "./components/open-dialog";
 import { createSidebar } from "./components/sidebar";
 import { renderError, renderLocationBanners } from "./components/banners";
@@ -97,20 +98,28 @@ export function startApp(root: HTMLElement) {
   });
   // Clone is its own dialog with its own control and shortcut (D1): it checks the destination without writing
   // anything, streams the clone's progress and keeps every input when the clone fails or is stopped.
-  const cloneDialog = createCloneDialog({
+  // The host-key confirmation (T11) opens over it from a failed SSH clone; accepting writes the exact key it showed
+  // and continues that clone, rejecting leaves the failed clone retryable.
+  let cloneDialog: ReturnType<typeof createCloneDialog>;
+  const hostKeyDialog = createHostKeyDialog({
+    api: ipc,
+    guard,
+    onAccepted: () => cloneDialog.hostKeyAccepted(),
+    onRejected: () => cloneDialog.hostKeyRejected(),
+    onWriteFailed: (_report, error) => cloneDialog.hostKeyWriteFailed(error),
+  });
+  cloneDialog = createCloneDialog({
     api: ipc,
     cooldown: guard.cooldown,
     onCloned: (clone, destination) => void cloned(clone, destination),
-    // T11 fills this: the host-key confirmation shows the report and, only after an explicit acceptance, writes that
-    // one key in the destination environment and retries the clone. Nothing is trusted from here (D11).
-    onHostKey: () => {},
+    onHostKey: (report, _source, environmentLabel) => hostKeyDialog.open(report, cloneDialog.retryButton, environmentLabel),
     onSettings: (from) => settings.open(from, true),
   });
   const workspace = h("div", { class: "workspace" }, sidebar.element, commits.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(
     header.element, locations, errors, workspace, live, settings.element, openDialog.element, cloneDialog.element,
-    dialog.element, composer.element);
+    hostKeyDialog.element, dialog.element, composer.element);
 
   const announce = (text: string) => { live.textContent = text; };
   const renderNotes = () => {

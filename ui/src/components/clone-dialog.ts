@@ -7,6 +7,7 @@ import type {
 } from "../ipc/types";
 import { errorMessage } from "../view/messages";
 import { credentialLine, destinationParts, destinationView, disabledEnvironment, milestoneOf, parseCloneSource, phaseCaption, progressOf, resultView, sourceFacts, sourceStatus, type CloneItem, type CloneSource, type DestinationInput } from "../view/clone-dialog";
+import { hostKeyAcceptFailure } from "../view/host-key-dialog";
 import { environmentLabel } from "../view/environments";
 import { environmentOptions, optionValue } from "../view/open-dialog";
 
@@ -19,8 +20,9 @@ export interface CloneDialogDeps {
   // The backend registered the repository the clone wrote: the app shows it, focuses it and says where it went.
   onCloned: (repository: RepositoryDto, destination: PathDto) => void;
   // The host-key confirmation of T11: it shows the report and, only after an explicit acceptance, writes the key.
-  // This dialog never accepts one by itself (D11), so until T11 lands the report stops here.
-  onHostKey: (report: HostKeyReportDto, source: CloneSource) => void;
+  // This dialog never accepts one by itself (D11). `environmentLabel` is the destination environment's own name, for
+  // a report that carries no known_hosts path to read it from.
+  onHostKey: (report: HostKeyReportDto, source: CloneSource, environmentLabel?: string) => void;
   // Every Settings link of the dialog (a distribution that is not enabled, the accounts source, a refused sign-in).
   onSettings: (from: HTMLElement) => void;
 }
@@ -300,12 +302,14 @@ export function createCloneDialog(deps: CloneDialogDeps) {
     }
     renderItems(result, view.items);
     // A stop is not a failure: the board offers the same clone again without turning the button into Try again.
-    retry = view.kind === "failed" || view.kind === "error";
+    // A host key keeps the clone retryable (the board calls the button Try again), and the failure arms the same
+    // cooldown as any other refused clone.
+    retry = view.kind === "hostKey" || view.kind === "failed" || view.kind === "error";
     renderDestination();
     if (view.kind === "hostKey") {
       // T11 owns what follows: the confirmation shows this report and accepts only the key the user saw.
-      deps.onHostKey(view.report, source);
-      operationTitle.focus({ preventScroll: true });
+      armCooldown();
+      deps.onHostKey(view.report, source, runLabel);
       return;
     }
     if (retry) armCooldown();
@@ -350,6 +354,40 @@ export function createCloneDialog(deps: CloneDialogDeps) {
     stop.disabled = true;
     // The final event is what says what the stop left at the destination, so the dialog keeps its progress state.
     if (operationId !== undefined) void deps.api.cancelClone(operationId);
+  }
+
+  // ---- the host-key confirmation (T11) -----------------------------------------------------------------------------
+
+  // The key was accepted: the same clone continues at once, without the user pressing Try again. Accepting normally
+  // follows the 600 ms pointer guard, so the clone cooldown of the failure has ended; M2 still refuses an earlier
+  // keyboard acceptance and leaves Try again in place.
+  function hostKeyAccepted() {
+    milestone.textContent = "Host key accepted · The clone can be retried.";
+    const view = destinationView(currentInput());
+    const { parent, folder } = view.parts;
+    const blocked = deps.cooldown.blocked(deps.cooldown.key("clone", source.text, "clone"));
+    if (running || blocked || parent === undefined || folder === undefined || !source.text) {
+      submit.focus({ preventScroll: true });
+      return;
+    }
+    void start({ parent, folder, url: source.text });
+  }
+
+  // Reject (or Escape): the failed clone stays exactly as it was, retryable and with its inputs.
+  function hostKeyRejected() {
+    milestone.textContent = "Host key rejected · The clone was not retried.";
+    submit.focus({ preventScroll: true });
+  }
+
+  // Accepting wrote nothing: the refusal is reported here, in the Clone dialog's result, and Try again stays available.
+  function hostKeyWriteFailed(error: IpcError) {
+    setRunning(false);
+    operation.hidden = false;
+    renderItems(result, hostKeyAcceptFailure(error));
+    retry = true;
+    renderDestination();
+    armCooldown();
+    operationTitle.focus({ preventScroll: true });
   }
 
   function openCurrent() {
@@ -428,5 +466,10 @@ export function createCloneDialog(deps: CloneDialogDeps) {
     if (opener?.isConnected) opener.focus({ preventScroll: true });
   });
 
-  return { element, open, get isOpen() { return element.open; } };
+  return {
+    element, open, hostKeyAccepted, hostKeyRejected, hostKeyWriteFailed,
+    // The control the host-key confirmation returns focus to (the board returns it to #clone-submit).
+    get retryButton() { return submit; },
+    get isOpen() { return element.open; },
+  };
 }

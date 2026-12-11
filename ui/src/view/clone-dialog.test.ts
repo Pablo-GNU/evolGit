@@ -263,7 +263,7 @@ it("hands a host key to the confirmation and says what the clone result is", () 
     const view = resultView({ outcome, report } as CloneFinalDto, source);
     expect(view.kind).toBe("hostKey");
     expect(view.kind === "hostKey" && view.items).toEqual([
-      { symbol: "alert", message: `The host key for ${report.host} is ${word} by WSL · Debian.` },
+      { symbol: "alert", message: `The host key for ${report.host}:${report.port} is ${word} by WSL · Debian.` },
     ]);
     expect(view.kind === "hostKey" && view.report).toBe(report);
   }

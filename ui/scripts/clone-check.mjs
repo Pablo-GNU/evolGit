@@ -380,18 +380,24 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.deepEqual(errors, []);
   });
 
-  await scenario("a host key the destination does not know shows the board's Clone result line", async () => {
+  await scenario("a host-key failure opens the confirmation over the Clone dialog and rejecting keeps it retryable", async () => {
     await openDialog();
-    await enter(ev, url, "git@git.example.test:hostkey/ssh-clone.git");
+    await enter(ev, url, "ssh://git@git.example.test:2222/hostkey/ssh-clone.git");
     await wait(ev, 120);
     await typeInto(path, "/demo/ssh-clone");
     await click(submit);
-    await waitFor(ev, (s) => document.querySelector(s).textContent.includes("host key"), "the host-key result line", result);
-    // The confirmation is T11's; this dialog says what happened and keeps the clone retryable, and nothing writes a
-    // key: no second dialog is opened and no known_hosts is touched from here.
-    assert.equal(await text(result), "The host key for git.example.test is not known by Linux.");
-    assert.equal(await ev(() => [...document.querySelectorAll("dialog:modal")].length), 1);
-    assert.equal(await ev(() => document.querySelector("#clone-stop").hidden), true);
+    await waitFor(ev, () => document.querySelector("#clone-host-key-dialog")?.matches(":modal"), "the host key confirmation");
+    // The screen and its decisions are ui/scripts/host-key-check.mjs; here the Clone flow keeps its own state.
+    assert.equal(await ev(() => document.querySelectorAll("dialog:modal").length), 2);
+    assert.match(await text(result), /^The host key for git\.example\.test:2222 is not known by Linux\.$/);
+    assert.equal(await ev((s) => document.querySelector(s).textContent, submit), "Try again");
+    await key("Escape");
+    await waitFor(ev, () => !document.querySelector("#clone-host-key-dialog").open, "Escape to reject");
+    assert.equal(await modalOpen(), true, "the Clone dialog stays open");
+    assert.equal(await active(), "#clone-submit", "focus returns to the Clone dialog");
+    assert.deepEqual(await ev((u, p) => [document.querySelector(u).value, document.querySelector(p).value], url, path),
+      ["ssh://git@git.example.test:2222/hostkey/ssh-clone.git", "/demo/ssh-clone"], "rejecting keeps every input");
+    assert.equal(await ev(() => document.querySelector("#clone-stop").hidden), true, "rejecting starts nothing");
     assert.deepEqual(errors, []);
   });
 

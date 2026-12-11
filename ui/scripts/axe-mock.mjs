@@ -210,9 +210,23 @@ const scenarios = [
     await until(ev, () => document.querySelector("#clone-result").textContent.trim() !== "" && document.querySelector("#clone-stop").hidden);
   }],
   ["Clone dialog, a host key the environment does not know", "", async (ev) => {
-    await cloneReady(ev, "git@git.example.test:hostkey/sample.git", "/demo/axe-clone");
+    await cloneReady(ev, "ssh://git@git.example.test:2222/hostkey/sample.git", "/demo/axe-clone");
     await click(ev, "#clone-submit");
-    await until(ev, () => document.querySelector("#clone-result").textContent.includes("host key"));
+    await until(ev, () => document.querySelector("#clone-host-key-dialog")?.matches(":modal"));
+  }],
+  ["Clone dialog, a changed host key that cannot be accepted", "", async (ev) => {
+    await cloneReady(ev, "ssh://git@git.example.test:2222/changedkey/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-host-key-dialog")?.matches(":modal"));
+  }],
+  ["Clone dialog, a host key whose known_hosts cannot be written", "", async (ev) => {
+    await cloneReady(ev, "ssh://git@readonly.example.invalid:2222/keywrite/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-host-key-dialog")?.matches(":modal"));
+    // The pointer guard opens with the dialog; a keyboard activation after the guard writes and fails.
+    await new Promise((r) => setTimeout(r, 700));
+    await ev(() => document.querySelector("#clone-host-key-accept").click());
+    await until(ev, () => document.querySelector("#clone-result").textContent.includes("could not be saved"));
   }],
   ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {    await environments(ev); await click(ev, "#wsl-show-tool");
     await rowHas(ev, "docker-desktop", "Managed by Docker Desktop");
