@@ -242,6 +242,8 @@ export function destinationView(input: DestinationInput): DestinationView {
 
   const ready = input.source.name !== undefined;
   const check = input.check;
+  const notEmpty = () => say([{ symbol: "alert", message: "Folder exists and is not empty · Nothing is overwritten." }],
+    false, slowNote(check, input.parentCheck));
   switch (check.state) {
     // The backend read the destination's origin remote and it is this clone: the board offers it instead of refusing
     // the folder, and the button opens it (T14). Nothing is cloned over what is already there.
@@ -252,8 +254,7 @@ export function destinationView(input: DestinationInput): DestinationView {
     case "alreadyOpen":
     case "worktree":
     case "subfolder":
-      return say([{ symbol: "alert", message: "Folder exists and is not empty · Nothing is overwritten." }],
-        false, slowNote(check, input.parentCheck));
+      return notEmpty();
     case "missingFolder": {
       const parent = input.parentCheck;
       if (!parent) return say([]);
@@ -264,8 +265,7 @@ export function destinationView(input: DestinationInput): DestinationView {
       return say(items, ready, slowNote(check, parent));
     }
     case "notARepository":
-      // The folder is there and is not a repository. Whether it is empty is not something the IPC answers; a clone
-      // into a folder with files is refused by the backend with the board's own sentence.
+      if (check.destinationNotEmpty) return notEmpty();
       return say([{ symbol: "check", message: "Destination available." }], ready, slowNote(check, input.parentCheck));
     default:
       // Every state of the IPC's answer is handled above; a state added later has nothing to say here yet.

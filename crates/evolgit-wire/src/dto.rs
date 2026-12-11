@@ -155,6 +155,12 @@ pub struct LocationCheckDto {
     /// The open repository the path is; present exactly for `alreadyOpen`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository_id: Option<String>,
+    /// The owning repository of a native linked worktree; `root` still names the selected checkout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_repository_root: Option<PathDto>,
+    /// A native Clone preview found an occupied destination that is not a repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination_not_empty: Option<bool>,
     /// Notes that do not change the state, such as the slow `/mnt/c` path; absent when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<WarningDto>,
@@ -173,6 +179,8 @@ impl LocationCheckDto {
             environment,
             root: Some(root),
             repository_id: None,
+            worktree_repository_root: None,
+            destination_not_empty: None,
             warnings,
         }
     }
@@ -189,6 +197,8 @@ impl LocationCheckDto {
             environment,
             root: Some(root),
             repository_id: Some(repository_id),
+            worktree_repository_root: None,
+            destination_not_empty: None,
             warnings,
         }
     }
@@ -204,6 +214,8 @@ impl LocationCheckDto {
             environment,
             root: Some(root),
             repository_id: None,
+            worktree_repository_root: None,
+            destination_not_empty: None,
             warnings,
         }
     }
@@ -221,6 +233,8 @@ impl LocationCheckDto {
             environment,
             root: None,
             repository_id: None,
+            worktree_repository_root: None,
+            destination_not_empty: None,
             warnings,
         }
     }

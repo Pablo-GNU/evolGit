@@ -73,6 +73,10 @@ export interface LocationCheckDto {
   environment: EnvironmentDto;
   root?: PathDto;
   repositoryId?: string;
+  // The owning repository of a linked worktree; root still names the selected checkout.
+  worktreeRepositoryRoot?: PathDto;
+  // A native Clone preview found a blocked destination that is not a repository.
+  destinationNotEmpty?: boolean;
   // Notes that do not change the state, such as the slow /mnt/c path; absent when there are none.
   warnings?: WarningDto[];
 }

@@ -182,6 +182,14 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     const existing = await typeInto(path, "C:\\demo\\main");
     assert.equal(existing.text, "Folder exists and is not empty · Nothing is overwritten.");
     assert.equal(existing.enabled, false);
+    const occupied = await typeInto(path, "C:\\demo\\notempty");
+    assert.deepEqual([occupied.text, occupied.enabled], ["Folder exists and is not empty · Nothing is overwritten.", false]);
+    await key("Escape");
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the dialog to close", dialog);
+    await openDialog();
+    const reopened = await state();
+    assert.deepEqual([reopened.text, reopened.enabled], [occupied.text, false]);
+
     const invalid = await typeInto(path, "C:\\dev\\inva<lid");
     assert.equal(invalid.text, "Enter an absolute Windows path without invalid characters.");
     assert.equal(invalid.enabled, false);
@@ -364,6 +372,8 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
       return [matchMedia("(prefers-reduced-motion: reduce)").matches, style.animationName, style.transitionDuration, bar.getAnimations().length];
     }), [true, "none", "0s", 0]);
     await waitFor(ev, () => document.querySelector("#clone-milestone").textContent !== "", "the first milestone");
+    await waitFor(ev, () => document.querySelector("#clone-phase").textContent.startsWith("Receiving objects · "),
+      "the first transfer's receiving caption");
     // Escape stops the clone it interrupts and never closes the dialog.
     await key("Escape");
     await waitFor(ev, (s) => document.querySelector(s).innerText.trim().startsWith("Clone stopped"), "Escape to stop the clone", result);
@@ -377,7 +387,14 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await text("#clone-operation-title"), "Clone result");
     // A stop is not a failure: the same clone can be started again at once, and Stop works the same second time.
     assert.equal(await ev((s) => document.querySelector(s).textContent, submit), "Clone");
-    await click(submit);
+    // Capture the second start synchronously, before the mock can deliver its first progress event.
+    assert.deepEqual(await ev((s, m) => {
+      document.querySelector(s).click();
+      const phase = document.querySelector("#clone-phase");
+      const meter = document.querySelector("#clone-meter");
+      return [phase.hidden, phase.textContent, meter.getAttribute("aria-valuenow"),
+        document.querySelector("#clone-fill").style.width, document.querySelector(m).textContent];
+    }, submit, milestone), [false, "", "0", "0%", ""]);
     await waitFor(ev, () => document.querySelector("#clone-stop").hidden === false, "the second run");
     await click("#clone-stop");
     await waitFor(ev, (s) => document.querySelector(s).innerText.trim().startsWith("Clone stopped"), "the stopped clone to settle", result);

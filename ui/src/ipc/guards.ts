@@ -162,6 +162,8 @@ const isLocationCheckShape = object<LocationCheckDto>({
   environment: isEnvironment,
   root: { optional: isPath },
   repositoryId: { optional: string },
+  worktreeRepositoryRoot: { optional: isPath },
+  destinationNotEmpty: { optional: boolean },
   warnings: { optional: arrayOf(isWarning) },
 });
 // The state decides what comes with it: a payload cannot claim a root, a tab or a distribution it does not have.
@@ -172,6 +174,8 @@ const isLocationCheck: Guard<LocationCheckDto> = (value): value is LocationCheck
   isLocationCheckShape(value) &&
   (value.root !== undefined) === findsRepository(value.state) &&
   (value.repositoryId !== undefined) === (value.state === "alreadyOpen") &&
+  (value.worktreeRepositoryRoot === undefined || value.state === "worktree") &&
+  (value.destinationNotEmpty === undefined || (value.state === "notARepository" && value.environment.kind === "native")) &&
   (value.state !== "distributionNotEnabled" || value.environment.kind === "wsl");
 
 const isFailedAgent = object<Extract<AgentStatusDto, { status: "failed" }>>({

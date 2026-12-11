@@ -922,6 +922,22 @@ fn location_check_fixture() {
             },
             vec![],
         ),
+        {
+            let mut linked = LocationCheckDto::found(
+                Worktree,
+                native(),
+                root(b"C:/Users/user/evolgit-t16/repo-wt"),
+                vec![],
+            );
+            linked.worktree_repository_root = Some(root(b"C:/Users/user/evolgit-t16/repo"));
+            linked
+        },
+        {
+            let mut occupied =
+                LocationCheckDto::without_repository(NotARepository, native(), vec![]);
+            occupied.destination_not_empty = Some(true);
+            occupied
+        },
     ];
     assert_fixture("location-check.json", answers);
 }

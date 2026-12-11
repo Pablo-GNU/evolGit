@@ -271,10 +271,19 @@ function checkedLocation(typed: string, url?: string): IpcResult<LocationCheckDt
   if (unc) return ok({ state: "ready", environment: { kind: "wsl", distro: unc.distro }, root: pathDto(folder), warnings });
   const environment = { kind: "native" as const };
   if (folder === "/demo/missing" || folder.startsWith("/demo/missing/")) return ok({ state: "missingFolder", environment, warnings });
-  if (folder === "/demo/worktree") return ok({ state: "worktree", environment, root: pathDto("/demo/main"), warnings });
+  if (folder === "/demo/worktree") {
+    return ok({
+      state: "worktree", environment, root: pathDto(folder), worktreeRepositoryRoot: pathDto("/demo/main"), warnings,
+    });
+  }
   if (folder.startsWith("/demo/main/")) return ok({ state: "subfolder", environment, root: pathDto("/demo/main"), warnings });
   const found = scenario(folder);
-  if (!found.ok) return ok({ state: "notARepository", environment, warnings });
+  if (!found.ok) {
+    return ok({
+      state: "notARepository", environment, warnings,
+      ...(url !== undefined && folder === "C:\\demo\\notempty" && { destinationNotEmpty: true }),
+    });
+  }
   return ok({ state: "ready", environment: found.value.repository.environment, root: found.value.repository.root, warnings });
 }
 

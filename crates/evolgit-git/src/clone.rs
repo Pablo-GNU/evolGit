@@ -606,7 +606,8 @@ impl CloneRunner {
         cancel: &CancelToken,
         mut on_event: impl FnMut(CloneEvent),
     ) -> Result<CloneOutcome, CloneError> {
-        let (destination, before) = self.destination_before(plan)?;
+        let destination = plan.destination();
+        let before = Self::destination_before(&destination)?;
         // The host key comes first: nothing is created on disk for a host this
         // environment has never trusted.
         if let Some(remote) = &plan.source.ssh {
@@ -687,32 +688,34 @@ impl CloneRunner {
         })
     }
 
-    /// The destination and how it was, refusing anything that is not an empty
-    /// directory. A symlink is not followed: it is something that existed before.
-    fn destination_before(&self, plan: &ClonePlan) -> Result<(PathBuf, Before), CloneError> {
-        let destination = plan.destination();
+    /// Read-only preview of the same destination guard used immediately before cloning.
+    pub fn check_destination(destination: &Path) -> Result<(), CloneError> {
+        Self::destination_before(destination).map(|_| ())
+    }
+
+    /// The destination's original state. A symlink is not followed; only an
+    /// absent path or an empty directory may be used for a clone.
+    fn destination_before(destination: &Path) -> Result<Before, CloneError> {
         let failed = |error: io::Error| CloneError::Destination {
-            path: destination.clone(),
+            path: destination.to_path_buf(),
             kind: error.kind(),
             message: error.to_string(),
         };
-        let metadata = match fs::symlink_metadata(&destination) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((destination, Before::Absent))
-            }
+        let metadata = match fs::symlink_metadata(destination) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Before::Absent),
             Err(error) => return Err(failed(error)),
             Ok(metadata) => metadata,
         };
         if metadata.is_dir() {
-            let mut entries = fs::read_dir(&destination).map_err(failed)?;
+            let mut entries = fs::read_dir(destination).map_err(failed)?;
             match entries.next() {
-                None => return Ok((destination, Before::Empty)),
+                None => return Ok(Before::Empty),
                 Some(Err(error)) => return Err(failed(error)),
                 Some(Ok(_)) => {}
             }
         }
         Err(CloneError::Plan(ClonePlanError::DestinationExists {
-            path: destination,
+            path: destination.to_path_buf(),
         }))
     }
 }

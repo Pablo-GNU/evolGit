@@ -343,8 +343,9 @@ export function createCloneDialog(deps: CloneDialogDeps) {
       : environmentLabel(selected, destinationParts(path.value, selected).resolved);
     operation.hidden = false;
     renderItems(result, []);
-    setRunning(true);
+    phase.textContent = "";
     setMeter(0);
+    setRunning(true);
     stop.focus({ preventScroll: true });
     const started = await deps.api.clone(plan, (event) => {
       if (event.event === "phase") renderPhase(event);

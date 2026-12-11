@@ -163,14 +163,16 @@ function found(check: LocationCheckDto): { items: StatusItem[]; enabled: boolean
       return { items: [{ symbol: "check", message: "Ready to open" }], enabled: true, label: "Open" };
     case "alreadyOpen":
       return { items: [{ symbol: "check", message: "Already open" }], enabled: true, label: "Go to tab" };
-    case "worktree":
+    case "worktree": {
+      const repository = check.worktreeRepositoryRoot ?? check.root;
       return {
         items: [{
           symbol: "info",
-          message: `Worktree of ${directoryName(check.root?.display ?? "")} · opens the repository with this worktree selected`,
+          message: `Worktree of ${directoryName(repository?.display ?? "")} · opens the repository with this worktree selected`,
         }],
         enabled: true, label: "Open",
       };
+    }
     case "subfolder": {
       const items: StatusItem[] = [{ symbol: "check", message: "Ready to open" }];
       if (check.root) items.push({ symbol: "info", message: `Repository root: ${check.root.display}` });

@@ -9,7 +9,6 @@ import {
 } from "./open-dialog";
 
 const recent = Array.from(recentFixtures, parseRecentRepositoryDto);
-const checks = Array.from(checkFixtures, parseLocationCheckDto);
 const open: RepositoryDto = parseRepositoryDto(repositoryFixture);
 
 // Local calendar times, so the texts do not depend on the machine's time zone.
@@ -173,6 +172,17 @@ it("answers every state of the board's validation with its own words and button"
     });
 });
 
+it("names the owning Windows repository, not the linked checkout Git reports as root", () => {
+  const linked = {
+    ...check("worktree", { root: path("C:/Users/user/evolgit-t16/repo-wt") }),
+    worktreeRepositoryRoot: path("C:/Users/user/evolgit-t16/repo"),
+  };
+  expect(validationView({ typed: "C:\\Users\\user\\evolgit-t16\\repo-wt", check: linked })).toEqual({
+    items: [{ symbol: "info", message: "Worktree of repo · opens the repository with this worktree selected" }],
+    enabled: true, label: "Open",
+  });
+});
+
 it("keeps the board's slow-path note without changing the answer", () => {
   const slow = check("ready", { warnings: [{ code: "slow_windows_mount" }] });
   expect(validationView({ typed: "/mnt/c/src/repo", check: slow }).items).toEqual([
@@ -190,12 +200,14 @@ it("keeps the board's slow-path note without changing the answer", () => {
 });
 
 it("reads the fixture answers as the board's four openable states", () => {
-  const states = checks.map((entry) => validationView({ typed: "/fixture", check: entry }));
+  const states = checkFixtures.map((entry) => validationView({ typed: "/fixture", check: parseLocationCheckDto(entry) }));
   expect(states.map((view) => [view.label, view.enabled])).toEqual([
     ["Open", true], ["Go to tab", true], ["Open", true], ["Open", true], ["Open", true], ["Open", false], ["Open", false],
-    ["Open", false],
+    ["Open", false], ["Open", true], ["Open", false],
   ]);
   expect(states[2]?.items[0]?.message).toBe("Worktree of topic · opens the repository with this worktree selected");
+  expect(states[8]?.items[0]?.message).toBe("Worktree of repo · opens the repository with this worktree selected");
+  expect(states[9]?.items[0]?.message).toBe("Not a Git repository.");
   expect(states[3]?.items[1]?.message).toBe("Repository root: /home/user/work/parser");
   // Open's check carries no URL, so it never answers Already cloned; the case is here so the switch stays total (T14).
   expect(states[4]?.items[0]?.message).toBe("Already cloned here");

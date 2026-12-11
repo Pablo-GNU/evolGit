@@ -249,11 +249,24 @@ impl RepositoryService {
         Ok(path)
     }
 
+    fn read_worktrees(&self, repo: &Repository) -> Result<Vec<Worktree>, CoreError> {
+        let output = self.runner.worktree_list(native_git_path(&repo.root)?)?;
+        parse_worktree_list(&output.stdout).map_err(CoreError::ParseWorktrees)
+    }
+
+    /// The owning repository's primary checkout (or bare directory). Git lists
+    /// it first, even when the path we opened is a linked worktree.
+    pub fn primary_worktree_path(&self, repo: &Repository) -> Result<Option<GitPath>, CoreError> {
+        Ok(self
+            .read_worktrees(repo)?
+            .first()
+            .map(|worktree| normalize_git_path(worktree.path.as_bytes())))
+    }
+
     /// Lists Git's worktree records and checks whether each directory exists.
     pub fn list_worktrees(&self, repo: &Repository) -> Result<Vec<WorktreeEntry>, CoreError> {
-        let output = self.runner.worktree_list(native_git_path(&repo.root)?)?;
-        let worktrees = parse_worktree_list(&output.stdout).map_err(CoreError::ParseWorktrees)?;
-        Ok(worktrees
+        Ok(self
+            .read_worktrees(repo)?
             .into_iter()
             .map(|mut worktree| {
                 worktree.path = normalize_git_path(worktree.path.as_bytes());

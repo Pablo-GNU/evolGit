@@ -75,5 +75,26 @@
       "kind": "wsl"
     },
     "state": "distributionNotEnabled"
+  },
+  {
+    "environment": {
+      "kind": "native"
+    },
+    "root": {
+      "display": "C:/Users/user/evolgit-t16/repo-wt",
+      "raw": "QzovVXNlcnMvdXNlci9ldm9sZ2l0LXQxNi9yZXBvLXd0"
+    },
+    "state": "worktree",
+    "worktreeRepositoryRoot": {
+      "display": "C:/Users/user/evolgit-t16/repo",
+      "raw": "QzovVXNlcnMvdXNlci9ldm9sZ2l0LXQxNi9yZXBv"
+    }
+  },
+  {
+    "destinationNotEmpty": true,
+    "environment": {
+      "kind": "native"
+    },
+    "state": "notARepository"
   }
 ]

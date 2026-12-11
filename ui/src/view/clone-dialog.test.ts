@@ -98,6 +98,15 @@ it("splits a destination into the folder Git runs in and the one folder it creat
   expect(destinationParts("C:\\", { kind: "native" }).absolute).toBe(true);
 });
 
+it("refuses a non-empty Windows destination even when it is not a repository", () => {
+  const occupied = { ...check("notARepository"), destinationNotEmpty: true };
+  expect(destinationView(input({ typed: "C:\\Users\\user\\evolgit-t16\\notempty", check: occupied })))
+    .toMatchObject({
+      items: [{ symbol: "alert", message: "Folder exists and is not empty · Nothing is overwritten." }],
+      enabled: false, label: "Clone", alreadyCloned: false,
+    });
+});
+
 it("speaks every destination state of the board, and only enables a clone it can describe", () => {
   const ready = destinationView(input({ check: check("notARepository") }));
   expect(ready.items).toEqual([{ symbol: "check", message: "Destination available." }]);

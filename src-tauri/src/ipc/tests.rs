@@ -111,6 +111,17 @@ pub(super) fn path_string(path: &Path) -> String {
     path.to_str().unwrap().into()
 }
 
+/// A forward-slash UNC spelling routes natively with Host::Windows and still
+/// reaches the disposable native filesystem when the test runs on Linux.
+pub(super) fn path_for_windows_host(path: &Path) -> String {
+    let path = path_string(path);
+    if cfg!(unix) {
+        format!("/{path}")
+    } else {
+        path
+    }
+}
+
 pub(super) fn assert_code<T: std::fmt::Debug>(result: Result<T, IpcError>, expected: &str) {
     let value = serde_json::to_value(result.unwrap_err()).unwrap();
     assert_eq!(value["code"], expected);
@@ -655,6 +666,92 @@ fn a_location_check_answers_every_native_state_without_opening_anything() {
     );
     assert_code(list_worktrees(&state, "r2".into()), "unknown_repository");
     assert_eq!(recent_repositories(&state).len(), 1);
+}
+
+#[test]
+fn windows_native_clone_preview_distinguishes_nonempty_and_empty_plain_folders() {
+    let temp = TempDir::new();
+    let state = AppState::default()
+        .with_host(Host::Windows)
+        .with_recent(RecentStore::in_directory(temp.0.join("app data")));
+    let empty = temp.0.join("empty");
+    let notempty = temp.0.join("notempty");
+    fs::create_dir(&empty).unwrap();
+    fs::create_dir(&notempty).unwrap();
+    let keep = notempty.join("keep.txt");
+    fs::write(&keep, b"keep me\r\n").unwrap();
+
+    let open_answer =
+        serde_json::json!({ "state": "notARepository", "environment": { "kind": "native" } });
+    let clone_answer = check_location(
+        &state,
+        path_for_windows_host(&notempty),
+        Some("https://git.example.test/owner/repo.git".into()),
+    )
+    .unwrap();
+    let open = check_location(&state, path_for_windows_host(&notempty), None).unwrap();
+    assert_eq!(serde_json::to_value(open).unwrap(), open_answer);
+    let empty = check_location(
+        &state,
+        path_for_windows_host(&empty),
+        Some("https://git.example.test/owner/repo.git".into()),
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_value(empty).unwrap(), open_answer);
+    assert_eq!(fs::read(&keep).unwrap(), b"keep me\r\n");
+    assert_eq!(fs::read_dir(&notempty).unwrap().count(), 1);
+    assert_code(list_worktrees(&state, "r1".into()), "unknown_repository");
+    assert!(recent_repositories(&state).is_empty());
+    assert_eq!(
+        serde_json::to_value(clone_answer).unwrap(),
+        serde_json::json!({
+            "state": "notARepository", "environment": { "kind": "native" }, "destinationNotEmpty": true
+        })
+    );
+}
+
+#[test]
+fn windows_native_open_names_the_owning_repository_but_selects_the_linked_worktree() {
+    let temp = TempDir::new();
+    let state = AppState::default()
+        .with_host(Host::Windows)
+        .with_recent(RecentStore::in_directory(temp.0.join("app data")));
+    let main = temp.committed_repo();
+    let topic = temp.0.join("repo-wt");
+    git(&main, &["worktree", "add", "-b", "topic", "../repo-wt"]);
+    let before = git_output(&main, &["worktree", "list", "--porcelain"]);
+
+    let primary = check_location(&state, path_for_windows_host(&main), None).unwrap();
+    let linked = check_location(&state, path_for_windows_host(&topic), None).unwrap();
+    assert_eq!(linked.state, LocationCheckStateDto::Worktree);
+    assert_eq!(linked.environment, EnvironmentDto::Native);
+    assert!(linked.repository_id.is_none());
+    assert_ne!(linked.root, primary.root);
+    assert_code(list_worktrees(&state, "r1".into()), "unknown_repository");
+    assert!(recent_repositories(&state).is_empty());
+
+    let opened = open_repository(&state, path_for_windows_host(&topic))
+        .unwrap()
+        .repository;
+    assert_eq!(linked.root.as_ref(), Some(&opened.root));
+    let worktrees = list_worktrees(&state, opened.id).unwrap();
+    let selected: Vec<_> = worktrees
+        .iter()
+        .filter(|item| item.is_selected_root)
+        .collect();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].path, opened.root);
+    let after = git_output(&main, &["worktree", "list", "--porcelain"]);
+    assert!(before.status.success());
+    assert_eq!(
+        (after.status, after.stdout, after.stderr),
+        (before.status, before.stdout, before.stderr)
+    );
+
+    assert_eq!(
+        serde_json::to_value(linked).unwrap()["worktreeRepositoryRoot"],
+        serde_json::to_value(primary.root.unwrap()).unwrap()
+    );
 }
 
 #[test]

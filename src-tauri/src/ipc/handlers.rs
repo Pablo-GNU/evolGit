@@ -9,7 +9,7 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
@@ -22,7 +22,7 @@ use evolgit_core::{
     classify_location_on, parse_input_path, route_location_on, warnings as location_warnings, Host,
     LocationCheck, LocationKind, Repository, RepositoryKind, RepositoryService, Route,
 };
-use evolgit_git::{CloneRunner, SshHostKeys};
+use evolgit_git::{CloneError, ClonePlanError, CloneRunner, SshHostKeys};
 use evolgit_wire::{
     base64::decode,
     dto::PathStateDto,
@@ -498,8 +498,9 @@ fn close_agent_handle(client: &AgentClient, remote: &RepositoryHandle) -> Result
 ///
 /// `url` is the Clone dialog's source URL (`T14`). With it, a destination that
 /// already holds the clone of that URL answers `alreadyCloned`, and the app opens
-/// the clone that is there instead of cloning over it. Open's own check carries no
-/// URL: it reads no remote and answers exactly what it answered before.
+/// the clone that is there instead of cloning over it. For a plain native
+/// destination, the clone guard checks whether the path is available. Open
+/// carries no URL and neither reads remotes nor checks destination occupancy.
 pub fn check_location(
     state: &AppState,
     path: String,
@@ -632,7 +633,15 @@ fn checked_by_the_host(
             if let Some(found) = already_cloned(state, &repository, url, warnings())? {
                 return Ok(found);
             }
-            Checked::of_repository(environment, &repository, true, warnings()).answer(state)?
+            let mut answer =
+                Checked::of_repository(environment, &repository, true, warnings()).answer(state)?;
+            if url.is_none() && answer.state == LocationCheckStateDto::Worktree {
+                answer.worktree_repository_root = state
+                    .service
+                    .primary_worktree_path(&repository)?
+                    .map(PathDto::from);
+            }
+            answer
         }
         LocationCheck::Subfolder(repository) => {
             Checked::of_repository(environment, &repository, false, warnings()).answer(state)?
@@ -642,11 +651,23 @@ fn checked_by_the_host(
             environment,
             warnings(),
         ),
-        LocationCheck::NotARepository => LocationCheckDto::without_repository(
-            LocationCheckStateDto::NotARepository,
-            environment,
-            warnings(),
-        ),
+        LocationCheck::NotARepository => {
+            let mut answer = LocationCheckDto::without_repository(
+                LocationCheckStateDto::NotARepository,
+                environment,
+                warnings(),
+            );
+            if url.is_some() {
+                match CloneRunner::check_destination(Path::new(path)) {
+                    Ok(()) => {}
+                    Err(CloneError::Plan(ClonePlanError::DestinationExists { .. })) => {
+                        answer.destination_not_empty = Some(true);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            answer
+        }
     })
 }
 

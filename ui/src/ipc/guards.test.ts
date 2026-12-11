@@ -81,7 +81,8 @@ describe("Rust IPC fixtures", () => {
   });
 
   it("covers every location check state and carries the data of each one", () => {
-    const byState = Object.fromEntries(locationChecks.map((entry) => [entry.state, entry]));
+    const baseChecks = locationChecks.filter((entry) => !entry.worktreeRepositoryRoot && !entry.destinationNotEmpty);
+    const byState = Object.fromEntries(baseChecks.map((entry) => [entry.state, entry]));
     expect(new Set(locationChecks.map((entry) => entry.state))).toEqual(new Set([
       "ready", "alreadyOpen", "worktree", "subfolder", "alreadyCloned", "notARepository", "missingFolder",
       "distributionNotEnabled",
@@ -107,6 +108,19 @@ describe("Rust IPC fixtures", () => {
     // The slow /mnt/c path comes with the state, not instead of it.
     expect(byState.missingFolder?.warnings).toEqual([{ code: "slow_windows_mount" }]);
     expect(byState.distributionNotEnabled?.environment).toEqual({ kind: "wsl", distro: "Ubuntu-24.04" });
+  });
+
+  it("rejects occupancy and owning-root fields of the wrong type or on the wrong state", () => {
+    const linked = locationChecks.find((entry) => entry.worktreeRepositoryRoot !== undefined)!;
+    const occupied = locationChecks.find((entry) => entry.destinationNotEmpty !== undefined)!;
+    for (const invalid of [
+      { ...linked, state: "ready" },
+      { ...linked, worktreeRepositoryRoot: "repo" },
+      { ...occupied, state: "missingFolder" },
+      { ...occupied, destinationNotEmpty: "true" },
+    ]) {
+      expect(() => parseLocationCheckDto(invalid)).toThrow("Invalid IPC payload: LocationCheckDto");
+    }
   });
 
   it.each(environments)("accepts environment $name", (fixture) => {

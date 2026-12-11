@@ -24,7 +24,9 @@ use super::{
         CloneStartedDto, DestinationAfterDto, EnvironmentDto, OpenOutcomeDto, SshKeyDto,
     },
     handlers::{close_repository, open_repository, AppState},
-    tests::{assert_code, git, path_string, scripts::write_executable, TempDir},
+    tests::{
+        assert_code, git, path_for_windows_host, path_string, scripts::write_executable, TempDir,
+    },
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -834,7 +836,17 @@ fn a_missing_parent_spelled_with_a_dot_dot_is_the_running_destination() {
 #[test]
 fn a_destination_that_is_not_empty_is_refused_and_nothing_is_overwritten() {
     let fixture = Fixture::new();
-    let state = fixture.real_git_state();
+    // An injected Windows native route and a program that cannot start:
+    // the filesystem guard must refuse the plan before any Git output.
+    let state = Arc::new(
+        fixture.with_recent(
+            AppState::default()
+                .with_host(Host::Windows)
+                .with_clone_runner(
+                    CloneRunner::new().with_program(fixture.temp.0.join("git-never")),
+                ),
+        ),
+    );
     let destination = fixture.parent.join("repo");
     fs::create_dir(&destination).unwrap();
     fs::write(destination.join("keep.txt"), "keep\n").unwrap();
@@ -842,15 +854,16 @@ fn a_destination_that_is_not_empty_is_refused_and_nothing_is_overwritten() {
     let (_, receiver) = fixture
         .start(
             &state,
-            fixture.plan("https://git.example.invalid/owner/repo.git", "repo"),
+            ClonePlanDto {
+                parent: path_for_windows_host(&fixture.parent),
+                ..fixture.plan("https://git.example.invalid/owner/repo.git", "repo")
+            },
         )
         .unwrap();
-    let (_, result) = finish(&receiver);
+    let (events, result) = finish(&receiver);
+    assert!(events.is_empty());
     assert_eq!(error_code(&result), "clone_destination_not_empty");
-    assert_eq!(
-        fs::read_to_string(destination.join("keep.txt")).unwrap(),
-        "keep\n"
-    );
+    assert_eq!(fs::read(destination.join("keep.txt")).unwrap(), b"keep\n");
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
 }
 
