@@ -71,6 +71,17 @@ it("carries exactly the key the report presented in the environment it named", (
   expect(hostKeyView({ ...unknown!, keys: [] }).canAccept).toBe(false);
 });
 
+it("shows and accepts only the first of the two fixture keys", () => {
+  expect(unknown!.keys.length).toBe(2);
+  const [first, second] = unknown!.keys;
+  expect([...new Set(JSON.stringify(hostKeyView(unknown!)).match(/SHA256:[A-Za-z0-9+/]{43}/g))])
+    .toEqual([first!.fingerprintSha256]);
+  expect(JSON.stringify(hostKeyView(unknown!))).not.toContain(second!.fingerprintSha256);
+  expect(hostKeyRequest(unknown!)).toEqual({ environment: unknown!.environment, host: unknown!.host,
+    port: unknown!.port, keyType: first!.keyType, fingerprintSha256: first!.fingerprintSha256 });
+  expect(hostKeyRequest(changed!)).toBeUndefined();
+});
+
 it("names a key type the way the board does and reports a refused write in the Clone dialog's words", () => {
   expect(algorithmName("ssh-ed25519")).toBe("ED25519");
   expect(algorithmName("rsa-sha2-512")).toBe("RSA");

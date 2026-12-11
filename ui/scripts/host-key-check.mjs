@@ -9,6 +9,9 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { inChrome } from "../../tests/design/lib/browser.mjs";
 import { enter, renderedControlIssues, wait, waitFor } from "../../tests/design/lib/helpers.mjs";
+import {
+  assertPoliteAnnouncements, clearLiveRegions, installLiveRegions, readLiveRegions,
+} from "../../tests/design/lib/live-regions.mjs";
 
 const page = resolve("ui/dist-mock/index.html");
 assert.ok(existsSync(page), "run `pnpm --dir ui build:mock` first");
@@ -48,6 +51,12 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await waitFor(ev, (s) => !document.querySelector(s).disabled, "the destination to be ready", submit);
     await click(submit);
     await waitHostKey();
+  };
+  // The polite publications under test, as the board's own live-region assertions read them (once each, in order).
+  const polite = async (id, expected, label) => {
+    const entries = (await readLiveRegions(ev)).filter((entry) => entry.id === id);
+    assertPoliteAnnouncements(entries, expected, label);
+    return entries;
   };
 
   const scenario = async (label, test, { width = 1440, height = 900, theme = "evolgit" } = {}) => {
@@ -182,6 +191,112 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await modalOpen(dialog), true);
     await key("Escape");
     await waitFor(ev, () => !document.querySelector("#clone-repository-dialog").open, "Escape to close the Clone dialog");
+    assert.deepEqual(errors, []);
+  });
+
+  await scenario("a changed host key accepts nothing from a click, a submit or a focused Accept", async () => {
+    await sshHostKey("ssh://git@git.example.test:2222/changedkey/ssh-clone.git");
+    const unchanged = await text(result);
+    assert.equal(unchanged, "The host key for git.example.test:2222 is changed by Linux.");
+    assert.equal(await ev(() => document.querySelector("#clone-stop").hidden), true, "nothing is cloned before the decision");
+    // Every route to the acceptance the screen does not render: a programmatic click, a pointer click, the form's own
+    // requestSubmit, a dispatched submit event and a focus on the button that is not there.
+    await click(accept);
+    await pointerClick(accept);
+    await ev((s) => document.querySelector(s).requestSubmit(), "#clone-host-key-form");
+    await ev((s) => document.querySelector(s)
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })), "#clone-host-key-form");
+    await ev((s) => document.querySelector(s).focus(), accept);
+    await wait(ev, 200);
+    assert.equal(await hostKeyOpen(), true, "the changed-key confirmation stays open");
+    assert.equal(await text("#clone-host-key-title"), "Host key changed");
+    assert.equal(await text(result), unchanged, "nothing was written for the changed key");
+    assert.equal(await ev(() => document.querySelector("#clone-stop").hidden), true, "no clone starts");
+    assert.equal(await ev(() => document.querySelector("#clone-milestone").textContent), "", "nothing is announced as accepted");
+    // After the cooldown Try again reopens the same changed key, so nothing was accepted in between.
+    await guardOver();
+    await click(submit);
+    await waitHostKey("the changed-key confirmation after Try again");
+    assert.equal(await text("#clone-host-key-title"), "Host key changed");
+    assert.deepEqual(errors, []);
+  });
+
+  await scenario("a closed confirmation writes nothing and Try again respects the clone cooldown", async () => {
+    await sshHostKey("ssh://git@git.example.test:2222/hostkey/ssh-clone.git");
+    const unchanged = await text(result);
+    assert.equal(unchanged, "The host key for git.example.test:2222 is not known by Linux.");
+    // A programmatic close takes no decision: the key stays untrusted and the failed clone stays as it was.
+    await ev((s) => document.querySelector(s).close(), hostKey);
+    assert.equal(await hostKeyOpen(), false, "the confirmation is closed");
+    assert.equal(await modalOpen(dialog), true, "the Clone dialog stays open underneath");
+    // Losing the window's focus and hiding the page are not an acceptance either.
+    await ev(() => {
+      window.dispatchEvent(new Event("blur"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    // A synthetic submit on the closed form accepts nothing: the report went with the close.
+    await ev((s) => document.querySelector(s).requestSubmit(), "#clone-host-key-form");
+    await ev((s) => document.querySelector(s)
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })), "#clone-host-key-form");
+    await pointerClick(accept);
+    // Try again inside the clone cooldown is ignored, and the closed form still accepts nothing after it.
+    await click(submit);
+    await wait(ev, 150);
+    assert.equal(await hostKeyOpen(), false, "the cooldown ignores Try again");
+    await guardOver();
+    await ev((s) => document.querySelector(s).requestSubmit(), "#clone-host-key-form");
+    await wait(ev, 200);
+    assert.equal(await hostKeyOpen(), false, "a closed confirmation does not reopen by itself");
+    assert.equal(await text(result), unchanged, "the closed form accepted no key");
+    assert.equal(await ev(() => document.querySelector("#clone-stop").hidden), true, "nothing was cloned");
+    assert.equal(await ev(() => document.querySelector("#clone-milestone").textContent), "", "nothing is announced as accepted");
+    // The confirmation reopens with the same untrusted key: nothing was written by any of the routes above.
+    await click(submit);
+    await waitHostKey("the confirmation after the cooldown");
+    assert.equal(await text("#clone-host-key-title"), "Confirm host key");
+    assert.deepEqual(errors, []);
+  });
+
+  await scenario("Escape during the write is answered politely and lets the write finish", async () => {
+    await sshHostKey("ssh://git@git.example.test:2222/hostkey/ssh-clone.git");
+    await guardOver();
+    // Escape reaches the dialog as its cancel event; the acceptance is already being written, so the screen says what
+    // happens instead of dropping the press silently (D11: an acceptance is never undone by a later key).
+    const during = await ev((acceptSelector, hostKeySelector) => {
+      const button = document.querySelector(acceptSelector);
+      const region = document.querySelector("#clone-host-key-announcement");
+      button.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true }));
+      const writing = button.disabled;
+      document.querySelector(hostKeySelector).dispatchEvent(new Event("cancel", { cancelable: true }));
+      return {
+        writing, open: document.querySelector(hostKeySelector).open, note: region.textContent,
+        role: region.getAttribute("role"),
+      };
+    }, accept, hostKey);
+    assert.equal(during.writing, true, "the acceptance was in flight when Escape arrived");
+    assert.equal(during.open, true, "Escape does not abandon a write in flight");
+    assert.equal(during.note, "Saving the host key · The confirmation closes when the write finishes.");
+    assert.equal(during.role, "status", "the note is polite");
+    // The write finishes, the confirmation closes and the clone it retried runs to its end.
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the accepted confirmation", hostKey);
+    await waitFor(ev, (s) => !document.querySelector(s).open, "the retried clone to finish", dialog);
+    await waitFor(ev, () => document.querySelector("#status")?.textContent === "Cloned ssh-clone to /demo/ssh-clone",
+      "the clone announcement");
+    assert.deepEqual(errors, []);
+  });
+
+  await scenario("the confirmation and its rejection are announced politely, once each", async () => {
+    await installLiveRegions(ev);
+    await clearLiveRegions(ev);
+    await sshHostKey("ssh://git@git.example.test:2222/hostkey/ssh-clone.git");
+    assert.equal((await polite("clone-host-key-announcement",
+      ["Confirm the host key for git.example.test:2222 · Reject keeps the key untrusted."], "the confirmation")).length, 1);
+    // Escape rejects: the Clone dialog publishes the refusal once, politely, and the clone stays retryable.
+    await clearLiveRegions(ev);
+    await key("Escape");
+    await waitFor(ev, () => !document.querySelector("#clone-host-key-dialog").open, "Escape to reject");
+    assert.equal((await polite("clone-milestone", ["Host key rejected · The clone was not retried."], "the rejection")).length, 1);
+    assert.equal(await text(result), "The host key for git.example.test:2222 is not known by Linux.");
     assert.deepEqual(errors, []);
   });
 

@@ -111,6 +111,22 @@ it("refuses a fingerprint the server does not present", async () => {
   expect(value).toMatchObject({ outcome: "refused", code: "clone_host_key_fingerprint_mismatch" });
 });
 
+it("refuses an acceptance whose key type is not the one the server presents", async () => {
+  // The screen shows ED25519 for this key: an acceptance claiming another type is not the key the server presented,
+  // so the mock refuses it exactly as the backend refuses a (key type, fingerprint) pair it did not present.
+  const refused = await mock.acceptHostKey({
+    environment: { kind: "native" }, host: "git.example.invalid", port: 22,
+    keyType: "ssh-rsa", fingerprintSha256: FINGERPRINT,
+  });
+  const value: AcceptHostKeyDto | undefined = refused.ok ? refused.value : undefined;
+  expect(value).toMatchObject({ outcome: "refused", code: "clone_host_key_fingerprint_mismatch" });
+  // The same key with the type the server presents is still written, so the refusal is about the key type.
+  expect(await mock.acceptHostKey({
+    environment: { kind: "native" }, host: "git.example.invalid", port: 22,
+    keyType: "ssh-ed25519", fingerprintSha256: FINGERPRINT,
+  })).toEqual({ ok: true, value: { outcome: "written", path: expect.anything() } });
+});
+
 it("keeps every input of a refused clone and its typed failure", async () => {
   const auth = await cloned(plan("https://git.example.invalid/auth/parser.git"));
   expect(auth.result).toMatchObject({

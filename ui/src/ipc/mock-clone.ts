@@ -62,6 +62,13 @@ function report(state: "unknown" | "changed", host: string, port: number, tools:
 // The host keys the confirmation accepted in this session, by `host:port`.
 const accepted = new Set<string>();
 
+// The key type and fingerprint each stand-in server key presents: an acceptance carries both, and only the pair the
+// server presents is written (the backend refuses a pair it did not present, never a fingerprint alone).
+const PRESENTED_KEY_TYPES: Record<string, string> = {
+  [FINGERPRINT]: "ssh-ed25519",
+  [CHANGED_FINGERPRINT]: "ssh-rsa",
+};
+
 // Tests: forgets what was accepted, so each test starts from the mock's own scenarios.
 export function resetMockClone(): void {
   accepted.clear();
@@ -181,8 +188,8 @@ export function cancelMockClone(operationId: string): boolean {
   return true;
 }
 
-// The answer of the confirmation: a key that is shown is written once, a changed key is never accepted, and a
-// fingerprint the server does not present is refused.
+// The answer of the confirmation: a key that is shown is written once, a changed key is never accepted, and a pair
+// of key type and fingerprint the server does not present is refused.
 export function mockAcceptHostKey(request: AcceptHostKeyRequest, tools: MockCloneTools): AcceptHostKeyDto {
   const refused = (code: string): AcceptHostKeyDto => {
     const error = tools.errorFor(code);
@@ -191,8 +198,9 @@ export function mockAcceptHostKey(request: AcceptHostKeyRequest, tools: MockClon
   if (request.environment.kind !== "native") return refused("clone_in_distribution_unavailable");
   const host = sshHostOf(`ssh://${request.host}:${request.port}/`);
   if (!host || host.host !== request.host || host.port !== request.port) return refused("clone_host_key_check_failed");
-  const shown = request.fingerprintSha256 === FINGERPRINT || request.fingerprintSha256 === CHANGED_FINGERPRINT;
-  if (!shown) return refused("clone_host_key_fingerprint_mismatch");
+  const presented = PRESENTED_KEY_TYPES[request.fingerprintSha256];
+  if (presented === undefined) return refused("clone_host_key_fingerprint_mismatch");
+  if (presented !== request.keyType) return refused("clone_host_key_fingerprint_mismatch");
   if (request.fingerprintSha256 === CHANGED_FINGERPRINT) return refused("clone_host_key_changed");
   // This host models a known_hosts file that cannot be written: nothing is trusted, so a retry asks again.
   if (request.host === READ_ONLY_HOST) return refused("clone_host_key_write_failed");

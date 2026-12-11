@@ -77,6 +77,8 @@ export function createHostKeyDialog(deps: HostKeyDialogDeps) {
 
   function close() {
     opener = undefined;
+    // The report goes with the screen: a closed confirmation can no longer carry the key it showed.
+    report = undefined;
     if (element.open) element.close();
   }
 
@@ -90,7 +92,8 @@ export function createHostKeyDialog(deps: HostKeyDialogDeps) {
   }
 
   async function acceptKey() {
-    if (busy || !report) return;
+    // A closed confirmation (or one whose report is gone) accepts nothing, so a stale or synthetic submit cannot write.
+    if (busy || !report || !element.open) return;
     const shown = report;
     const request = hostKeyRequest(shown);
     if (request === undefined) return;
@@ -132,6 +135,11 @@ export function createHostKeyDialog(deps: HostKeyDialogDeps) {
   });
   element.addEventListener("cancel", (event) => {
     event.preventDefault();
+    // Escape while the key is being written cannot unwrite it: the write finishes and the screen says so (D11).
+    if (busy) {
+      announcement.textContent = "Saving the host key · The confirmation closes when the write finishes.";
+      return;
+    }
     rejectKey();
   });
 
