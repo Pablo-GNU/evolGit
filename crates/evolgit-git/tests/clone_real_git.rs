@@ -11,6 +11,8 @@ use evolgit_git::{
     CancelToken, CloneError, CloneEvent, CloneOutcome, ClonePhase, ClonePlan, ClonePlanError,
     CloneRunner, CloneStatus, DestinationAfter,
 };
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -295,9 +297,12 @@ fn clones_through_git_daemon_when_it_is_available() {
 /// gone when it does: nothing of it is left serving that base path on this machine.
 /// Nine `git-daemon` processes of this test survived their runs on 2026-12-11, some
 /// for 17 hours, re-parented to the user's init.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn the_daemon_of_this_harness_does_not_outlive_its_test() {
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
     let temp = TempDir::new();
     source_repo(&temp.0);
     let base = format!("--base-path={}", temp.0.display());
@@ -305,16 +310,43 @@ fn the_daemon_of_this_harness_does_not_outlive_its_test() {
         eprintln!("git daemon is not available here: the daemon lifetime is not verified");
         return;
     };
-    // Running, and what the scan sees is the daemon this harness holds.
-    let running = processes_running(&base);
-    assert!(
-        running.iter().any(|process| process.contains("git-daemon")),
-        "{running:?}"
-    );
+    let pgid = daemon.child.id();
+
+    // Keep an idle connection open until its worker has been observed and cleanup
+    // has run. The readiness connection closes too soon to exercise this reliably.
+    let connection = TcpStream::connect(("127.0.0.1", daemon.port)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let running = processes_running(&base, None);
+        if running
+            .iter()
+            .any(|process| process.split_whitespace().any(|arg| arg == "--serve"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no --serve worker: {running:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // A daemon with a longer base path must not count as a survivor.
+    let other_base = temp.0.join("other daemon");
+    fs::create_dir(&other_base).unwrap();
+    let other = start_daemon(&other_base).unwrap();
     drop(daemon);
-    // Gone: nothing of it serves this base path, so nothing of it lives on.
-    let left = processes_running(&base);
-    assert!(left.is_empty(), "the daemon outlived its test: {left:?}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let left = processes_running(&base, Some(pgid));
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the daemon outlived its test: {left:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(connection);
+    drop(other);
 }
 
 /// The `git-daemon` program of this machine's Git, or `None` when it has none. This
@@ -333,12 +365,14 @@ fn git_daemon_program() -> Option<PathBuf> {
 
 /// A `git daemon` serving `root` on a free loopback port, or `None` when this
 /// machine has none to start. It is usable once a connection is accepted, it writes
-/// nowhere but its own socket, and `Drop` kills and reaps it, so no daemon outlives
-/// its test.
+/// nowhere but its own socket. On Unix, `Drop` stops the daemon and its workers.
 fn start_daemon(root: &Path) -> Option<Daemon> {
     let program = git_daemon_program()?;
     let port = free_port()?;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
         .args([
             "--reuseaddr",
             "--export-all",
@@ -362,8 +396,7 @@ fn start_daemon(root: &Path) -> Option<Daemon> {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(Daemon { child, port });
     None
 }
 
@@ -374,7 +407,22 @@ struct Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // The listener's PID is the process group ID. Signal the group before
+        // reaping the listener so its per-connection workers are stopped too.
+        #[cfg(unix)]
+        let killed = Command::new("kill")
+            .args(["-s", "KILL", "--"])
+            .arg(format!("-{}", self.child.id()))
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(not(unix))]
+        let killed = false;
+        if !killed {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
@@ -385,25 +433,38 @@ fn free_port() -> Option<u16> {
     Some(listener.local_addr().ok()?.port())
 }
 
-/// Every live process whose command line contains `needle`, as `pid: command line`.
-#[cfg(unix)]
-fn processes_running(needle: &str) -> Vec<String> {
+/// From Linux's `/proc`, live members of `pgid` or daemons with the exact base-path
+/// argument, as `pid: command line`. Zombies cannot serve or hold pipes open.
+#[cfg(target_os = "linux")]
+fn processes_running(base_path: &str, pgid: Option<u32>) -> Vec<String> {
     let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
+    for entry in fs::read_dir("/proc").unwrap().flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        if cmdline.is_empty() {
+        // `pid (comm) state ppid pgrp ...`; comm can itself contain parentheses.
+        let Some((comm, fields)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = fields.split_whitespace();
+        if matches!(fields.next(), None | Some("Z" | "X")) {
             continue;
         }
-        let command = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-        if command.contains(needle) {
+        let in_group = pgid
+            .is_some_and(|pgid| fields.nth(1).and_then(|field| field.parse().ok()) == Some(pgid));
+        if !in_group && !comm.ends_with(" (git-daemon") {
+            continue;
+        }
+        let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        if in_group
+            || cmdline
+                .split(|&byte| byte == 0)
+                .any(|arg| arg == base_path.as_bytes())
+        {
+            let command = String::from_utf8_lossy(&cmdline).replace('\0', " ");
             found.push(format!("{pid}: {}", command.trim_end()));
         }
     }

@@ -9,7 +9,7 @@
 use std::{
     fs,
     net::{SocketAddr, TcpListener, TcpStream},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -89,8 +89,7 @@ fn ssh_keygen_finds(host: &str, known_hosts: &Path) -> bool {
 }
 
 /// A `git daemon` serving `base` on a free loopback port, stopped however the probe
-/// ends, a panic included: `Drop` kills and reaps it, so nothing of it is left on
-/// this machine.
+/// ends, a panic included: `Drop` stops the daemon and its workers.
 struct Daemon {
     child: Child,
     port: u16,
@@ -107,44 +106,58 @@ impl Daemon {
             .local_addr()
             .unwrap()
             .port();
-        let mut daemon = Self {
-            child: Command::new(program)
-                .args([
-                    "--export-all",
-                    "--listen=127.0.0.1",
-                    &format!("--port={port}"),
-                    &base_path_argument(base),
-                    "--log-destination=none",
-                ])
-                // Nothing here reads the daemon's output, and nothing it writes may
-                // keep a reader of this test's pipes waiting for end of file.
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-            port,
-        };
-        let address: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let mut child = Command::new(program)
+            .process_group(0)
+            .args([
+                "--export-all",
+                "--listen=127.0.0.1",
+                &format!("--port={port}"),
+                &base_path_argument(base),
+                "--log-destination=none",
+            ])
+            // Nothing here reads the daemon's output, and nothing it writes may
+            // keep a reader of this test's pipes waiting for end of file.
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
         let deadline = Instant::now() + Duration::from_secs(20);
-        while TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_err() {
-            assert!(
-                daemon.child.try_wait().unwrap().is_none(),
-                "git daemon exited before it listened on {address}"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "git daemon did not listen on {address}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
+        loop {
+            if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+                return Some(Self { child, port });
+            }
+            match child.try_wait() {
+                Ok(Some(_)) => panic!("git daemon exited before it listened on {address}"),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                result => {
+                    drop(Self { child, port });
+                    result.unwrap();
+                    panic!("git daemon did not listen on {address}");
+                }
+            }
         }
-        Some(daemon)
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // The listener's PID is the process group ID. Signal the group before
+        // reaping the listener so its per-connection workers are stopped too.
+        let killed = Command::new("kill")
+            .args(["-s", "KILL", "--"])
+            .arg(format!("-{}", self.child.id()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !killed {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
@@ -154,25 +167,38 @@ fn base_path_argument(base: &Path) -> String {
     format!("--base-path={}", base.display())
 }
 
-/// Every live process whose command line contains `needle`, as `pid: command line`.
-/// `/proc` is the process table this needs, and this probe module is Unix only.
-fn processes_running(needle: &str) -> Vec<String> {
+/// From Linux's `/proc`, live members of `pgid` or daemons with the exact base-path
+/// argument, as `pid: command line`. Zombies cannot serve or hold pipes open.
+#[cfg(target_os = "linux")]
+fn processes_running(base_path: &str, pgid: Option<u32>) -> Vec<String> {
     let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
+    for entry in fs::read_dir("/proc").unwrap().flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        if cmdline.is_empty() {
+        // `pid (comm) state ppid pgrp ...`; comm can itself contain parentheses.
+        let Some((comm, fields)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = fields.split_whitespace();
+        if matches!(fields.next(), None | Some("Z" | "X")) {
             continue;
         }
-        let command = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-        if command.contains(needle) {
+        let in_group = pgid
+            .is_some_and(|pgid| fields.nth(1).and_then(|field| field.parse().ok()) == Some(pgid));
+        if !in_group && !comm.ends_with(" (git-daemon") {
+            continue;
+        }
+        let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        if in_group
+            || cmdline
+                .split(|&byte| byte == 0)
+                .any(|arg| arg == base_path.as_bytes())
+        {
+            let command = String::from_utf8_lossy(&cmdline).replace('\0', " ");
             found.push(format!("{pid}: {}", command.trim_end()));
         }
     }
@@ -351,6 +377,7 @@ fn git_daemon_clone_reaches_a_repository() {
 /// left serving that base path, so no `git-daemon` outlives its test, keeps the test's
 /// pipes open or re-parents to the user's init. On 2026-12-11 one did, and the run's
 /// reader waited for end of file an hour after the probe had passed.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_daemon_of_this_harness_does_not_outlive_its_test() {
     let temp = TempDir::new();
@@ -359,17 +386,43 @@ fn the_daemon_of_this_harness_does_not_outlive_its_test() {
         eprintln!("skipped the Git daemon probe: this Git has no `daemon` subcommand");
         return;
     };
-    let needle = base_path_argument(&base);
-    // Running, and what the scan sees is the daemon this harness holds.
-    let running = processes_running(&needle);
-    assert!(
-        running.iter().any(|process| process.contains("git-daemon")),
-        "{running:?}"
-    );
+    let base_path = base_path_argument(&base);
+    let pgid = daemon.child.id();
+    // Keep an idle connection open until its worker has been observed and cleanup
+    // has run. The readiness connection closes too soon to exercise this reliably.
+    let connection = TcpStream::connect(("127.0.0.1", daemon.port)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let running = processes_running(&base_path, None);
+        if running
+            .iter()
+            .any(|process| process.split_whitespace().any(|arg| arg == "--serve"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no --serve worker: {running:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // A daemon with a longer base path must not count as a survivor.
+    let other_base = base.join("other daemon");
+    fs::create_dir(&other_base).unwrap();
+    let other = Daemon::start(&other_base).unwrap();
     drop(daemon);
-    // Gone: nothing of it serves this base path, so nothing of it lives on.
-    let left = processes_running(&needle);
-    assert!(left.is_empty(), "the daemon outlived its test: {left:?}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let left = processes_running(&base_path, Some(pgid));
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the daemon outlived its test: {left:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(connection);
+    drop(other);
 }
 
 /// A destination that is not empty is refused before Git runs, and nothing in it is
