@@ -54,6 +54,12 @@ pub enum CoreError {
     StaleSnapshot {
         drift: Box<SnapshotDrift>,
     },
+    /// The staging target or patch differs from what was reviewed.
+    StaleStageReview,
+    /// A commit or index operation already owns this repository's write slot.
+    WriteBusy,
+    /// The index write succeeded but the following status read failed.
+    IndexRefreshFailed(Box<CoreError>),
     /// `index.lock` was still present after the bounded retries; nothing was written.
     IndexLocked {
         lock_path: PathBuf,
@@ -80,7 +86,9 @@ impl CoreError {
             Self::OutputTooLarge { .. } => "output_too_large",
             Self::IdentityUnset { .. } => "identity_unset",
             Self::InvalidCommitPlan(_) => "invalid_commit_plan",
-            Self::StaleSnapshot { .. } => "stale_snapshot",
+            Self::StaleSnapshot { .. } | Self::StaleStageReview => "stale_snapshot",
+            Self::WriteBusy => "write_busy",
+            Self::IndexRefreshFailed(_) => "index_refresh_failed",
             Self::IndexLocked { .. } => "index_locked",
             Self::ParseWorktrees(_) | Self::ParseStatus(_) => "parse_error",
         }
@@ -155,6 +163,11 @@ impl fmt::Display for CoreError {
             Self::StaleSnapshot { .. } => f.write_str(
                 "HEAD or the staged changes changed since you reviewed them; review them again before committing",
             ),
+            Self::StaleStageReview => f.write_str(
+                "The selected changes no longer match; refresh and review them again before staging or unstaging",
+            ),
+            Self::WriteBusy => f.write_str("Another write of this repository is still running"),
+            Self::IndexRefreshFailed(cause) => write!(f, "The index was updated, but its status could not be refreshed: {cause}"),
             Self::IndexLocked { lock_path } => write!(
                 f,
                 "Another Git process holds the index lock {}. EvolGit does not remove it; wait for that process to finish, then retry",

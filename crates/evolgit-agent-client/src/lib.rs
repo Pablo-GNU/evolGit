@@ -12,10 +12,8 @@
 //! `unknown_repository` and never reaches the new process. Any output the agent
 //! sends without being asked ends the session (`agent_failed`).
 //!
-//! The background calls (a commit, a clone) are the exception to "one request at
-//! a time": they have no overall time limit (only the user's Cancel, or the
-//! session dying, ends them), so they do not hold the client while they are
-//! waited for. Their `commit/event` or `clone/event` notifications and their
+//! Background calls (commit, clone and staging) do not hold the client while
+//! they are waited for. Their `<method>/event` notifications and their
 //! response go to a queue of their own, routed by the notification method, the
 //! operation id and the request id the caller registered; every other call,
 //! `cancel_commit` and `cancel_clone` among them, is served meanwhile. Output that
@@ -53,6 +51,7 @@ use evolgit_wire::{
     diff::{DiffSideDto, WorktreeDiffDto},
     dto::{GitDto, PathStateDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
+    stage::{StageDirectionDto, StageLockDto, StageScopeDto, STAGE_EVENT_METHOD},
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
@@ -209,6 +208,12 @@ struct Pending {
 /// [`AgentClient::wait_commit`]. Dropping it forgets the commit on the client
 /// side only: the agent keeps running it until it ends or is cancelled.
 pub struct RunningCommit {
+    pending: Pending,
+}
+
+/// An index action sent to the agent; give it to [`AgentClient::wait_stage`].
+/// Dropping it does not cancel the action.
+pub struct RunningStage {
     pending: Pending,
 }
 
@@ -384,6 +389,49 @@ impl AgentClient {
         .map(|(diff, _)| diff)
     }
 
+    /// Sends a guarded index action. The scope contains only raw paths and,
+    /// for a hunk, the index and review key from the selected diff.
+    pub fn start_stage(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        direction: StageDirectionDto,
+        scope: &StageScopeDto,
+        snapshot_token: &str,
+        operation_id: &str,
+    ) -> Result<RunningStage, IpcError> {
+        let pending = self.start_pending(
+            Some(repository.session),
+            "worktree_stage",
+            operation_id,
+            json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "direction": direction,
+                "scope": scope,
+                "snapshotToken": snapshot_token,
+                "operationId": operation_id,
+            }),
+        )?;
+        Ok(RunningStage { pending })
+    }
+
+    /// Reports lock waits as they happen and returns the selected worktree's
+    /// status after the index write.
+    pub fn wait_stage(
+        &self,
+        running: RunningStage,
+        on_lock: impl FnMut(StageLockDto),
+    ) -> Result<WorktreeStatusDto, IpcError> {
+        self.wait_operation(
+            running.pending,
+            on_lock,
+            None,
+            "index action",
+            "refresh the worktree status before trying again",
+        )
+    }
+
     pub fn close_repository(&self, repository: &RepositoryHandle) -> Result<(), IpcError> {
         self.call::<()>(
             Some(repository.session),
@@ -466,7 +514,7 @@ impl AgentClient {
         self.wait_operation(
             running.pending,
             on_event,
-            |bytes| CommitEventDto::OutputCapped { limit_bytes: bytes },
+            Some(|bytes| CommitEventDto::OutputCapped { limit_bytes: bytes }),
             "commit",
             "check the repository's history before committing again",
         )
@@ -527,7 +575,7 @@ impl AgentClient {
         self.wait_operation(
             running.pending,
             on_event,
-            |bytes| CloneEventDto::OutputCapped { limit_bytes: bytes },
+            Some(|bytes| CloneEventDto::OutputCapped { limit_bytes: bytes }),
             "clone",
             "check the destination folder before cloning again",
         )
@@ -607,6 +655,7 @@ impl AgentClient {
         let notification = match method {
             "commit" => COMMIT_EVENT_METHOD,
             "clone" => CLONE_EVENT_METHOD,
+            "worktree_stage" => STAGE_EVENT_METHOD,
             other => {
                 return Err(IpcError::new(
                     "internal_error",
@@ -637,7 +686,7 @@ impl AgentClient {
         &self,
         pending: Pending,
         mut on_event: impl FnMut(T),
-        capped: impl FnOnce(usize) -> T,
+        capped: Option<fn(usize) -> T>,
         what: &str,
         then: &str,
     ) -> Result<R, IpcError>
@@ -670,7 +719,7 @@ impl AgentClient {
                     // Output the client had to drop because the caller fell behind.
                     let gap = registration.backlog.1.load(Ordering::SeqCst) > 0;
                     drop(registration);
-                    if gap {
+                    if let Some(capped) = capped.filter(|_| gap) {
                         on_event(capped(sent));
                     }
                     return match parse_reply(&line, request_id) {
@@ -1049,10 +1098,22 @@ impl OperationEvent for CloneEventDto {
     }
 }
 
+impl OperationEvent for StageLockDto {
+    fn output_bytes(&self) -> usize {
+        0
+    }
+}
+
 /// A final answer whose retained output can be marked as incomplete, because the
 /// client had to drop events its caller never took.
 trait FinalAnswer {
     fn mark_output_truncated(&mut self);
+}
+
+impl FinalAnswer for WorktreeStatusDto {
+    fn mark_output_truncated(&mut self) {
+        // Staging emits only lock events; there is no output to truncate.
+    }
 }
 
 impl FinalAnswer for CommitFinalDto {

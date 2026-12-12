@@ -9,7 +9,7 @@ use std::{
 use evolgit_git::{
     path::GitPath,
     runner::diff::{PatchPaths, PatchSide, MAX_DIFF_BYTES},
-    status::ChangeKind,
+    status::{ChangeKind, StatusGroups},
 };
 
 pub use evolgit_git::runner::diff::{DiffContent, DiffUnavailable, PatchHunk};
@@ -31,6 +31,9 @@ pub struct WorktreeDiff {
     /// Only present when this side of status is itself a rename or copy.
     pub original_path: Option<GitPath>,
     pub content: DiffContent,
+    /// A compact exact-patch review for this worktree, path and side. Absent
+    /// when a hunk would also change a path or mode or is not available.
+    pub hunk_review: Option<String>,
 }
 
 impl RepositoryService {
@@ -45,8 +48,17 @@ impl RepositoryService {
         path: &GitPath,
     ) -> Result<WorktreeDiff, CoreError> {
         let (report, entry) = self.read_status(repo, worktree_path)?;
-        let dir = native_git_path(&entry.worktree.path)?;
-        let groups = report.groups();
+        self.diff_from_status(&entry.worktree.path, &report.groups(), side, path)
+    }
+
+    pub(super) fn diff_from_status(
+        &self,
+        worktree: &GitPath,
+        groups: &StatusGroups,
+        side: DiffSide,
+        path: &GitPath,
+    ) -> Result<WorktreeDiff, CoreError> {
+        let dir = native_git_path(worktree)?;
         let relative = relative_path(path)?;
         let (original_path, content) = match side {
             DiffSide::Untracked => {
@@ -87,22 +99,68 @@ impl RepositoryService {
                 )
             }
         };
+        let hunk_review = match &content {
+            DiffContent::Patch { header, hunks }
+                if original_path.is_none() && !hunks.is_empty() && regular_file_patch(header) =>
+            {
+                // Domain and NUL separators make the key specific to this
+                // worktree, side and path, not just identical visible text.
+                let mut input = b"evolgit-hunk-review\0".to_vec();
+                input.extend_from_slice(worktree.as_bytes());
+                input.push(0);
+                input.extend_from_slice(match side {
+                    DiffSide::Staged => b"staged\0",
+                    DiffSide::Unstaged => b"unstaged\0",
+                    DiffSide::Untracked => unreachable!("untracked content is not a patch"),
+                });
+                input.extend_from_slice(path.as_bytes());
+                input.push(0);
+                input.extend_from_slice(header.as_bytes());
+                for hunk in hunks {
+                    input.extend_from_slice(hunk.text.as_bytes());
+                }
+                Some(self.runner.patch_review_key(&dir, input)?)
+            }
+            _ => None,
+        };
         Ok(WorktreeDiff {
             side,
             path: path.clone(),
             original_path,
             content,
+            hunk_review,
         })
     }
 }
 
-fn not_a_change() -> CoreError {
+// Git applies the header too. Allow ordinary file hunks and whole-file add
+// or delete patches, but not a simultaneous chmod or non-regular file mode.
+fn regular_file_patch(header: &str) -> bool {
+    header.lines().all(|line| {
+        if line.starts_with("old mode ") || line.starts_with("new mode ") {
+            return false;
+        }
+        if let Some(mode) = line
+            .strip_prefix("new file mode ")
+            .or_else(|| line.strip_prefix("deleted file mode "))
+            .or_else(|| {
+                line.strip_prefix("index ")
+                    .and_then(|index| index.split_once(' ').map(|(_, mode)| mode))
+            })
+        {
+            return matches!(mode, "100644" | "100755");
+        }
+        true
+    })
+}
+
+pub(super) fn not_a_change() -> CoreError {
     CoreError::InvalidPath {
         reason: "Path is not a change on the requested side of this worktree".into(),
     }
 }
 
-fn relative_path(path: &GitPath) -> Result<PathBuf, CoreError> {
+pub(super) fn relative_path(path: &GitPath) -> Result<PathBuf, CoreError> {
     let relative = path.to_path_buf().map_err(|_| not_a_change())?;
     if relative.as_os_str().is_empty()
         || path.as_bytes().contains(&0)

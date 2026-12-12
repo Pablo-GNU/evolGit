@@ -229,22 +229,39 @@ impl Agent {
 
     /// Sends one request line and returns the full response envelope.
     fn call(&mut self, method: &str, params: Value) -> Value {
+        let (response, events) = self.call_with_events(method, params);
+        assert!(
+            events.is_empty(),
+            "unexpected events for {method}: {events:?}"
+        );
+        response
+    }
+
+    fn call_with_events(&mut self, method: &str, params: Value) -> (Value, Vec<Value>) {
         let id = self.next_id;
         self.next_id += 1;
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let stdin = self.stdin.as_mut().unwrap();
         writeln!(stdin, "{request}").unwrap();
         stdin.flush().unwrap();
-        let mut line = String::new();
-        assert_ne!(
-            self.stdout.read_line(&mut line).unwrap(),
-            0,
-            "agent closed stdout"
-        );
-        let response: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(response["jsonrpc"], "2.0");
-        assert_eq!(response["id"], id);
-        response
+        let mut events = Vec::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                self.stdout.read_line(&mut line).unwrap(),
+                0,
+                "agent closed stdout"
+            );
+            let response: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(response["jsonrpc"], "2.0");
+            if response.get("method").is_some() {
+                assert!(response.get("id").is_none());
+                events.push(response);
+            } else {
+                assert_eq!(response["id"], id);
+                return (response, events);
+            }
+        }
     }
 
     fn result(&mut self, method: &str, params: Value) -> Value {
@@ -426,6 +443,199 @@ fn agent_reads_diff_details_without_changing_the_index_or_checkout() {
         b"dirty\n"
     );
     assert!(!fixture.topic.join("rename me.txt").exists());
+}
+
+#[test]
+fn stage_actions_and_refusals_return_the_index_of_the_selected_worktree() {
+    let fixture = fixture();
+    let main = &fixture.main;
+    let dir = &fixture.non_utf8;
+    let foreign = fixture.root.join("foreign");
+    git(
+        &fixture.root,
+        &["init", "--template=", "-b", "main", "foreign"],
+    );
+    fs::write(foreign.join("tracked.txt"), b"foreign\n").unwrap();
+    git(&foreign, &["add", "-A"]);
+    git(&foreign, &["commit", "-m", "foreign"]);
+    let name = "tracked.txt";
+    let base: String = (1..=24).map(|n| format!("[{n:02}]\n")).collect();
+    let first = base.replace("[02]", "first");
+    let both = first.replace("[18]", "second");
+    fs::write(dir.join(name), &base).unwrap();
+    git(dir, &["commit", "-am", "multi-hunk base"]);
+    fs::write(dir.join(name), &both).unwrap();
+    fs::write(dir.join("untracked"), b"new\n").unwrap();
+    let read_index = |path: &Path| {
+        git_raw(
+            path,
+            &["ls-files".as_ref(), "--stage".as_ref(), "-z".as_ref()],
+        )
+        .stdout
+    };
+    let index = || read_index(dir);
+    let before = index();
+    let main_before = read_index(main);
+    let topic_before = read_index(&fixture.topic);
+    let foreign_before = read_index(&foreign);
+    let indexed_file = || git_raw(dir, &["show".as_ref(), ":tracked.txt".as_ref()]).stdout;
+    let git_dir = git_raw(dir, &["rev-parse".as_ref(), "--absolute-git-dir".as_ref()]).stdout;
+    let git_dir = Path::new(OsStr::from_bytes(git_dir.strip_suffix(b"\n").unwrap()));
+    let index_file = git_dir.join("index");
+    let before_bytes = fs::read(&index_file).unwrap();
+
+    let mut agent = Agent::spawn();
+    let opened = agent.result("open_repository", json!({"path": path_str(main)}));
+    let other = agent.result("open_repository", json!({"path": path_str(&foreign)}));
+    let worktree = base64::encode(dir.as_os_str().as_bytes());
+    let params = json!({"repositoryId": opened["id"], "worktreePathRaw": worktree});
+    let snapshot =
+        |agent: &mut Agent| agent.result("commit_context", params.clone())["snapshotToken"].clone();
+    let review = |agent: &mut Agent, side, index| {
+        let mut diff_args = params.clone();
+        diff_args["side"] = json!(side);
+        diff_args["pathRaw"] = json!(base64::encode(name.as_bytes()));
+        let diff = agent.result("worktree_diff", diff_args);
+        json!({"kind": "hunk", "index": index, "pathRaw": base64::encode(name.as_bytes()), "review": diff["hunkReview"]})
+    };
+    let request = |direction: &str, scope: Value, token: Value| {
+        let mut args = params.clone();
+        args["direction"] = json!(direction);
+        args["scope"] = scope;
+        args["snapshotToken"] = token;
+        args["operationId"] = json!("action");
+        args
+    };
+    let all = json!({"kind": "all"});
+    let file = json!({"kind": "file", "pathRaw": base64::encode(b"untracked")});
+    let token = snapshot(&mut agent);
+    let hunk = review(&mut agent, "unstaged", 0);
+    let mut cross_repo = request("stage", hunk.clone(), token.clone());
+    cross_repo["repositoryId"] = other["id"].clone();
+    cross_repo["worktreePathRaw"] = other["root"]["raw"].clone();
+    let error = agent.error("worktree_stage", cross_repo);
+    assert_eq!(error["code"], -32000);
+    assert_eq!(error["data"]["code"], "stale_snapshot");
+    assert_eq!(error["message"], "The selected changes no longer match; refresh and review them again before staging or unstaging");
+    assert_eq!(fs::read(&index_file).unwrap(), before_bytes);
+
+    let changed = both.replace("first", "changed since review");
+    fs::write(dir.join(name), &changed).unwrap();
+    let error = agent.error(
+        "worktree_stage",
+        request("stage", hunk.clone(), token.clone()),
+    );
+    assert_eq!(error["code"], -32000);
+    assert_eq!(error["data"]["code"], "stale_snapshot");
+    assert_eq!(error["message"], "The selected changes no longer match; refresh and review them again before staging or unstaging");
+    assert_eq!(fs::read(&index_file).unwrap(), before_bytes);
+    assert_eq!(fs::read(dir.join(name)).unwrap(), changed.as_bytes());
+    fs::write(dir.join(name), &both).unwrap();
+
+    let lock = git_dir.join("index.lock");
+    fs::write(&lock, b"external writer").unwrap();
+    let (response, events) = agent.call_with_events(
+        "worktree_stage",
+        request("stage", hunk.clone(), token.clone()),
+    );
+    assert!(response.get("result").is_none());
+    let error = &response["error"];
+    assert_eq!(events, (1..=5).map(|attempt| json!({
+        "jsonrpc": "2.0", "method": "worktree_stage/event", "params": {
+            "operationId": "action", "attempt": attempt, "max": 5, "path": lock.to_string_lossy(),
+        },
+    })).collect::<Vec<_>>());
+    assert_eq!(error["code"], -32000);
+    assert_eq!(error["data"]["code"], "index_locked");
+    assert_eq!(error["message"], format!("Another Git process holds the index lock {}. EvolGit does not remove it; wait for that process to finish, then retry", lock.display()));
+    assert_eq!(fs::read(&lock).unwrap(), b"external writer");
+    assert_eq!(fs::read(&index_file).unwrap(), before_bytes);
+    fs::remove_file(lock).unwrap();
+
+    let apply = |agent: &mut Agent, direction, scope, token| {
+        let status = agent.result("worktree_stage", request(direction, scope, token));
+        assert_eq!(status, agent.result("worktree_status", params.clone()));
+        assert_eq!(read_index(main), main_before);
+        assert_eq!(read_index(&fixture.topic), topic_before);
+        assert_eq!(read_index(&foreign), foreign_before);
+        assert_eq!(fs::read(dir.join(name)).unwrap(), both.as_bytes());
+        assert_eq!(fs::read(dir.join("untracked")).unwrap(), b"new\n");
+        status["groups"].clone()
+    };
+    let status = apply(&mut agent, "stage", hunk, token);
+    assert_eq!(status["staged"][0]["path"]["display"], name);
+    assert_eq!(status["unstaged"][0]["path"]["display"], name);
+    assert_eq!(indexed_file(), first.as_bytes());
+    let hunk = review(&mut agent, "staged", 0);
+    let token = snapshot(&mut agent);
+    let status = apply(&mut agent, "unstage", hunk, token);
+    assert_eq!(status["staged"], json!([]));
+    assert_eq!(index(), before);
+    for (scope, staged) in [(file, 1), (all, 2)] {
+        let token = snapshot(&mut agent);
+        let status = apply(&mut agent, "stage", scope.clone(), token);
+        assert_eq!(status["staged"].as_array().unwrap().len(), staged);
+        assert_eq!(status["untracked"], json!([]));
+        assert_eq!(
+            indexed_file(),
+            if staged == 1 {
+                base.as_bytes()
+            } else {
+                both.as_bytes()
+            }
+        );
+        let token = snapshot(&mut agent);
+        let status = apply(&mut agent, "unstage", scope, token);
+        assert_eq!(status["staged"], json!([]));
+        assert_eq!(status["untracked"][0]["display"], "untracked");
+        assert_eq!(index(), before);
+    }
+    assert_eq!(agent.finish().code(), Some(0));
+}
+
+#[test]
+fn control_bytes_at_the_raw_diff_limit_fit_the_agent_response() {
+    const RAW_LIMIT: usize = 1024 * 1024;
+    let fixture = fixture();
+    let dir = &fixture.main;
+    let path = dir.join("escaping");
+    fs::write(&path, [1]).unwrap();
+    git(dir, &["add", "escaping"]);
+    let mut agent = Agent::spawn();
+    let opened = agent.result("open_repository", json!({"path": path_str(dir)}));
+    let params = json!({
+        "repositoryId": opened["id"], "worktreePathRaw": opened["root"]["raw"],
+        "side": "staged", "pathRaw": base64::encode(b"escaping"),
+    });
+    let small = agent.result("worktree_diff", params.clone());
+    let content = &small["content"];
+    let overhead = content["header"].as_str().unwrap().len()
+        + content["hunks"][0]["text"].as_str().unwrap().len()
+        - 1;
+    let payload = vec![1; RAW_LIMIT - overhead];
+    fs::write(&path, &payload).unwrap();
+    git(dir, &["add", "escaping"]);
+    let before = fs::read(dir.join(".git/index")).unwrap();
+    let result = agent.result("worktree_diff", params.clone());
+    let content = &result["content"];
+    let header = content["header"].as_str().unwrap();
+    let hunk = content["hunks"][0]["text"].as_str().unwrap();
+    assert_eq!(header.len() + hunk.len(), RAW_LIMIT);
+    assert_eq!(hunk.bytes().filter(|&b| b == 1).count(), payload.len());
+    assert!(serde_json::to_vec(&result).unwrap().len() > 5 * RAW_LIMIT);
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
+    assert_eq!(fs::read(&path).unwrap(), payload);
+
+    fs::write(&path, vec![1; payload.len() + 1]).unwrap();
+    git(dir, &["add", "escaping"]);
+    let before = fs::read(dir.join(".git/index")).unwrap();
+    let result = agent.result("worktree_diff", params);
+    assert_eq!(
+        result["content"],
+        json!({"kind": "unavailable", "reason": "tooLarge"})
+    );
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
+    assert_eq!(agent.finish().code(), Some(0));
 }
 
 #[test]

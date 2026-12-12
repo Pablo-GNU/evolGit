@@ -82,6 +82,18 @@ impl Commits {
         self.snapshots
             .retain(|_, known| known.repository_id != repository_id);
     }
+
+    pub(super) fn snapshot(
+        &self,
+        token: &str,
+        repository_id: &str,
+        worktree: &GitPath,
+    ) -> Option<WriteSnapshot> {
+        self.snapshots
+            .get(token)
+            .filter(|known| known.repository_id == repository_id && known.worktree == *worktree)
+            .map(|known| known.snapshot.clone())
+    }
 }
 
 fn running(operations: &Operations) -> MutexGuard<'_, HashMap<String, CancelToken>> {
@@ -163,10 +175,7 @@ impl RepositoryMethods {
         let plan = plan.to_plan().map_err(|e| RpcError::from_ipc(&e))?;
         let snapshot = self
             .commits
-            .snapshots
-            .get(&snapshot_token)
-            .filter(|known| known.repository_id == repository_id && known.worktree == path)
-            .map(|known| known.snapshot.clone())
+            .snapshot(&snapshot_token, &repository_id, &path)
             .ok_or_else(|| RpcError::from_ipc(&IpcError::unknown_snapshot()))?;
         let cancel = CancelToken::new();
         {

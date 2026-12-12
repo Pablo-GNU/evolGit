@@ -19,10 +19,12 @@
 mod commit_context;
 pub mod diff;
 pub(crate) mod process;
+mod stage;
 #[cfg(test)]
 mod tests;
 
 pub use commit_context::{GitIdentity, GpgFormat, Ident, SigningConfig, TipCommit};
+pub use stage::StageDirection;
 
 use std::{
     fmt, io,
@@ -158,7 +160,7 @@ pub enum RevParseQuery {
     IsInsideWorkTree,
 }
 
-/// A runner for the fixed set of read-only Git operations in this slice.
+/// A runner for typed Git inspection and index operations.
 #[derive(Clone, Debug)]
 pub struct GitRunner {
     program: PathBuf,
@@ -361,6 +363,16 @@ impl GitRunner {
         timeout: Duration,
         max_output: usize,
     ) -> Result<GitOutput, GitError> {
+        Self::execute_command_with_input(dir, command, timeout, max_output, None)
+    }
+
+    fn execute_command_with_input(
+        dir: &Path,
+        command: &mut Command,
+        timeout: Duration,
+        max_output: usize,
+        input: Option<Vec<u8>>,
+    ) -> Result<GitOutput, GitError> {
         // Git treats an empty -C as a no-op, silently selecting the process cwd.
         if dir.as_os_str().is_empty() {
             return Err(
@@ -368,7 +380,10 @@ impl GitRunner {
             );
         }
 
-        let (status, output) = process::run(command, timeout, max_output)?;
+        let (status, output) = match input {
+            Some(input) => process::run_with_input(command, timeout, max_output, Some(input))?,
+            None => process::run(command, timeout, max_output)?,
+        };
         if status.success() {
             return Ok(output);
         }

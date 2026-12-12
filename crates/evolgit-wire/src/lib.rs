@@ -13,8 +13,9 @@ pub mod error;
 pub mod input;
 pub mod output;
 pub mod recent;
+pub mod stage;
 
-/// Agent JSON-RPC version. 5 adds the read-only `worktree_diff` method.
+/// Agent JSON-RPC version. 5 covers worktree diffs and guarded staging.
 pub const AGENT_PROTOCOL_VERSION: u64 = 5;
 
 #[cfg(test)]

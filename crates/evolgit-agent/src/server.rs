@@ -49,8 +49,8 @@ struct Hello {
     git: Option<GitDto>,
 }
 
-/// The agent's methods: `hello`, the read-only repository methods, the commit
-/// operations and the clone methods of `T8`.
+/// The agent's methods: `hello`, repository reads and guarded writes, and the
+/// clone methods of slice 4.
 #[derive(Default)]
 pub struct AgentHandler {
     repositories: RepositoryMethods,
@@ -90,6 +90,7 @@ impl Handler for AgentHandler {
     fn start(&mut self, method: &str, params: &Option<Value>) -> Option<Result<Job, RpcError>> {
         match method {
             "commit" => Some(self.repositories.start_commit(params.clone())),
+            "worktree_stage" => Some(self.repositories.start_stage(params.clone())),
             "clone" => Some(self.clones.start_clone(params.clone())),
             _ => None,
         }

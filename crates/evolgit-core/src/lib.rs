@@ -1,7 +1,4 @@
-//! Read-only repository and worktree inspection with native Git.
-//!
-//! WSL locations can produce warnings; routing Git through a WSL distro is
-//! deferred to a later slice.
+//! Repository inspection and guarded writes with native Git (including in the agent).
 
 pub mod commit_context;
 pub mod environment;
@@ -19,8 +16,8 @@ pub use location::{
 };
 pub use repository::{
     CommitEvent, CommitPreview, CommitReport, CommitResult, DiffContent, DiffSide, DiffUnavailable,
-    LocationCheck, PatchHunk, Repository, RepositoryKind, RepositoryService, WorktreeDiff,
-    WorktreeEntry, WorktreeStatus,
+    LocationCheck, PatchHunk, Repository, RepositoryKind, RepositoryService, StageDirection,
+    StageScope, WorktreeDiff, WorktreeEntry, WorktreeStatus,
 };
 pub use write_guard::{
     wait_for_index_lock, wait_for_index_lock_with, HeadChange, HeadSnapshot, LockAttempt, LockWait,

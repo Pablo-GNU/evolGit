@@ -4,8 +4,9 @@ use std::path::Path;
 
 use super::{GitError, GitRunner};
 
-/// Cap each detail read, including patch headers. Even with JSON escaping the
-/// result fits the agent's response frame; a truncated patch is never returned.
+/// Cap each raw detail read, including patch headers; never return a truncated
+/// patch. The agent's 32 MiB response frame also has room for JSON escaping
+/// (up to six bytes per raw byte) and per-hunk metadata.
 pub const MAX_DIFF_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -119,8 +120,15 @@ impl GitRunner {
                 .args(["--find-renames", "--"])
                 .arg(original)
                 .arg(path),
+            // The source can itself be modified. Include it for detection but
+            // do not send its separate modification to the one-patch parser.
             PatchPaths::Copy { original, path } => command
-                .args(["--find-copies", "--find-copies-harder", "--"])
+                .args([
+                    "--find-copies",
+                    "--find-copies-harder",
+                    "--diff-filter=C",
+                    "--",
+                ])
                 .arg(original)
                 .arg(path),
         };

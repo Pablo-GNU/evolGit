@@ -3,9 +3,8 @@
 //! named, with the camelCase keys of the desktop IPC commands; results use the
 //! shared wire types, so the IPC fixtures are their contract. The commit methods
 //! (`commit_context`, `commit_preview`, `commit`, `cancel_commit`) live in
-//! [`commit`] and the clone methods (`clone`, `cancel_clone`, `accept_host_key`,
-//! `path_state`) in [`clone`]: those are the only ones that write, and each is
-//! limited to what it owns.
+//! [`commit`], the guarded `worktree_stage` method in [`stage`], and the clone
+//! methods (`clone`, `cancel_clone`, `accept_host_key`, `path_state`) in [`clone`].
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -51,6 +50,7 @@ struct DiffParams {
 
 pub(crate) mod clone;
 mod commit;
+mod stage;
 
 /// Longest operation id a background request accepts, in bytes.
 pub(super) const MAX_OPERATION_ID_BYTES: usize = 128;

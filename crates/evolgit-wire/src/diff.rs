@@ -41,6 +41,8 @@ pub struct WorktreeDiffDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_path: Option<PathDto>,
     pub content: DiffContentDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hunk_review: Option<String>,
 }
 
 impl From<WorktreeDiff> for WorktreeDiffDto {
@@ -50,6 +52,7 @@ impl From<WorktreeDiff> for WorktreeDiffDto {
             path: diff.path.into(),
             original_path: diff.original_path.map(PathDto::from),
             content: diff.content.into(),
+            hunk_review: diff.hunk_review,
         }
     }
 }

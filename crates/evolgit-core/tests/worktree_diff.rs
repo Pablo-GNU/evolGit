@@ -158,6 +158,136 @@ fn staged_and_unstaged_patches_use_their_own_baselines_and_keep_exact_hunks() {
 }
 
 #[test]
+fn separated_hunks_keep_exact_ranges_and_text_even_with_inter_hunk_context_configured() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let base: String = (1..=24).map(|n| format!("[{n:02}]\n")).collect();
+    let edited = base
+        .replace("[02]\n", "[02]\ninserted\n")
+        .replace("[18]", "changed");
+    let file = dir.join("tracked.txt");
+    fs::write(&file, base).unwrap();
+    git(&dir, &["commit", "-am", "multi-hunk base"]);
+    git(&dir, &["config", "diff.interHunkContext", "100"]);
+    fs::write(&file, edited).unwrap();
+    let service = RepositoryService::new();
+    let repo = service.open_repository(dir.to_str().unwrap()).unwrap();
+    let diff = service
+        .worktree_diff(
+            &repo,
+            &repo.root,
+            DiffSide::Unstaged,
+            &GitPath::from("tracked.txt"),
+        )
+        .unwrap();
+    let DiffContent::Patch { header, hunks } = diff.content else {
+        panic!("expected text patch: {:?}", diff.content);
+    };
+    assert!(header.starts_with("diff --git a/tracked.txt b/tracked.txt\nindex "));
+    assert!(header.ends_with("\n--- a/tracked.txt\n+++ b/tracked.txt\n"));
+    assert!(!header.contains("@@"));
+    assert_eq!(hunks.len(), 2);
+    let ranges = |h: &evolgit_core::PatchHunk| (h.old_start, h.old_lines, h.new_start, h.new_lines);
+    assert_eq!(ranges(&hunks[0]), (1, 5, 1, 6));
+    assert_eq!(ranges(&hunks[1]), (15, 7, 16, 7));
+    assert_eq!(
+        hunks[0].text,
+        "@@ -1,5 +1,6 @@\n [01]\n [02]\n+inserted\n [03]\n [04]\n [05]\n"
+    );
+    assert_eq!(
+        hunks[1].text,
+        "@@ -15,7 +16,7 @@\n [15]\n [16]\n [17]\n-[18]\n+changed\n [19]\n [20]\n [21]\n"
+    );
+}
+
+#[test]
+fn staged_copy_keeps_its_original_path_and_copy_header() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    git(&dir, &["config", "status.renames", "copies"]);
+    let base: String = (1..=20).map(|n| format!("[line {n:02}]\n")).collect();
+    fs::write(dir.join("tracked.txt"), &base).unwrap();
+    git(&dir, &["commit", "-am", "copy base"]);
+    fs::write(
+        dir.join("new copy.txt"),
+        base.replace("[line 12]", "[replaced]"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tracked.txt"),
+        base.replace("[line 02]", "[source changed]"),
+    )
+    .unwrap();
+    git(&dir, &["add", "-A"]);
+    let service = RepositoryService::new();
+    let repo = service.open_repository(dir.to_str().unwrap()).unwrap();
+    let diff = service
+        .worktree_diff(
+            &repo,
+            &repo.root,
+            DiffSide::Staged,
+            &GitPath::from("new copy.txt"),
+        )
+        .unwrap();
+    assert_eq!(diff.original_path, Some(GitPath::from("tracked.txt")));
+    let DiffContent::Patch { header, hunks } = diff.content else {
+        panic!("expected copy patch: {:?}", diff.content);
+    };
+    assert!(
+        header.contains("\ncopy from tracked.txt\ncopy to new copy.txt\n"),
+        "{header}"
+    );
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].text, "@@ -9,7 +9,7 @@\n [line 09]\n [line 10]\n [line 11]\n-[line 12]\n+[replaced]\n [line 13]\n [line 14]\n [line 15]\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn type_change_with_two_file_patches_is_unsupported() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let file = dir.join("tracked.txt");
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("target", &file).unwrap();
+    git(&dir, &["add", "tracked.txt"]);
+    let patch = git(
+        &dir,
+        &[
+            "diff",
+            "--cached",
+            "--patch",
+            "--no-renames",
+            "--",
+            "tracked.txt",
+        ],
+    );
+    assert_eq!(
+        patch
+            .split(|&byte| byte == b'\n')
+            .filter(|line| line.starts_with(b"diff --git "))
+            .count(),
+        2
+    );
+    let service = RepositoryService::new();
+    let repo = service.open_repository(dir.to_str().unwrap()).unwrap();
+    let diff = service
+        .worktree_diff(
+            &repo,
+            &repo.root,
+            DiffSide::Staged,
+            &GitPath::from("tracked.txt"),
+        )
+        .unwrap();
+    assert_eq!(
+        diff.content,
+        DiffContent::Unavailable {
+            reason: DiffUnavailable::Unsupported
+        }
+    );
+    assert_eq!(diff.original_path, None);
+}
+
+#[test]
 fn reports_unavailable_content_without_hunks() {
     let temp = TempDir::new();
     let path = temp.committed_repo();

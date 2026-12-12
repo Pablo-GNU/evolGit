@@ -1,7 +1,7 @@
 use super::{GitError, GitOutput};
 use std::{
-    io::{self, Read},
-    process::{Child, Command, ExitStatus},
+    io::{self, Read, Write},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc, Arc, Mutex, MutexGuard, PoisonError,
@@ -15,6 +15,18 @@ pub(crate) fn run(
     timeout: Duration,
     limit: usize,
 ) -> Result<(ExitStatus, GitOutput), GitError> {
+    run_with_input(command, timeout, limit, None)
+}
+
+pub(super) fn run_with_input(
+    command: &mut Command,
+    timeout: Duration,
+    limit: usize,
+    input: Option<Vec<u8>>,
+) -> Result<(ExitStatus, GitOutput), GitError> {
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     sweep(&mut pending(), exited);
     let start = Instant::now();
     let mut child = command.spawn().map_err(|error| {
@@ -25,7 +37,7 @@ pub(crate) fn run(
             _ => error.into(),
         }
     })?;
-    let result = collect(&mut child, start, timeout, limit);
+    let result = collect(&mut child, start, timeout, limit, input);
     if result.is_err() {
         // Known gaps: Git's helpers survive this kill; descendants keep pipes open.
         let _ = child.kill();
@@ -83,6 +95,7 @@ fn collect(
     start: Instant,
     timeout: Duration,
     limit: usize,
+    input: Option<Vec<u8>>,
 ) -> Result<(ExitStatus, GitOutput), GitError> {
     let missing_pipe = || io::Error::other("Git output pipe was not configured");
     let stdout = child.stdout.take().ok_or_else(missing_pipe)?;
@@ -100,6 +113,12 @@ fn collect(
         limit,
     )?;
     capture(stderr, Stream::Stderr, sender, total, limit)?;
+    if let Some(input) = input {
+        let mut stdin = child.stdin.take().ok_or_else(missing_pipe)?;
+        // Run alongside the output readers: an early refusal can fill stderr
+        // without consuming the entire patch. Git's exit reports that refusal.
+        thread::Builder::new().spawn(move || drop(stdin.write_all(&input)))?;
+    }
 
     let timeout_error = || GitError::Timeout { after: timeout };
     let remaining = || {

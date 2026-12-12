@@ -1,7 +1,6 @@
-//! Opens repositories and inspects worktrees without writing to Git metadata.
+//! Repository inspection and guarded writes in the selected worktree.
 //!
-//! All Git operations go through the read-only runner. Status always checks a
-//! fresh worktree listing before passing a worktree path to Git.
+//! Resolve the target against a fresh worktree listing before passing it to Git.
 
 use std::{
     fs, io,
@@ -19,14 +18,16 @@ use crate::{
     classify_location,
     commit_context::{AuthorIdentity, CommitContext, IdentityUnset, StagedSummary},
     parse_input_path, warnings,
-    write_guard::WriteSnapshot,
+    write_guard::{ActiveWrite, WriteSnapshot},
     CoreError, Environment, LocationKind, LocationWarning,
 };
 
 mod commit_write;
 mod diff;
+mod stage;
 pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
 pub use diff::{DiffContent, DiffSide, DiffUnavailable, PatchHunk, WorktreeDiff};
+pub use stage::{StageDirection, StageScope};
 
 pub struct RepositoryService {
     runner: GitRunner,
@@ -79,6 +80,17 @@ pub struct WorktreeStatus {
     pub groups: StatusGroups,
     pub unknown_headers: Vec<String>,
     pub entry: WorktreeEntry,
+}
+
+impl WorktreeStatus {
+    fn from_report(report: StatusReport, entry: WorktreeEntry) -> Self {
+        Self {
+            groups: report.groups(),
+            branch: report.branch,
+            unknown_headers: report.unknown_headers,
+            entry,
+        }
+    }
 }
 
 impl Default for RepositoryService {
@@ -323,12 +335,7 @@ impl RepositoryService {
         worktree_path: &GitPath,
     ) -> Result<WorktreeStatus, CoreError> {
         let (report, entry) = self.read_status(repo, worktree_path)?;
-        Ok(WorktreeStatus {
-            groups: report.groups(),
-            branch: report.branch,
-            unknown_headers: report.unknown_headers,
-            entry,
-        })
+        Ok(WorktreeStatus::from_report(report, entry))
     }
 
     /// The listed, available, non-bare worktree at `worktree_path`.
@@ -360,9 +367,26 @@ impl RepositoryService {
         worktree_path: &GitPath,
     ) -> Result<(StatusReport, WorktreeEntry), CoreError> {
         let entry = self.resolve_worktree(repo, worktree_path)?;
-        let output = self.runner.status(native_git_path(&entry.worktree.path)?)?;
-        let report = parse_status(&output.stdout).map_err(CoreError::ParseStatus)?;
+        let report = self.status_report(&native_git_path(&entry.worktree.path)?)?;
         Ok((report, entry))
+    }
+
+    fn status_report(&self, dir: &Path) -> Result<StatusReport, CoreError> {
+        let output = self.runner.status(dir)?;
+        parse_status(&output.stdout).map_err(CoreError::ParseStatus)
+    }
+
+    fn index_lock_path(&self, dir: &Path) -> Result<PathBuf, CoreError> {
+        let git_dir = self.rev_parse_path(dir, RevParseQuery::GitDir)?;
+        Ok(native_git_path(&git_dir)?.join("index.lock"))
+    }
+
+    fn begin_write(&self, repo: &Repository) -> Result<ActiveWrite, CoreError> {
+        let common = native_git_path(&repo.common_dir)?;
+        let common = fs::canonicalize(&common).map_err(|error| CoreError::InvalidPath {
+            reason: format!("{}: {error}", common.display()),
+        })?;
+        ActiveWrite::begin(common).ok_or(CoreError::WriteBusy)
     }
 
     /// The author Git would record (`git var`), or why there is none. With
@@ -399,11 +423,17 @@ impl RepositoryService {
         worktree_path: &GitPath,
     ) -> Result<CommitContext, CoreError> {
         let (report, entry) = self.read_status(repo, worktree_path)?;
-        let snapshot = WriteSnapshot::from_status(&report);
+        let groups = report.groups();
+        let mut snapshot = WriteSnapshot::from_status(&report);
+        snapshot.bind_stage_review(
+            repo.common_dir.clone(),
+            entry.worktree.path.clone(),
+            &groups,
+        );
         let dir = native_git_path(&entry.worktree.path)?;
         let identity = self.git_identity(&dir)?;
         Ok(CommitContext {
-            staged: StagedSummary::new(report.groups().staged),
+            staged: StagedSummary::new(groups.staged),
             branch: report.branch,
             tip: self.runner.tip_commit(&dir)?,
             identity,
