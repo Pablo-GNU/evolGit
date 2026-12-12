@@ -364,8 +364,25 @@ await inChrome(async ({open,size,ev,key,call})=> {
         assert.equal(one(nodes,'button',name).props.expanded,expanded[index],label);
       }
       assert.equal(find(nodes,'region',/^Unified diff for /).length,expanded.filter(Boolean).length,label);
+    } else if(label==='new file deletion opt-in'){
+      one(nodes,'group',/^Delete progress-checklist\.md\?$/);
+      assert.equal(one(nodes,'button',/^Cancel$/).props.focused,true);
+      assert.equal(one(nodes,'checkbox',/^Delete this new file$/).props.checked,'false');
+      const deletion=one(nodes,'button',/^Delete file progress-checklist\.md$/);
+      assert.equal(deletion.props.disabled,true);
+      assert.match(deletion.description,/notes\/progress-checklist\.md/);
+    } else if(label==='slice 5 unavailable actions'){
+      const stash=one(nodes,'button',/^Stash changes…$/);
+      assert.equal(stash.props.disabled,true);
+      assert.equal(stash.description,'Stash changes will be available in a later slice.');
+      for(const name of [/^Discard all…$/,/^Discard changes to course-progress\.ts…$/,/^Discard hunk 1 of course-progress\.ts$/]){
+        const discard=one(nodes,'button',name);
+        assert.equal(discard.props.disabled,true);
+        assert.equal(discard.description,'Discard is unavailable until Undo is verified on Windows and WSL.');
+      }
+      assert.equal(find(nodes,'button',/^Undo$/).length,0);
     } else if(label==='discard undo strip'){
-      assert.equal(one(nodes,'button',/^Undo$/).description,'available for 30 s');
+      assert.equal(one(nodes,'button',/^Undo$/).description,'available for 30 s in this offline demo');
       await assertStatus(/^Discarded changes to course-progress\.ts$/);
     } else {
       const all=label==='discard all confirmation (checkbox checked)';

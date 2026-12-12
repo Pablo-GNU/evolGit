@@ -29,6 +29,7 @@ const labels=[
   'Server: token cannot create issues','Server: issues disabled','Server: issue title rejected',
   'Issue: template unreadable',
   'Pictures: hide','Pictures: show','Pictures: fail to load',
+  'Toggle slice 5 availability',
 ];
 
 await inChrome(async ({open,size,ev,key,call,errors})=>{

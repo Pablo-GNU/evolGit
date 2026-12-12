@@ -281,15 +281,18 @@ export const workingTreeStates=[
   ['working tree expanded all','#file-2[aria-expanded=true]',['#expand-all']],
   ['working tree collapsed all','#file-0[aria-expanded=false]',['#collapse-all']],
   ['discard file confirmation','#file-confirm-0 .tree-confirm',['#discard-file-0']],
+  ['new file deletion opt-in','#file-confirm-2 .tree-confirm',['#discard-file-2']],
+  ['slice 5 unavailable actions','#discard-all-reason',[]],
   ['discard all confirmation (checkbox checked)','#discard-untracked:checked',['#discard-all','#discard-untracked']],
   ['discard undo strip','#undo-discard',['#discard-file-0','#confirm-discard']],
 ].map(([label,selector,buttons])=>[label,selector,async (ev,call)=>{
+  if(selector==='#discard-all-reason')await mouseDemoEvent(ev,call,'Toggle slice 5 availability');
   for(const button of buttons){
     if(button==='#confirm-discard'){
       // A pointer click this soon is guarded; a deliberate keyboard confirmation is not.
       await focus(ev,button);
       await press(call,'Enter','Enter',13);
-    } else await mouseClick(ev,call,button);
+    } else await revealAndClick(ev,call,button);
   }
   await waitFor(ev,selector=>!!document.querySelector(selector)?.getClientRects().length,label,selector);
   await settleScroll(ev,selector);

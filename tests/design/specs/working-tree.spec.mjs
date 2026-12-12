@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {assertConfirmHints,atCooldownBoundary} from './activation-assertions.mjs';
 import {inChrome} from '../lib/browser.mjs';
-import {boardURL,controlLayoutIssues,focus,mouseClick,press,settleScroll,wait,waitFor} from '../lib/helpers.mjs';
+import {boardURL,controlLayoutIssues,focus,mouseClick,mouseDemoEvent,press,revealAndClick,settleScroll,wait,waitFor} from '../lib/helpers.mjs';
 import {visible,visibleText} from '../lib/demo-events.mjs';
 import {assertPoliteAnnouncements,clearLiveRegions,installLiveRegions,readLiveRegions} from '../lib/live-regions.mjs';
 
@@ -11,6 +11,10 @@ const names=['course-progress.ts','course-progress.test.ts','progress-checklist.
 const labels=['Expand all','Collapse all','Unified','Split','Stage all','Discard all…','Stash changes…'];
 const confirmation='.tree-confirm', confirm='#confirm-discard', cancel='#cancel-discard', undo='#undo-discard';
 const all='#discard-all', checkbox='#discard-untracked', bulk='#stage-all', summary='#file-summary';
+const sliceAvailability='Toggle slice 5 availability';
+const stashReason='Stash changes will be available in a later slice.';
+const discardReason='Discard is unavailable until Undo is verified on Windows and WSL.';
+const newHunkReason='This patch adds the whole file. Use Discard… on the file to review deletion.';
 const fileQuestion=index=>index===2?`Delete ${names[index]}?`:`Discard all changes to ${names[index]}?`;
 const tracked=()=>fileQuestion(0), allQuestion='Discard all changes?';
 const paths=['src/features/progress/course-progress.ts','src/features/progress/course-progress.test.ts','notes/progress-checklist.md'];
@@ -154,7 +158,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.equal(await checked(),false);
     assert.deepEqual(await commands(),[restoreTracked]);
   };
-  const undoOffer=label=>expectText('#discard-undo',`Discarded ${label} · Undo available for 30 s`);
+  const undoOffer=label=>expectText('#discard-undo',`Discarded ${label} · Undo available for 30 s in this offline demo`);
   const trash=async(selector,label)=>{
     await expectText(selector,label);
     assert.ok(await ev(selector=>{
@@ -242,6 +246,10 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
       await expectText(`${confirmation} [role=status]`,'');
       await announcements('blocked pointer triggers',[]);
 
+      if(trigger==='#discard-file-2'){
+        assert.equal(await enabled(confirm),false,'a double-click cannot opt in to file deletion');
+        await activate(checkbox,'Space');
+      }
       const point=await hitPoint(confirm);
       await clickAt(point,1);await assertInsideGuard(started,'first pointer click on Confirm');
       const hint='Press again to confirm.';
@@ -437,37 +445,32 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     await expectText(summary,'2 changed files · 2 fully staged files');
   });
 
-  for(const stagedNew of [false,true])await scenario(`discarding a ${stagedNew?'staged-new':'untracked'} hunk opens a file deletion review`,async()=>{
+  for(const stagedNew of [false,true])await scenario(`whole-file addition cannot be discarded as a ${stagedNew?'staged-new':'untracked'} hunk`,async()=>{
     await mouse('#expand-all');
     if(stagedNew)await activate('#stage-0-file-2');
-    const trigger='#discard-hunk-2-0', before=await hunkSnapshot();
-    await activate(trigger);
-    await inline('#hunk-confirm-2-0',fileQuestion(2));await confirmName('Delete file',`Delete ${names[2]}`);
-    assert.deepEqual(await commands(),[(stagedNew?remove:clean)+paths[2]]);
-    await key('Escape');await expectFocus(trigger);
+    const trigger='#discard-hunk-2-0', before=await hunkSnapshot(), index=await text('#commit-staged');
+    assert.equal(await enabled(trigger),false);
+    const description=await ev(trigger=>document.querySelector(trigger).getAttribute('aria-describedby'),trigger);
+    await expectText(`#${description}`,newHunkReason);
+    await clearLiveRegions(ev);await revealAndClick(ev,call,trigger);await activate(trigger);
     assert.equal(await exists(confirmation),false);assert.equal(await exists(undo),false);
-    assert.deepEqual(await hunkSnapshot(),before);
+    assert.deepEqual(await hunkSnapshot(),before);await expectText('#commit-staged',index);
+    await announcements('unavailable hunk discard',[]);
   });
 
   await scenario('per-file discard review, Escape, and immediate Cancel with Enter',async()=>{
-    const before=await snapshot(), path=await filePath(0), untracked=await filePath(2);
-    assert.equal(path,'src/features/progress/course-progress.ts');assert.equal(untracked,'notes/progress-checklist.md');
-    await trash('#discard-file-0','Discard…');await mouse('#discard-file-0');let opened=await clock();
+    const before=await snapshot(), path=await filePath(0);
+    assert.equal(path,paths[0]);
+    await trash('#discard-file-0','Discard…');await mouse('#discard-file-0');const opened=await clock();
     await inline('#file-confirm-0',tracked());
     await expectText('#discard-detail','Staged and unstaged changes in this file will be lost. Git cannot restore them.');
     assert.deepEqual(await commands(),[restore+path]);await trash(confirm,'Discard');
+    assert.equal(await exists(checkbox),false,'tracked files do not require new-file deletion opt-in');
     await key('Escape');await expectFocus('#discard-file-0');assert.equal(await exists(confirmation),false);assert.deepEqual(await snapshot(),before);
-    await afterGuard(opened);await activate('#discard-file-2');opened=await clock();
-    await inline('#file-confirm-2',fileQuestion(2));
-    await expectText('#discard-detail','It is not tracked by Git, so it cannot be restored.');
-    assert.deepEqual(await commands(),[clean+untracked]);await trash(confirm,'Delete file');
-    await confirmName('Delete file',`Delete ${names[2]}`);
+    await activate('#discard-file-0');await inline('#file-confirm-0',tracked());
     await key('Enter');await assertInsideGuard(opened,'Cancel with Enter');
-    await expectFocus('#discard-file-2');assert.equal(await exists(confirmation),false);
+    await expectFocus('#discard-file-0');assert.equal(await exists(confirmation),false);
     assert.deepEqual(await snapshot(),before);assert.equal(await exists(undo),false);
-    await afterGuard(opened);await activate('#discard-file-2');await outcome(confirm,`Discarded changes to ${names[2]}`);
-    assert.deepEqual(await fileNames(),names.slice(0,2));await expectText(summary,'2 changed files · 0 fully staged files');
-    await mouse(undo);assert.deepEqual(await snapshot(),before);
   });
 
   await scenario('discard updates the Commit trigger and Undo restores exact partial staging and diff',async()=>{
@@ -526,29 +529,70 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     await outcome(confirm,`Discarded changes to ${names[2]}`);await empty();
   });
 
-  await scenario('staged-new file review offers deletion, not restore; mixed bulk opt-in removes it',async()=>{
+  for(const stagedNew of [false,true])await scenario(`single ${stagedNew?'staged-new':'untracked'} file deletion requires a fresh opt-in`,async()=>{
+    await mouse('#expand-all');
+    if(stagedNew)await activate('#stage-0-file-2');
+    const trigger='#discard-file-2', before=await hunkSnapshot(), index=await text('#commit-staged');
+    const openReview=async()=>{
+      await activate(trigger);await inline('#file-confirm-2',fileQuestion(2));
+      await expectText('#discard-path',paths[2]);
+      await expectText('#discard-detail',stagedNew?'It was staged as a new file and does not exist in HEAD. Git cannot restore it.':
+        'It is not tracked by Git, so it cannot be restored.');
+      await expectText(`label:has(${checkbox})`,'Delete this new file');
+      await confirmName('Delete file',`Delete file ${names[2]}`);
+      assert.equal(await checked(),false);assert.equal(await enabled(confirm),false);assert.deepEqual(await commands(),[]);
+    };
+    await openReview();await clearLiveRegions(ev);await mouse(confirm);
+    assert.deepEqual(await hunkSnapshot(),before);await expectText('#commit-staged',index);
+    assert.equal(await exists(undo),false);await announcements('unchecked file deletion',[]);
+    await activate(checkbox,'Space');await expectFocus(checkbox);assert.equal(await enabled(confirm),true);
+    assert.deepEqual(await commands(),[(stagedNew?remove:clean)+paths[2]]);
+    await activate(checkbox,'Space');assert.equal(await enabled(confirm),false);assert.deepEqual(await commands(),[]);
+    await activate(checkbox,'Space');await key('Escape');await expectFocus(trigger);
+    assert.deepEqual(await hunkSnapshot(),before);await expectText('#commit-staged',index);
+    await openReview();await mouse(checkbox);
+    await outcome(confirm,`Discarded changes to ${names[2]}`);
+    assert.deepEqual(await hunkSnapshot(),before.slice(0,2));await expectText('#commit-staged','Nothing staged');
+    await undoOffer(names[2]);await outcome(undo,`Restored ${names[2]}`);
+    assert.deepEqual(await hunkSnapshot(),before);await expectText('#commit-staged',index);
+  });
+
+  await scenario('mixed bulk opt-in deletes the staged-new file with git rm',async()=>{
     await outcome(bulk,'Staged 3 files');
-    await mouse('#discard-file-2');const opened=await clock();await inline('#file-confirm-2',fileQuestion(2));
-    await expectText('#discard-detail','It was staged as a new file and does not exist in HEAD. Git cannot restore it.');
-    assert.deepEqual(await commands(),[remove+paths[2]]);await trash(confirm,'Delete file');
-    await confirmName('Delete file',`Delete ${names[2]}`);
-    await key('Escape');await expectFocus('#discard-file-2');
-    await afterGuard(opened);await activate(all);await bulkReview();
+    await activate(all);await bulkReview();
     await mouse(checkbox);assert.deepEqual(await commands(),[restoreTracked,remove+paths[2]]);
     await outcome(confirm,'Discarded changes to 3 files');await empty();
   });
 
-  const chooseDemo=async label=>{
-    await mouse('#demo-events');
-    const selector=await ev(label=>{
-      const trigger=document.querySelector('#demo-events');
-      const menu=document.getElementById(trigger.getAttribute('aria-controls'));
-      const item=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.innerText.trim()===label);
-      if(!item?.getClientRects().length)return null;
-      return `#${CSS.escape(menu.id)} [role=menuitem]:nth-child(${[...menu.children].indexOf(item)+1})`;
-    },label);
-    assert.ok(selector,`visible Demo event: ${label}`);await mouse(selector);
-  };
+  const chooseDemo=label=>mouseDemoEvent(ev,call,label);
+  await scenario('slice 5 shows disabled Stash and Discard, with staging and a separate offline Undo reference',async()=>{
+    await chooseDemo(sliceAvailability);await expectFocus('#demo-events');
+    assert.deepEqual(await ev(toolbar=>[...document.querySelectorAll(`${toolbar} button`)].map(button=>button.innerText.trim()),toolbar),labels);
+    const before=await hunkSnapshot(), index=await text('#commit-staged');
+    for(const [selector,reason] of [['#stash-open',stashReason],[all,discardReason],['#discard-file-0',discardReason],[firstHunk.trigger,discardReason]]){
+      assert.ok(await exists(selector),`${selector} is visible`);assert.equal(await enabled(selector),false,selector);
+      const description=await ev(selector=>document.querySelector(selector).getAttribute('aria-describedby'),selector);
+      await expectText(`#${description}`,reason);
+    }
+    await clearLiveRegions(ev);
+    for(const selector of ['#stash-open',all,'#discard-file-0',firstHunk.trigger]){
+      await revealAndClick(ev,call,selector);await activate(selector);
+    }
+    await key('s',10); // Control+Shift+S
+    assert.equal(await exists('#stash-composer'),false);assert.equal(await exists(confirmation),false);
+    assert.equal(await exists(undo),false);assert.equal(await exists('#write-status'),false);
+    assert.deepEqual(await hunkSnapshot(),before);await expectText('#commit-staged',index);
+    await announcements('unavailable slice 5 actions',[]);
+    await outcome(bulk,'Staged 3 files');await expectText(summary,'3 changed files · 3 fully staged files');
+    await outcome(bulk,'Unstaged 3 files');await expectText(summary,'3 changed files · 0 fully staged files');
+    await chooseDemo(sliceAvailability);
+    assert.equal(await enabled('#stash-open'),true);assert.equal(await enabled(all),true);
+    await activate('#discard-file-0');await outcome(confirm,`Discarded changes to ${names[0]}`);await undoOffer(names[0]);
+    await chooseDemo(sliceAvailability);assert.equal(await exists(undo),false);
+    await chooseDemo(sliceAvailability);await outcome(undo,`Restored ${names[0]}`);
+    assert.deepEqual(await hunkSnapshot(),before);
+  },1024,640);
+
   const enterDraft=async()=>{
     await mouse('#commit-open');await expectFocus('#commit-message');await call('Input.insertText',{text:draft});
     await key('Tab');await expectFocus('#commit-body');await call('Input.insertText',{text:body});await key('Escape');

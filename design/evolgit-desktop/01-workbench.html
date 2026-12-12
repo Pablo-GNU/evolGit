@@ -199,6 +199,8 @@
     .tree-group, .file-actions, .tree-confirm-actions, .tree-undo { display: flex; align-items: center; gap: 4px; }
     .tree-toolbar > :not(:first-child) { border-inline-start: 1px solid var(--line); padding-inline-start: 6px; }
     .tree-toolbar .control, .segmented button, .file-actions .control, .tree-confirm .control, .tree-undo .control { min-height: 26px; padding: 2px 6px; gap: 4px; font-size: 12px; white-space: nowrap; }
+    .control[data-action^="discard-"][aria-describedby][aria-disabled="true"], #stash-open[aria-disabled="true"] { color: var(--muted); background: transparent; cursor: default; }
+    .tree-action-reason { padding: 3px 8px; border-bottom: 1px solid var(--line); }
     .segmented { display: flex; border: 1px solid var(--line); border-radius: 4px; }
     .segmented button { display: inline-flex; align-items: center; background: var(--panel); border: 0; }
     .segmented button + button { border-left: 1px solid var(--line); }
@@ -878,8 +880,9 @@
           </div>
         </div>
         <div id="discard-all-confirmation"></div>
+        <p class="meta tree-action-reason" id="discard-all-reason" hidden></p>
         <div class="tree-undo" id="discard-undo" hidden>
-          <span id="discard-undo-label"></span><span aria-hidden="true">·</span><span class="tree-undo-offer"><button type="button" class="control outline" id="undo-discard" data-write data-action="undo-discard" aria-describedby="discard-undo-duration">Undo</button><span id="discard-undo-duration">available for 30 s</span></span>
+          <span id="discard-undo-label"></span><span aria-hidden="true">·</span><span class="tree-undo-offer"><button type="button" class="control outline" id="undo-discard" data-write data-action="undo-discard" aria-describedby="discard-undo-duration">Undo</button><span id="discard-undo-duration">available for 30 s in this offline demo</span></span>
         </div>
         <div class="write-status tree-write-status" id="write-status" hidden>
           <span class="status-note" id="write-message"></span>
@@ -887,7 +890,7 @@
           <button class="control outline" id="show-lock-details" type="button" aria-expanded="false" aria-controls="lock-details" hidden>Details</button>
           <p id="lock-details" hidden><code>.git/index.lock</code> · EvolGit never deletes this file. If no Git process is running, remove it yourself and retry.</p>
         </div>
-        <p class="meta" id="stash-open-reason" hidden></p>
+        <p class="meta tree-action-reason" id="stash-open-reason" hidden></p>
         <section class="stash-panel" id="stash-composer" aria-labelledby="stash-composer-title" hidden>
           <h2 id="stash-composer-title">Stash changes</h2>
           <form id="stash-form">
@@ -3134,7 +3137,8 @@
           fileButton(current ? 'stage-file' : `stage-file-${index}`, 'stage-file', index,
             fullyStaged(entry) ? 'Unstage file' : 'Stage file', 'check'),
           fileButton(`discard-file-${index}`, 'discard-file', index, 'Discard…', 'trash',
-            { 'aria-expanded': confirming, 'aria-controls': confirmId, 'aria-label': `Discard changes to ${name(entry)}…` })) : '';
+            { 'aria-expanded': confirming, 'aria-controls': confirmId, 'aria-label': `Discard changes to ${name(entry)}…`,
+              ...(tree.slice5 ? { 'aria-describedby': 'discard-all-reason' } : {}) })) : '';
         const diff = node('div', { class: 'diff-scroll', id: diffId, 'data-file-diff': '',
           tabindex: 0, role: 'region', 'aria-label': `${layout === 'split' ? 'Split' : 'Unified'} diff for ${name(entry)}`,
           ...(!expanded ? { hidden: '' } : {}) },
@@ -3164,6 +3168,7 @@
       const key = sideBySide
         ? node('div', { class: 'diff-key split-row' }, node('span', { class: 'side' }, ...labels('Old', '', 'Before')), node('span', { class: 'side' }, ...labels('New', '', 'After')))
         : node('div', { class: 'diff-key unified' }, ...labels('Old', 'New', '', 'Patch'));
+      const reasonId = tree.slice5 ? 'discard-all-reason' : entry.untracked ? `discard-hunk-reason-${fileIndex}` : '';
       const patches = entry.hunks.map((hunk, index) => {
         let old = hunk.old;
         let next = hunk.next;
@@ -3186,6 +3191,7 @@
           'data-index': index, 'data-file-index': fileIndex, 'aria-label': `${verb} hunk ${index + 1}: ${hunk.title}`,
         }, `${verb} hunk`), fileButton(`discard-hunk-${fileIndex}-${index}`, 'discard-hunk', index, 'Discard hunk…', 'trash', {
           'data-file-index': fileIndex, 'aria-expanded': confirming, 'aria-controls': confirmId, 'aria-label': `Discard hunk ${index + 1} of ${name(entry)}`,
+          ...(reasonId ? { 'aria-describedby': reasonId } : {}),
         })) : '';
         const header = node('div', { class: 'hunk-bar', ...(working ? { 'data-ctx': 'hunk' } : {}) }, select, working && state().external.writeNotice?.changed === hunk
           ? node('span', { class: 'update-badge' }, icon('alert'), 'Changed') : '', actions);
@@ -3194,7 +3200,9 @@
           ...(confirming && tree.confirming.above ? [review, header] : [header, review]),
           node('div', { class: 'diff-rows' }, ...(sideBySide ? splitRows(rows) : rows.map(unifiedRow))));
       });
-      return node('div', { class: sideBySide ? 'diff-body split' : 'diff-body' }, key, ...patches);
+      return node('div', { class: sideBySide ? 'diff-body split' : 'diff-body' }, key,
+        ...(working && entry.untracked && !tree.slice5 ? [node('p', { class: 'meta tree-action-reason', id: reasonId }, newHunkDiscardReason)] : []),
+        ...patches);
     }
 
     const gutter = (number) => node('span', { class: 'gutter' }, String(number));
@@ -3336,26 +3344,32 @@
       const working = local();
       const allStaged = files.length > 0 && files.every(fullyStaged);
       const locked = commitLocked(data);
+      const unavailable = discardUnavailable(data);
       const confirmingAll = working && tree.confirming?.path === '';
       for (const id of ['tree-expand-actions', 'tree-write-actions', 'tree-stash-actions']) $(id).hidden = !working;
       for (const id of ['expand-all', 'collapse-all']) $(id).disabled = !files.length;
       $('unified-view').setAttribute('aria-pressed', state().layout === 'unified');
       $('split-view').setAttribute('aria-pressed', state().layout === 'split');
-      $('stage-all').disabled = $('discard-all').disabled = !files.length;
+      $('stage-all').disabled = !files.length;
       $('stage-all').setAttribute('aria-disabled', Boolean(locked || !files.length));
       $('stage-all').querySelector('span').textContent = allStaged ? 'Unstage all' : 'Stage all';
       $('stage-all').title = allStaged ? 'git restore --staged -- .' : 'git add -A';
-      $('discard-all').setAttribute('aria-disabled', Boolean(locked || !files.length));
-      $('discard-all').setAttribute('aria-expanded', confirmingAll);
+      const discardAll = $('discard-all');
+      discardAll.disabled = !files.length && !unavailable;
+      discardAll.setAttribute('aria-disabled', Boolean(locked || discardAll.disabled || unavailable));
+      discardAll.setAttribute('aria-expanded', confirmingAll);
+      if (unavailable) discardAll.setAttribute('aria-describedby', 'discard-all-reason');
+      else discardAll.removeAttribute('aria-describedby');
+      stashReason($('discard-all-reason'), working ? unavailable : '');
       const allConfirmation = $('discard-all-confirmation');
       allConfirmation.hidden = !confirmingAll;
       updateChildren(allConfirmation, confirmingAll ? [renderDiscardConfirmation(tree.confirming)] : []);
       if (confirmingAll && $('discard-untracked')) $('discard-untracked').checked = tree.confirming.include;
       for (const button of treeScroll.querySelectorAll('.file-actions button, .hunk-actions button, #confirm-discard')) {
-        button.setAttribute('aria-disabled', locked || button.disabled);
+        button.setAttribute('aria-disabled', locked || button.disabled || button.matches('[data-action^="discard-"][aria-describedby]'));
       }
       if ($('discard-untracked')) $('discard-untracked').disabled = locked;
-      $('discard-undo').hidden = !working || !tree.undo;
+      $('discard-undo').hidden = !working || Boolean(unavailable) || !tree.undo;
       $('undo-discard').setAttribute('aria-disabled', locked);
       if (tree.undo) $('discard-undo-label').textContent = 'Discarded ' + tree.undo.label;
     }
@@ -3375,12 +3389,16 @@
     }
     cooldown.announce = (message) => announce(repo(), message);
 
+    const slice5DiscardReason = 'Discard is unavailable until Undo is verified on Windows and WSL.';
+    const newHunkDiscardReason = 'This patch adds the whole file. Use Discard… on the file to review deletion.';
+    const discardUnavailable = (data, entry, hunk) => data.state.tree.slice5 ? slice5DiscardReason :
+      hunk && entry?.untracked ? newHunkDiscardReason : '';
     const discardArg = (data, path) => /^[\w./-]+$/.test(path) ? path : shellQuote(data, path);
     function renderDiscardConfirmation(review) {
       const { path, tracked, stagedNew, untracked, include } = review;
       const newFiles = [...stagedNew, ...untracked];
       const entry = tracked[0] || newFiles[0];
-      const hunk = tracked.length && review.hunk;
+      const { hunk } = review;
       const single = Boolean(path);
       const deleting = single && !tracked.length;
       const label = hunk ? `Discard ${review.hunkLabel}?` : single ?
@@ -3402,23 +3420,24 @@
           newFiles.length ? node('ul', {}, ...newFiles.map(({ path }) => node('li', {}, path))) : '');
       const buttons = node('div', { class: 'tree-confirm-actions' },
         node('button', { type: 'button', id: 'confirm-discard', 'data-write': '', class: 'control outline tree-danger', 'data-action': 'confirm-discard',
-          'aria-describedby': 'discard-question discard-detail',
-          ...(hunk || deleting ? { 'aria-label': label.slice(0, -1) } : {}),
-          ...(!single && !tracked.length && !include ? { disabled: '' } : {}) },
+          'aria-describedby': deleting ? 'discard-question discard-path discard-detail' : 'discard-question discard-detail',
+          ...(hunk || deleting ? { 'aria-label': deleting ? `Delete file ${name(entry)}` : label.slice(0, -1) } : {}),
+          ...(!tracked.length && !include ? { disabled: '' } : {}) },
           icon('trash'), hunk ? 'Discard hunk' : single ? deleting ? 'Delete file' : 'Discard' : 'Discard all'),
         node('button', { type: 'button', id: 'cancel-discard', class: 'control', 'data-action': 'cancel-discard' }, 'Cancel'),
         node('span', { class: 'meta', role: 'status', 'data-confirm-hint': '' }, guard.hint(review)));
       const command = (prefix, files) => files.length ?
         node('p', {}, node('code', {}, prefix + files.map(({ path }) => discardArg(repo(), path)).join(' '))) : '';
       return node('div', { class: 'tree-confirm', role: 'group', 'aria-labelledby': 'discard-question' },
-        node('strong', { id: 'discard-question' }, label), detail,
-        !single && newFiles.length ? node('label', { class: 'tree-confirm-check' },
+        node('strong', { id: 'discard-question' }, label),
+        deleting ? node('p', { id: 'discard-path', class: 'meta mono' }, entry.path) : '', detail,
+        newFiles.length ? node('label', { class: 'tree-confirm-check' },
           node('input', { type: 'checkbox', id: 'discard-untracked', ...(include ? { checked: '' } : {}) }),
-          `Also delete ${countLabel(newFiles.length, 'new file')} (untracked or staged as new)`) : '',
+          deleting ? 'Delete this new file' : `Also delete ${countLabel(newFiles.length, 'new file')} (untracked or staged as new)`) : '',
         hunk ? node('p', {}, node('code', {}, `git apply -R ${review.inIndex ? '--index' : '--recount'} <patch of this hunk>`)) :
           command(restoreCommand, tracked),
-        deleting || include ? command('git rm -f -- ', stagedNew) : '',
-        deleting || include ? command('git clean -f -- ', untracked) : '',
+        include ? command('git rm -f -- ', stagedNew) : '',
+        include ? command('git clean -f -- ', untracked) : '',
         buttons);
     }
     function discardTrigger({ path, hunk }) {
@@ -3431,15 +3450,15 @@
       const { path, hunk } = target;
       const data = repo();
       const { tree, external } = data.state;
-      if (cooldown.blocked(discardKey(data, target)) || commitLocked(data)) return;
+      const files = data.revisions[0].files.filter((entry) => !path || entry.path === path);
+      if (!files.length || discardUnavailable(data, files[0], hunk) ||
+          cooldown.blocked(discardKey(data, target)) || commitLocked(data)) return;
       const pointer = event?.detail > 0;
       if (pointer && (event.detail > 1 || guard.early(event, tree))) {
         $('cancel-discard')?.focus({ preventScroll: true });
         return;
       }
       if (!local()) inspectRef('');
-      const files = revision().files.filter((entry) => !path || entry.path === path);
-      if (!files.length) return;
       const trigger = () => discardTrigger(target);
       if (!trigger()) return;
       const triggerTop = trigger().getBoundingClientRect().top;
@@ -3485,11 +3504,11 @@
       const data = repo();
       const { tree, staged } = data.state;
       const review = tree.confirming;
-      if (!local() || !review || cooldown.blocked(discardKey(data, review)) || commitLocked(data) ||
-          !guard.confirm(event, review, $('confirm-discard').closest('.tree-confirm'))) return;
+      if (!local() || !review || cooldown.blocked(discardKey(data, review)) || commitLocked(data)) return;
       const { path, hunk, tracked, stagedNew, untracked, include, hunkLabel } = review;
-      const taken = [...tracked, ...(path || include ? [...stagedNew, ...untracked] : [])];
-      if (!taken.length) return;
+      if (discardUnavailable(data, stagedNew[0] || untracked[0], hunk)) return;
+      const taken = [...tracked, ...(include ? [...stagedNew, ...untracked] : [])];
+      if (!taken.length || !guard.confirm(event, review, $('confirm-discard').closest('.tree-confirm'))) return;
       const working = data.revisions[0];
       const label = hunkLabel || (taken.length === 1 ? name(taken[0]) : countLabel(taken.length, 'file'));
       const message = (hunk ? 'Discarded ' : 'Discarded changes to ') + label;
@@ -3534,7 +3553,7 @@
       const data = repo();
       const { tree } = data.state;
       const undo = tree.undo;
-      if (!undo || commitLocked(data)) return;
+      if (!undo || discardUnavailable(data) || commitLocked(data)) return;
       // Undo is intentionally immediate; only a retry of this discard operation can cool down.
       tryWrite(data, { key: writeKey(data, undo.id, 'restore-discard'), treeWrite: 'undo-discard', message: 'Restored ' + undo.label,
         recheck: () => tree.undo === undo && Date.now() < undo.until && workingSignature(data) === undo.after,
@@ -3551,8 +3570,10 @@
     treeScroll.addEventListener('change', (event) => {
       if (event.target.id !== 'discard-untracked') return;
       if (commitLocked(repo())) { event.target.checked = state().tree.confirming.include; return; }
-      state().tree.confirming.include = event.target.checked;
-      syncTreeActions();
+      const review = state().tree.confirming;
+      review.include = event.target.checked;
+      if (review.path) render(true);
+      else syncTreeActions();
     });
     document.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-action]');
@@ -4738,6 +4759,7 @@
       const arg = branch ? /^[\w./-]+$/.test(branch) ? branch : shellQuote(data, branch) : '<name>';
       return `git stash ${verb}${verb === 'branch' ? ' ' + arg : stash.index && ['pop', 'apply'].includes(verb) ? ' --index' : ''} ${stashId(data, entry)}`;
     }
+    const slice5StashReason = 'Stash changes will be available in a later slice.';
     function syncStash() {
       const data = repo();
       const { stash, external } = data.state;
@@ -4745,12 +4767,14 @@
       const locked = commitLocked(data);
       const lockReason = locked ? 'A repository write is pending' : '';
       const canShow = local() && !external.missing;
-      const open = canShow && draft.open;
+      const unavailable = data.state.tree.slice5;
+      const open = canShow && draft.open && !unavailable;
       const openButton = $('stash-open');
-      const clean = data.revisions[0].files.length ? '' : 'No local changes to stash';
+      const reason = unavailable ? slice5StashReason : data.revisions[0].files.length ? '' : 'No local changes to stash';
       openButton.hidden = !canShow;
+      openButton.setAttribute('aria-disabled', Boolean(unavailable));
       openButton.setAttribute('aria-expanded', open);
-      stashReason($('stash-open-reason'), canShow && !open ? clean : '');
+      stashReason($('stash-open-reason'), canShow && !open ? reason : '');
       $('stash-composer').hidden = !open;
       if (open) {
         const message = $('stash-message');
@@ -4804,7 +4828,7 @@
       $('stash-conflicts').hidden = conflict !== selected;
     }
     function openStashComposer() {
-      if (!repo() || state().external.missing) return;
+      if (!repo() || state().external.missing || state().tree.slice5) return;
       state().stash.draft.open = true;
       if (!local()) inspectRef('');
       else { syncStash(); syncComposer(); }
@@ -5112,6 +5136,18 @@
       ['Issue: template unreadable', (data) => demoIssueTemplate(data, 'unreadable'), { needsIssueTemplate: true }],
       ...[['hide', 'off'], ['show', 'on'], ['fail to load', 'failed']].map(([label, mode]) =>
         ['Pictures: ' + label, () => { document.documentElement.dataset.profilePictures = mode; }]),
+      ['Toggle slice 5 availability', (data) => {
+        const { tree, stash, external } = data.state;
+        tree.slice5 = !tree.slice5;
+        if (tree.slice5) {
+          tree.confirming = null;
+          stash.draft.open = false;
+          const notice = external.writeNotice;
+          if (notice?.reviewDiscard !== undefined || ['discard', 'undo-discard'].includes(notice?.operation?.treeWrite)) setWriteNotice(data, null);
+        }
+        render(true);
+        announce(data, tree.slice5 ? 'Demo: Slice 5 availability.' : 'Demo: Offline Working tree reference.', 'info');
+      }],
     ];
     const prDefaults = { draft: false, openOnCreate: false };
     const prPicks = { reviewers: ['example-author', 'example-reviewer', 'example-contributor'], assignees: ['example-maintainer', 'example-builder'], labels: ['enhancement', 'bug', 'documentation'] };
@@ -8838,7 +8874,7 @@
         menuAction((staged ? 'unstage-' : 'stage-') + thing, (staged ? 'Unstage ' : 'Stage ') + thing,
           () => { if (current()) stage(hunkIndex, fileIndex); }, reason || (entry.hunks.length ? '' : 'No changes to stage')),
         menuAction('discard-' + thing, hunk ? 'Discard hunk…' : 'Discard changes…',
-          (event) => { if (current()) requestDiscard({ path: entry.path, hunk }, event); }, reason),
+          (event) => { if (current()) requestDiscard({ path: entry.path, hunk }, event); }, discardUnavailable(data, entry, hunk) || reason),
       ];
       if (!hunk) actions.push({}, copyAction('path', entry.path), fileManagerAction(),
         reportAction('open-in-editor', 'Open in editor', 'Opened in the editor'));
@@ -9816,7 +9852,7 @@
       const latestStash = state().stash.list[0];
       const stashWrites = commitLocked(data) ? 'A repository write is pending' : '';
       const stashCommands = [
-        ['Stash changes…', true, data.revisions[0].files.length ? '' : 'No local changes to stash', openStashComposer, 'Ctrl+Shift+S'],
+        ['Stash changes…', true, state().tree.slice5 ? slice5StashReason : data.revisions[0].files.length ? '' : 'No local changes to stash', openStashComposer, 'Ctrl+Shift+S'],
         ['Pop latest stash', true, latestStash ? stashWrites : 'No stashes', () => requestStashAction('pop', latestStash, true)],
         ['Apply latest stash', true, latestStash ? stashWrites : 'No stashes', () => requestStashAction('apply', latestStash, true)],
         ['Show stashes', false, latestStash ? '' : 'No stashes', () => { openStashes(); $('stashes-summary').focus(); }],
@@ -9838,13 +9874,13 @@
         ...(inPr ? [] : [
           ['Git: Stage all changes', true, () => stageAll(false), true],
           ['Git: Unstage all changes', true, () => stageAll(true), true],
-          ['Git: Discard all changes…', false, () => requestDiscard(), true],
+          ['Git: Discard all changes…', false, () => requestDiscard(), true, discardUnavailable(data)],
           ['View: Expand all files', false, () => expandFiles(true), false],
           ['View: Collapse all files', false, () => expandFiles(false), false],
           ['Git: Open commit editor', false, () => openComposer(), false],
-        ].map(([label, mutates, run, writes]) => {
-          const reason = external.missing ? missingWrite : label !== 'Git: Open commit editor' && !data.revisions[0].files.length ?
-            'No local changes' : writes && commitLocked(data) ? 'A repository write is pending' : '';
+        ].map(([label, mutates, run, writes, unavailable]) => {
+          const reason = external.missing ? missingWrite : unavailable || (label !== 'Git: Open commit editor' && !data.revisions[0].files.length ?
+            'No local changes' : writes && commitLocked(data) ? 'A repository write is pending' : '');
           return { label, hint: reason || data.name, reason, run, mutates };
         })),
         { label: 'Git: Create pull request…', hint: createPrReason || data.stageBranch, reason: createPrReason, shortcut: 'Ctrl+Alt+P',
