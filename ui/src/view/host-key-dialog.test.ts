@@ -13,6 +13,7 @@ it("shows the key the server presents, the destination environment and what acce
   const view = hostKeyView(unknown!);
   expect(view.changed).toBe(false);
   expect(view.title).toBe("Confirm host key");
+  expect(view).toHaveProperty("writeTitle", "If you accept");
   expect(view.facts).toEqual([
     { label: "Host", value: "git.example.invalid" },
     { label: "Port", value: "2222" },
@@ -36,6 +37,7 @@ it("shows a changed key without any way to accept it", () => {
   const view = hostKeyView(report);
   expect(view.changed).toBe(true);
   expect(view.title).toBe("Host key changed");
+  expect(view).toHaveProperty("writeTitle", null);
   expect(view.facts).toEqual([
     { label: "Host", value: "git.example.invalid" },
     { label: "Port", value: "2222" },

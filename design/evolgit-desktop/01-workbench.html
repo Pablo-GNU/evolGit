@@ -9635,11 +9635,14 @@
       unknown: { algorithm: 'ED25519', fingerprint: 'SHA256:4Xm2c0Vn1s8Qb7pJ5rTgWk9dYfLh3aZu6oEeNv2BqRs' },
       changed: { algorithm: 'RSA', fingerprint: 'SHA256:9dK1pQx4vT7bN0rM2sLwJ6yHc8fE5gA3uZ1oWqXnBtU' },
     };
-    function openHostKeyDialog(source, env, changed) {
-      const [host, port = '22'] = source.host.split(':');
+    function openHostKeyDialog(host, port, env, changed) {
       const label = environments[env].label;
       const key = changed ? hostKeys.changed : hostKeys.unknown;
       $('clone-host-key-title').textContent = changed ? 'Host key changed' : 'Confirm host key';
+      const writeTitle = $('clone-host-key-write-title');
+      writeTitle.hidden = changed;
+      if (changed) writeTitle.parentElement.removeAttribute('aria-labelledby');
+      else writeTitle.parentElement.setAttribute('aria-labelledby', writeTitle.id);
       $('clone-host-key-copy').textContent = changed
         ? `This key differs from the one ${label} already stores for ${host} · EvolGit will not accept a changed key.`
         : `${label} does not know this host key · Compare the fingerprint with the server before you accept.`;
@@ -9756,12 +9759,21 @@
           if (failed) {
             cloneFailure = true;
             cooldown.arm(key);
+            if (hostKey) {
+              const { hostname: host, port: explicitPort } = new URL(`ssh://${source.host}`);
+              const port = explicitPort || '22';
+              const label = environments[target.env].label;
+              const changed = outcome === 'hostkey-changed';
+              endClone(issue(changed
+                ? `The host key for ${host}:${port} has changed since ${label} last trusted it.`
+                : `The host key for ${source.host} is not known by ${label}.`));
+              openHostKeyDialog(host, port, target.env, changed);
+              return;
+            }
             const result = outcome === 'auth' ? issue(`Authentication failed for ${source.host}`, () => settingsLink('accounts', 'Check account in Settings')) :
               outcome === 'network' ? issue('Network unreachable. Check your connection, then try again.') :
-              hostKey ? issue(`The host key for ${source.host} is ${outcome === 'hostkey' ? 'not known' : 'changed'} by ${environments[target.env].label}.`) :
               issue('Repository not found or no access. Check the URL or select another repository.');
             endClone(result);
-            if (hostKey) openHostKeyDialog(source, target.env, outcome === 'hostkey-changed');
           } else if (progress === 100) {
             cloneTimer = undefined;
             setCloneRunning(false);

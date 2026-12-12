@@ -36,6 +36,8 @@ export function createHostKeyDialog(deps: HostKeyDialogDeps) {
     type: "button", class: "control outline", id: "clone-host-key-reject", onclick: () => rejectKey(),
   }, "Reject");
   const accept = h("button", { type: "submit", class: "control primary", id: "clone-host-key-accept" }, "Accept and retry");
+  const writeTitle = h("h3", { id: "clone-host-key-write-title" });
+  const writeSection = h("section", {}, writeTitle, copy, write, status, announcement);
   const form = h("form", { id: "clone-host-key-form" },
     h("header", { class: "dialog-head" },
       h("div", {}, terminalIcon(), title)),
@@ -43,9 +45,7 @@ export function createHostKeyDialog(deps: HostKeyDialogDeps) {
       h("section", { "aria-labelledby": "clone-host-key-facts-title" },
         h("h3", { id: "clone-host-key-facts-title" }, "Key the server presents"),
         facts),
-      h("section", { "aria-labelledby": "clone-host-key-write-title" },
-        h("h3", { id: "clone-host-key-write-title" }, "If you accept"),
-        copy, write, status, announcement)),
+      writeSection),
     h("footer", { class: "dialog-foot" }, hint, reject, accept));
   const element = h("dialog", {
     class: "acquire", id: "clone-host-key-dialog", "aria-labelledby": "clone-host-key-title",
@@ -66,6 +66,10 @@ export function createHostKeyDialog(deps: HostKeyDialogDeps) {
     const view = hostKeyView(shown, label);
     title.textContent = view.title;
     copy.textContent = view.copy;
+    writeTitle.textContent = view.writeTitle;
+    writeTitle.hidden = view.writeTitle === null;
+    if (writeTitle.hidden) writeSection.removeAttribute("aria-labelledby");
+    else writeSection.setAttribute("aria-labelledby", writeTitle.id);
     write.textContent = view.write;
     fill(facts, ...view.facts.map((row) => h("div", {},
       h("dt", {}, row.label),

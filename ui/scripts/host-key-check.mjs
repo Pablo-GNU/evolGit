@@ -77,6 +77,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await hostKeyOpen(), true, "the confirmation is modal");
     assert.equal(await modalOpen(dialog), true, "the Clone dialog stays open underneath");
     assert.equal(await text("#clone-host-key-title"), "Confirm host key");
+    assert.equal(await text("#clone-host-key-write-title"), "If you accept");
     const shown = await facts();
     assert.deepEqual(Object.keys(shown), ["Host", "Port", "Key algorithm", "SHA-256 fingerprint", "Environment"]);
     assert.deepEqual([shown.Host, shown.Port, shown.Environment], ["git.example.test", "2222", "Linux"]);
@@ -167,9 +168,11 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.deepEqual(errors, []);
   });
 
-  await scenario("a changed host key cannot be accepted by any route of the screen", async () => {
-    await sshHostKey("ssh://git@git.example.test:2222/changedkey/ssh-clone.git");
+  await scenario("a changed host key has only Reject and leaves the changed-key result in Clone", async () => {
+    const source = "ssh://git@git.example.test:2222/changedkey/ssh-clone.git";
+    await sshHostKey(source);
     assert.equal(await text("#clone-host-key-title"), "Host key changed");
+    const acceptanceHeading = await text("#clone-host-key-write-title");
     const shown = await facts();
     assert.deepEqual([shown.Host, shown.Port, shown.Environment], ["git.example.test", "2222", "Linux"]);
     assert.equal(shown["Key algorithm"], "RSA");
@@ -186,9 +189,16 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
       .filter((button) => button.getClientRects().length).map((button) => button.id)), ["clone-host-key-reject"]);
     assert.equal(await ev(() => document.querySelector("#clone-host-key-accept").hidden), true);
     assert.equal(await active(), "#clone-host-key-reject");
-    await key("Escape");
-    await waitFor(ev, () => !document.querySelector("#clone-host-key-dialog").open, "Escape to reject the changed key");
+    await click(reject);
+    await waitFor(ev, () => !document.querySelector("#clone-host-key-dialog").open, "Reject to close the changed-key dialog");
     assert.equal(await modalOpen(dialog), true);
+    assert.equal(await active(), "#clone-submit");
+    assert.equal(await text(submit), "Try again");
+    assert.deepEqual(await ev((selectors) => selectors.map((s) => document.querySelector(s).value), [url, path]),
+      [source, "/demo/ssh-clone"], "Reject keeps the clone inputs");
+    assert.deepEqual({ acceptanceHeading, result: await text(result) }, {
+      acceptanceHeading: "", result: "The host key for git.example.test:2222 has changed since Linux last trusted it.",
+    });
     await key("Escape");
     await waitFor(ev, () => !document.querySelector("#clone-repository-dialog").open, "Escape to close the Clone dialog");
     assert.deepEqual(errors, []);
@@ -197,7 +207,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
   await scenario("a changed host key accepts nothing from a click, a submit or a focused Accept", async () => {
     await sshHostKey("ssh://git@git.example.test:2222/changedkey/ssh-clone.git");
     const unchanged = await text(result);
-    assert.equal(unchanged, "The host key for git.example.test:2222 is changed by Linux.");
+    assert.equal(unchanged, "The host key for git.example.test:2222 has changed since Linux last trusted it.");
     assert.equal(await ev(() => document.querySelector("#clone-stop").hidden), true, "nothing is cloned before the decision");
     // Every route to the acceptance the screen does not render: a programmatic click, a pointer click, the form's own
     // requestSubmit, a dispatched submit event and a focus on the button that is not there.

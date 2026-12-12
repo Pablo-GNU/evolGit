@@ -20,6 +20,7 @@ export interface HostKeyView {
   title: "Confirm host key" | "Host key changed";
   facts: HostKeyFact[];
   copy: string;
+  writeTitle: "If you accept" | null;
   write: string;
   status: CloneItem;
   announcement: string;
@@ -67,6 +68,7 @@ export function hostKeyView(report: HostKeyReportDto, fallbackLabel?: string): H
     copy: changed
       ? `This key differs from the one ${label} already stores for ${report.host} · EvolGit will not accept a changed key.`
       : `${label} does not know this host key · Compare the fingerprint with the server before you accept.`,
+    writeTitle: changed ? null : "If you accept",
     write: changed
       ? `The stored known_hosts entry for ${host} stays untouched.`
       : `Accepting adds this key to the known_hosts file of ${label}. Nothing is trusted before you accept.`,

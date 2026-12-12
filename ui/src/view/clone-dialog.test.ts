@@ -282,15 +282,14 @@ it("says what a stopped clone left at the destination, and never denies a clone 
     });
 });
 
-it("hands a host key to the confirmation and says what the clone result is", () => {
+it.each([
+  ["hostKeyRequired", 0, "The host key for git.example.invalid:2222 is not known by Linux."],
+  ["hostKeyChanged", 1, "The host key for git.example.invalid:2222 has changed since WSL · Debian last trusted it."],
+] as const)("hands %s to the confirmation and explains the clone result", (outcome, index, message) => {
   const source = parseCloneSource("git@git.example.test:owner/sample.git");
-  const report = parseHostKeyReportDto((hostKeyFixture as unknown[])[1]);
-  for (const [outcome, word] of [["hostKeyRequired", "not known"], ["hostKeyChanged", "changed"]] as const) {
-    const view = resultView({ outcome, report } as CloneFinalDto, source);
-    expect(view.kind).toBe("hostKey");
-    expect(view.kind === "hostKey" && view.items).toEqual([
-      { symbol: "alert", message: `The host key for ${report.host}:${report.port} is ${word} by WSL · Debian.` },
-    ]);
-    expect(view.kind === "hostKey" && view.report).toBe(report);
-  }
+  const report = parseHostKeyReportDto((hostKeyFixture as unknown[])[index]);
+  const view = resultView({ outcome, report } as CloneFinalDto, source);
+  expect(view.kind).toBe("hostKey");
+  expect(view.kind === "hostKey" && view.items).toEqual([{ symbol: "alert", message }]);
+  expect(view.kind === "hostKey" && view.report).toBe(report);
 });

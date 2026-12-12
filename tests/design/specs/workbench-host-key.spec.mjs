@@ -5,6 +5,8 @@ import {assertPoliteAnnouncements,clearLiveRegions,installLiveRegions,readLiveRe
 
 await inChrome(async ({open,size,ev,key,errors})=>{
   const text=selector=>ev(selector=>document.querySelector(selector).innerText,selector);
+  const writeTitleVisible=()=>ev(()=>[...document.querySelectorAll('#clone-host-key-dialog h3')]
+    .some(heading=>heading.textContent==='If you accept'&&heading.getClientRects().length>0));
   const modal=id=>ev(id=>document.getElementById(id).matches(':modal'),id);
   const focused=()=>ev(()=>document.activeElement.id);
   const url='ssh://git.example.test:2222/owner/host-key-fixture.git';
@@ -22,9 +24,9 @@ await inChrome(async ({open,size,ev,key,errors})=>{
     const deadline=await ev(()=>performance.now()+700);
     await waitFor(ev,deadline=>performance.now()>=deadline,'the clone retry cooldown to expire',deadline);
   };
-  const run=async outcome=>{
+  const run=async (outcome,source=url)=>{
     if(!await ev(()=>document.querySelector('#clone-repository-dialog').open))await click(ev,'#clone-repository');
-    await enter(ev,'#clone-url',url);
+    await enter(ev,'#clone-url',source);
     await enter(ev,'#clone-outcome',outcome,'change');
     await click(ev,'#clone-submit');
     await waitFor(ev,()=>document.querySelector('#clone-host-key-dialog').open,'the host key confirmation');
@@ -42,6 +44,7 @@ await inChrome(async ({open,size,ev,key,errors})=>{
   assert.equal(await modal('clone-host-key-dialog'),true,'the host key confirmation is modal');
   assert.equal(await modal('clone-repository-dialog'),true,'the Clone dialog stays open underneath');
   assert.equal(await text('#clone-host-key-title'),'Confirm host key');
+  assert.equal(await writeTitleVisible(),true,'an unknown key still explains acceptance under its own heading');
   const unknown=await hostKeyFacts();
   assert.deepEqual(Object.keys(unknown),['Host','Port','Key algorithm','SHA-256 fingerprint','Environment']);
   assert.deepEqual([unknown.Host,unknown.Port],[`git.example.test`,'2222']);
@@ -67,7 +70,8 @@ await inChrome(async ({open,size,ev,key,errors})=>{
   assert.equal(await modal('clone-host-key-dialog'),false,'Escape rejects');
   assert.equal(await modal('clone-repository-dialog'),true);
   assert.equal(await focused(),'clone-submit','focus returns to the Clone dialog');
-  assert.match(await text('#clone-result'),/not known/,'rejecting keeps the failed clone and its inputs');
+  assert.equal(await text('#clone-result'),'The host key for git.example.test:2222 is not known by Windows.',
+    'rejecting keeps the unknown-key error');
   assert.deepEqual(await announcements('clone-milestone'),['Host key rejected · The clone was not retried.'],'Escape rejects politely');
   console.log('PASS: Escape rejects, announces politely, restores focus and leaves the failed clone retryable');
 
@@ -98,11 +102,20 @@ await inChrome(async ({open,size,ev,key,errors})=>{
     .filter(button=>button.getClientRects().length).map(button=>button.id)),['clone-host-key-reject'],
   'the changed-key state offers no acceptance');
   assert.equal(await focused(),'clone-host-key-reject');
-  await key('Escape');
+  const acceptanceHeadingVisible=await writeTitleVisible();
+  await click(ev,'#clone-host-key-reject');
   assert.equal(await modal('clone-host-key-dialog'),false);
   assert.equal(await modal('clone-repository-dialog'),true);
+  assert.deepEqual({acceptanceHeadingVisible,result:await text('#clone-result')},{
+    acceptanceHeadingVisible:false,result:'The host key for git.example.test:2222 has changed since Windows last trusted it.',
+  });
   await key('Escape');
   assert.equal(await modal('clone-repository-dialog'),false);
-  assert.deepEqual(errors,[]);
   console.log('PASS: a changed host key cannot be accepted, has no acceptance control and stays rejectable');
+
+  await run('hostkey-changed','ssh://[2001:db8::1]/owner/host-key-fixture.git');
+  await click(ev,'#clone-host-key-reject');
+  assert.equal(await text('#clone-result'),'The host key for [2001:db8::1]:22 has changed since Windows last trusted it.',
+    'the changed-key result keeps the IPv6 address intact and includes the default SSH port');
+  assert.deepEqual(errors,[]);
 });
