@@ -207,6 +207,18 @@ export function errorMessage(error: IpcError, path?: string): ErrorMessage {
   return { ...rest, detail: detail ?? error.message };
 }
 
+export function agentRepairFeedback(name: string, action: "Install agent" | "Reinstall agent", error?: IpcError) {
+  if (!error) return { notice: `Agent installed in ${name}.` };
+  if (action === "Reinstall agent") {
+    // The binary may already be on disk while the previous session is still running.
+    return {
+      notice: `Agent reinstall did not complete in ${name}.`,
+      error: { title: "Could not reinstall the EvolGit agent", detail: error.message },
+    };
+  }
+  return { notice: `The agent was not installed in ${name}.`, error: errorMessage(error) };
+}
+
 // The distribution a `\\wsl.localhost\<distro>\…` or `\\wsl$\<distro>\…` path names, however many separators follow
 // the host (the backend accepts the doubled spelling).
 const wslDistro = (path: string | undefined): string | undefined =>

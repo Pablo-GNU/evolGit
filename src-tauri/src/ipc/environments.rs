@@ -563,8 +563,9 @@ pub fn enable_environment(
 
 /// The same two steps as `enable_environment`, with its own confirmations, but
 /// a distribution that was not enabled stays so. An enabled distribution
-/// starts serving with the replacement after it handshakes; a no-op install
-/// leaves a working client alone. Run it off the UI thread.
+/// starts serving with the replacement after it handshakes; reinstalling
+/// leaves a working client alone if it already runs the installed build.
+/// Run it off the UI thread.
 pub fn install_agent(
     state: &AppState,
     name: String,
@@ -605,9 +606,9 @@ pub fn install_agent(
     })
 }
 
-/// Restart a broken client or replace a working one when a new binary was
-/// installed. A distribution that was not enabled or was disabled meanwhile
-/// gets nothing.
+/// Restart a broken client or replace a working one when an install (this
+/// one or an earlier attempt) left a new binary on disk. A distribution that
+/// was not enabled or was disabled meanwhile gets nothing.
 fn restart_client_after_install(
     state: &AppState,
     distro: &str,
@@ -617,8 +618,12 @@ fn restart_client_after_install(
     let Some(old) = state.wsl.get(distro) else {
         return Ok(());
     };
-    let was_ready = old.state() == AgentState::Ready;
-    if was_ready && !installed.copied {
+    if installed.copied {
+        old.mark_binary_replaced();
+    }
+    let previous = old.snapshot();
+    let was_ready = previous.state == AgentState::Ready;
+    if was_ready && !previous.needs_restart {
         return Ok(());
     }
     let client = AgentClient::new(installer.launcher(installed));
@@ -629,7 +634,15 @@ fn restart_client_after_install(
         if !was_ready {
             return Ok(());
         }
-        started?;
+        started.map_err(|error| {
+            IpcError::new(
+                &error.code,
+                format!(
+                    "{} (the agent that was already running stays in use)",
+                    error.message
+                ),
+            )
+        })?;
     }
     state.wsl.restart(distro, &old, client);
     if was_ready {
@@ -921,7 +934,7 @@ fn wsl_entry(
         agent_update_available: facts
             .version
             .as_deref()
-            .map(|version| version != AGENT_VERSION || facts.rebuilt),
+            .map(|version| version != AGENT_VERSION || facts.update_pending),
         agent_version: facts.version,
         hidden_tool_owned: None,
         wsl_problem: None,
@@ -947,7 +960,7 @@ fn not_enabled_facts(state: &AppState, name: &str, installed: Option<String>) ->
         status,
         git: None,
         version,
-        rebuilt,
+        update_pending: rebuilt,
     }
 }
 
@@ -958,8 +971,9 @@ struct AgentFacts {
     /// What the ready agent reported in its `hello`.
     git: Option<GitDto>,
     version: Option<String>,
-    /// The installed bytes differ from the bundle even at the same version.
-    rebuilt: bool,
+    /// The installed bytes differ from the bundle, or the running session
+    /// has yet to switch to the new binary.
+    update_pending: bool,
 }
 
 /// Waits for a request of that distribution's agent that is in flight (at most
@@ -973,7 +987,7 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
         status,
         git: None,
         version: installed.clone(),
-        rebuilt: false,
+        update_pending: false,
     };
     if state.environments.is_enabling(name) {
         return without_agent(AgentStatusDto::Starting);
@@ -988,10 +1002,11 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
             status: AgentStatusDto::Ready,
             git: snapshot.git,
             version: snapshot.agent_version.or(installed),
-            rebuilt: matches!(
-                state.environments.probe(name),
-                Some(Probe::Installed { rebuilt: true, .. })
-            ),
+            update_pending: snapshot.needs_restart
+                || matches!(
+                    state.environments.probe(name),
+                    Some(Probe::Installed { rebuilt: true, .. })
+                ),
         },
         AgentState::Stopped => without_agent(AgentStatusDto::Starting),
         AgentState::Dead => match snapshot.last_error {
@@ -1006,7 +1021,7 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
                     status: AgentStatusDto::InstallNeeded,
                     git: None,
                     version: None,
-                    rebuilt: false,
+                    update_pending: false,
                 }
             }
             Some(error) => without_agent(AgentStatusDto::Failed {

@@ -5,7 +5,7 @@ import {
   environmentRows, hostOf, runEnable, runInstall, scanStatus, type ConfirmPurpose, type EnablePlan,
   type EnvironmentRow, type ListProblem,
 } from "../view/environments";
-import { errorMessage } from "../view/messages";
+import { agentRepairFeedback, errorMessage, type ErrorMessage } from "../view/messages";
 import { renderError } from "./banners";
 
 type Api = Pick<IpcClient, "listEnvironments" | "rescanEnvironments" | "enableEnvironment" | "installAgent" | "disableEnvironment">;
@@ -61,8 +61,9 @@ export function createEnvironmentsView(deps: EnvironmentsDeps) {
         "Turning off a distribution removes it from the available environments but leaves its agent installed."),
       linuxNote, toolbar, toolOption, status, results));
 
-  const showError = (error: IpcError) => renderError(errors, errorMessage(error), () => renderError(errors, undefined, () => {}), false);
   const clearError = () => renderError(errors, undefined, () => {});
+  const showError = (error: IpcError | ErrorMessage) =>
+    renderError(errors, "code" in error ? errorMessage(error) : error, clearError, false);
 
   function row(item: EnvironmentRow): HTMLElement {
     const toggle = h("input", {
@@ -197,10 +198,11 @@ export function createEnvironmentsView(deps: EnvironmentsDeps) {
       notice = undefined;
       render();
     } else {
-      if (outcome.kind === "failed") showError(outcome.error);
+      const feedback = agentRepairFeedback(name, action, outcome.kind === "failed" ? outcome.error : undefined);
+      if (feedback.error) showError(feedback.error);
       // The list only reads: installing never checks other agents.
       await load(false);
-      notice = outcome.kind === "failed" ? `The agent was not installed in ${name}.` : `Agent installed in ${name}.`;
+      notice = feedback.notice;
       render();
     }
     findToggle(name)?.focus();

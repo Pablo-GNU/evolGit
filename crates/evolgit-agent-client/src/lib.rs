@@ -153,6 +153,8 @@ pub struct AgentSnapshot {
     pub git: Option<GitDto>,
     pub agent_version: Option<String>,
     pub last_error: Option<IpcError>,
+    /// A new binary is on disk, but this session is still serving the old one.
+    pub needs_restart: bool,
 }
 
 enum State {
@@ -166,6 +168,7 @@ struct Inner {
     last_id: u64,
     /// Counts the successful handshakes; the first session is 1.
     session: u64,
+    needs_restart: bool,
     /// Why the latest start or session failed; reported again while backing off.
     last_error: Option<IpcError>,
     backoff: Backoff,
@@ -243,6 +246,7 @@ impl AgentClient {
                 state: State::Stopped,
                 last_id: 0,
                 session: 0,
+                needs_restart: false,
                 last_error: None,
                 backoff: Backoff::new(DEFAULT_BACKOFF_INITIAL, DEFAULT_BACKOFF_CAP),
                 agent_version: None,
@@ -284,7 +288,14 @@ impl AgentClient {
             git: inner.git.clone(),
             agent_version: inner.agent_version.clone(),
             last_error: inner.last_error.clone(),
+            needs_restart: running && inner.needs_restart,
         }
+    }
+
+    /// Record a copy over the running agent's binary without touching its session.
+    pub fn mark_binary_replaced(&self) {
+        let mut inner = self.lock();
+        inner.needs_restart = inner.running();
     }
 
     /// The `agentVersion` of the latest successful handshake.
@@ -823,6 +834,7 @@ impl AgentClient {
             Ok(session) => {
                 inner.state = State::Ready(session);
                 inner.session += 1;
+                inner.needs_restart = false;
                 inner.last_error = None;
                 Ok(())
             }

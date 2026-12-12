@@ -43,7 +43,7 @@ export HOME="$state/home"
 [ -e "$state/fail-$1" ] && { echo "$1: it failed" >&2; exit 1; }
 # Starting the installed agent fails; the installer's own probe of the staged file does not.
 case "$1" in */evolgit-agent)
-  [ -e "$state/fail-launch" ] && { echo "launch: it failed" >&2; exit 1; }
+  [ -e "$state/fail-launch" ] && { read -r _; echo "launch: it failed" >&2; exit 1; }
   # Launches fail once this many have succeeded (the installer's own probe is one).
   [ -e "$state/fail-launch-after" ] && { n=$(cat "$state/launches" 2>/dev/null || echo 0); echo $((n + 1)) > "$state/launches"; [ "$n" -ge "$(cat "$state/fail-launch-after")" ] && { echo "launch: it failed" >&2; exit 1; }; }
   [ -e "$state/gate-launch" ] && { touch "$state/reached-launch"; while [ ! -e "$state/release-launch" ]; do sleep 0.01; done; } ;;
@@ -1490,6 +1490,71 @@ fn a_same_version_rebuild_is_offered_while_enabled_and_reinstall_replaces_the_se
         .unwrap()
         .repository;
     assert!(list_worktrees(&state, fresh.id).is_ok());
+}
+
+#[test]
+fn a_failed_reinstall_keeps_the_serving_session_and_can_be_retried_without_copying_again() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    fs::copy(agent_binary(), fake.state().join("home/real-agent")).unwrap();
+    let original = "#!/bin/sh\nexec \"$HOME/real-agent\" \"$@\"\n";
+    let bundle = fake.state().join("bundle");
+    fs::write(&bundle, original).unwrap();
+    let state = fake.app_with_bundle(&bundle);
+    let enabled = enable(&state, "Debian");
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+
+    let rebuilt = format!("{original}# rebuilt agent\n");
+    fs::write(&bundle, &rebuilt).unwrap();
+    let scanned = rescan_environments(&state, false).unwrap();
+    assert_eq!(entry(&scanned, "Debian").agent_update_available, Some(true));
+    // The staged installer's probe passes; only the launch at the installed path fails.
+    fs::write(fake.state().join("fail-launch"), "").unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+    let error = install_agent(&state, "Debian".into(), Some(token)).unwrap_err();
+
+    assert_eq!(error.code, "agent_failed");
+    assert_eq!(fs::read_to_string(fake.installed_agent()).unwrap(), rebuilt);
+    assert!(list_worktrees(&state, open.id.clone()).is_ok());
+    for entries in [
+        list_environments(&state, false).unwrap(),
+        rescan_environments(&state, false).unwrap(),
+    ] {
+        let debian = entry(&entries, "Debian");
+        assert!(debian.enabled);
+        assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+        assert_eq!(debian.git, enabled.git);
+        assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+        assert_eq!(debian.agent_update_available, Some(true));
+    }
+    assert_eq!(
+        error.message,
+        "The EvolGit agent did not start: the agent closed the connection (stderr: launch: it failed) (the agent that was already running stays in use)"
+    );
+
+    fs::remove_file(fake.state().join("fail-launch")).unwrap();
+    let before_retry = fake.calls().len();
+    let retried = install(&state, "Debian");
+    assert!(retried.enabled);
+    assert_eq!(retried.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(retried.agent_update_available, Some(false));
+    assert_eq!(fs::read_to_string(fake.installed_agent()).unwrap(), rebuilt);
+    assert!(!fake.calls()[before_retry..]
+        .iter()
+        .any(|call| call == "Debian dd"));
+    assert_code(list_worktrees(&state, open.id), "unknown_repository");
+    let fresh = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+    assert!(list_worktrees(&state, fresh.id).is_ok());
+    let scanned = rescan_environments(&state, false).unwrap();
+    assert_eq!(
+        entry(&scanned, "Debian").agent_update_available,
+        Some(false)
+    );
 }
 
 #[test]

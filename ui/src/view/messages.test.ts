@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import { parseIpcError } from "../ipc/guards";
 import { ipcErrorCodes, type IpcError } from "../ipc/types";
-import { errorMessage, locationBanners, openErrorMessage, safeDirectoryCommand } from "./messages";
+import { agentRepairFeedback, errorMessage, locationBanners, openErrorMessage, safeDirectoryCommand } from "./messages";
 
 const fixture = Array.from(errors, parseIpcError);
 const forCode = (code: IpcError["code"]) => {
@@ -82,6 +82,23 @@ it("explains each WSL agent transport failure with its own title and next step",
     expect(message.hint, code).toMatch(hint);
     expect(message.detail, code).toBe(forCode(code as IpcError["code"]).message);
   }
+});
+
+it("reports a failed reinstall without claiming the copy failed or the old session ended", () => {
+  const message = "The EvolGit agent did not start (the agent that was already running stays in use)";
+  expect(agentRepairFeedback("Debian", "Reinstall agent", { code: "agent_failed", message })).toEqual({
+    notice: "Agent reinstall did not complete in Debian.",
+    error: { title: "Could not reinstall the EvolGit agent", detail: message },
+  });
+  expect(agentRepairFeedback("Debian", "Reinstall agent")).toEqual({ notice: "Agent installed in Debian." });
+});
+
+it("keeps the existing feedback for a failed initial install", () => {
+  const error = forCode("distro_not_found");
+  expect(agentRepairFeedback("Debian", "Install agent", error)).toEqual({
+    notice: "The agent was not installed in Debian.",
+    error: errorMessage(error),
+  });
 });
 
 it("explains each clone error with its own title and next step", () => {
