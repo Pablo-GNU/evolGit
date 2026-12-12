@@ -107,6 +107,16 @@ fn worktree_action_fixtures() {
     let stage_requests: Vec<WorktreeStageRequest> =
         from_value(fixture["stageRequests"].clone()).unwrap();
     let diffs: Vec<WorktreeDiffDto> = from_value(fixture["diffs"].clone()).unwrap();
+    let rename = WorktreeDiffDto::from(evolgit_core::WorktreeDiff {
+        side: evolgit_core::DiffSide::Staged,
+        path: path(b"c"),
+        original_path: Some(path(b"a")),
+        content: evolgit_core::DiffContent::Unavailable {
+            reason: evolgit_core::DiffUnavailable::Binary,
+        },
+        hunk_review: None,
+    });
+    assert_eq!(diffs[2], rename);
     let path = "/repo/.git/index.lock";
     assert_fixture(
         "worktree-actions.json",
@@ -172,6 +182,29 @@ fn worktree_discard_fixture() {
                 excluded_new_files: vec![path(b"b")],
                 recovery_unavailable_reason: DISCARD_UNAVAILABLE_REASON,
                 review: "discard-review".into(),
+            }),
+            "hunkPreview": DiscardPreviewDto::from(DiscardPreview {
+                worktree: path(b"/repo"),
+                steps: vec![DiscardStep {
+                    action: DiscardAction::ReverseUnstagedHunk,
+                    paths: vec![path(b"tracked.txt")],
+                    patch: Some(concat!(
+                        "diff --git a/tracked.txt b/tracked.txt\n",
+                        "index df967b96a579e45a18b8251732d16804b2e56a55..6e5aa7ceca195942768e6e0997c3a0271b07fffc 100644\n",
+                        "--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-base\n+dirty\n"
+                    ).into()),
+                }],
+                excluded_new_files: vec![],
+                recovery_unavailable_reason: DISCARD_UNAVAILABLE_REASON,
+                review: "hunk-discard-review".into(),
+            }),
+            "success": DiscardResultDto::from(DiscardResult {
+                effects: vec![DiscardEffect {
+                    path: path(b"tracked.txt"),
+                    index_changed: Some(false),
+                    worktree_changed: Some(true),
+                }],
+                ..DiscardResult::default()
             }),
             "events": [StageLockDto { attempt: 1, max: 5, path: lock.into() }],
             "refusals": [

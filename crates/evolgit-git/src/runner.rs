@@ -273,6 +273,13 @@ impl GitRunner {
         {
             return self.execute(dir, &["rev-parse", "--path-format=absolute", option]);
         }
+        // The fallback `--git-dir` can return `.git` relative to Git's -C
+        // directory. Keep the absolute path used for checkout and lock checks.
+        let option = if query == RevParseQuery::GitDir {
+            "--absolute-git-dir"
+        } else {
+            option
+        };
         self.execute(dir, &["rev-parse", option])
     }
 

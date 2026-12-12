@@ -681,7 +681,8 @@ fn preview_reports_git_missing_pathspec_file_support_after_open() {
     git(&dir, &["add", "staged-new"]);
     fs::write(dir.join("untracked"), b"new\n").unwrap();
     let before = raw_index(&dir);
-    let (_, repo) = open(&dir);
+    let (current, repo) = open(&dir);
+    let hunk_scope = hunk(&current, &repo, DiffSide::Unstaged, "tracked.txt", 0);
     let wrapper = t.path().join("older-git");
     // Open requires 2.36+, but the Git on PATH can change after Open.
     write_executable(
@@ -708,8 +709,57 @@ exec git "$@"
             "Discard needs Git 2.26 or newer for --pathspec-from-file and --pathspec-file-nul."
         );
     }
+    let clean = preview("untracked").unwrap();
+    assert_eq!(clean.steps.len(), 1);
+    assert_eq!(clean.steps[0].action, DiscardAction::DeleteUntracked);
+    assert_eq!(clean.steps[0].paths, [p("untracked")]);
+
+    let patch = service
+        .worktree_discard_preview(&repo, &repo.root, &req(hunk_scope, false))
+        .unwrap();
+    assert_eq!(patch.steps.len(), 1);
+    assert_eq!(patch.steps[0].action, DiscardAction::ReverseUnstagedHunk);
+    assert_eq!(patch.steps[0].paths, [p("tracked.txt")]);
+    assert!(patch.steps[0]
+        .patch
+        .as_deref()
+        .unwrap()
+        .ends_with("-base\n+edit\n"));
     assert_eq!(raw_index(&dir), before);
     assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"edit\n");
+    assert_eq!(fs::read(dir.join("staged-new")).unwrap(), b"staged\n");
+    assert_eq!(fs::read(dir.join("untracked")).unwrap(), b"new\n");
+
+    // Bulk needs neither restore nor rm with opt-out when
+    // there are no tracked edits left. With opt-in it needs rm.
+    fs::write(dir.join("tracked.txt"), b"base\n").unwrap();
+    let bulk = |opt_in| {
+        service.worktree_discard_preview(&repo, &repo.root, &req(DiscardScope::All, opt_in))
+    };
+    let excluded = bulk(false).unwrap();
+    assert!(excluded.steps.is_empty());
+    assert_eq!(
+        excluded.excluded_new_files,
+        [p("staged-new"), p("untracked")]
+    );
+    assert_eq!(bulk(true).unwrap_err().code(), "discard_missing_capability");
+    assert_eq!(raw_index(&dir), before);
+
+    git(&dir, &["restore", "--staged", "--", "staged-new"]);
+    let before = raw_index(&dir);
+    let untracked_only = bulk(true).unwrap();
+    assert_eq!(untracked_only.steps.len(), 1);
+    assert_eq!(
+        untracked_only.steps[0].action,
+        DiscardAction::DeleteUntracked
+    );
+    assert_eq!(
+        untracked_only.steps[0].paths,
+        [p("staged-new"), p("untracked")]
+    );
+    assert!(untracked_only.excluded_new_files.is_empty());
+    assert_eq!(raw_index(&dir), before);
+    assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"base\n");
     assert_eq!(fs::read(dir.join("staged-new")).unwrap(), b"staged\n");
     assert_eq!(fs::read(dir.join("untracked")).unwrap(), b"new\n");
 }

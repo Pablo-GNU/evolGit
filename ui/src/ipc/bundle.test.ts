@@ -26,6 +26,8 @@ it("includes real IPC but no mock stub in the default production bundle", async 
 it("selects the mock stub in dev:mock mode", async () => {
   const code = await ipcBundle("mock");
   expect(code).toContain("/demo/main");
+  expect(code).toContain("/demo/working-tree");
+  expect(code).toContain("New working notes");
   expect(code).not.toContain("open_repository");
 });
 
@@ -37,4 +39,7 @@ it("keeps mock scenarios and fixtures out of the whole production app bundle", a
   expect(code).not.toContain("docker-desktop");
   expect(code).not.toContain("mock-token");
   expect(code).not.toContain("Y2Fm6S50eHQ=");
+  expect(code).not.toContain("mock-working-tree:");
+  expect(code).not.toContain("New working notes");
+  expect(code).not.toContain("unexpected Discard confirmation");
 });

@@ -143,16 +143,21 @@ impl RepositoryService {
         worktree_path: &GitPath,
         request: &DiscardRequest,
     ) -> Result<DiscardPreview, CoreError> {
-        // Check before resolving the worktree: an older Git can also lack
-        // the worktree/path capabilities needed for the preview itself.
-        if !self.runner.supports_discard_pathspec_file()? {
-            return Err(CoreError::DiscardMissingCapability);
-        }
         let entry = self.resolve_worktree(repo, worktree_path)?;
         let worktree = entry.worktree.path;
         let dir = native_git_path(&worktree)?;
         let lock = self.index_lock_path(&dir)?;
         let capture = self.capture_discard(&dir, &worktree, &lock, request)?;
+        // Only check the capability when a reviewed command sends paths on
+        // stdin. Reverse-apply, clean and excluded paths do not need it.
+        if capture
+            .steps
+            .iter()
+            .any(|step| step.action.args().contains(&"--pathspec-file-nul"))
+            && !self.runner.supports_discard_pathspec_file()?
+        {
+            return Err(CoreError::DiscardMissingCapability);
+        }
         Ok(DiscardPreview {
             review: capture.review(repo, &worktree, request),
             worktree,

@@ -93,6 +93,17 @@ struct Registry {
     operations: HashMap<String, Operation>,
 }
 
+// Core's destructive test engine is not available to the app. An inert
+// native executor lets app tests enter the real routing and event plumbing.
+#[cfg(test)]
+type TestDiscardExecutor = fn(
+    &Repository,
+    &GitPath,
+    &evolgit_core::DiscardRequest,
+    &str,
+    &mut dyn FnMut(evolgit_core::LockAttempt, &Path),
+) -> Result<evolgit_core::DiscardResult, CoreError>;
+
 #[derive(Default)]
 pub struct CommitState {
     registry: Mutex<Registry>,
@@ -101,6 +112,9 @@ pub struct CommitState {
     /// registers it, so that overlapping reads can be held apart.
     #[cfg(test)]
     pub(super) after_read: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Tests opt in per state. The WSL branch still uses the normal agent client.
+    #[cfg(test)]
+    pub(super) discard_executor_for_test: Option<TestDiscardExecutor>,
 }
 
 impl CommitState {
@@ -252,9 +266,9 @@ fn wsl_identity(distro: &str, common_dir: &str) -> PathBuf {
     format!("wsl:{}:{common_dir}", distro.to_ascii_lowercase()).into()
 }
 
-/// Who runs a commit of a repository. A path of a WSL distribution that is not
+/// Who serves a worktree action. A path of a WSL distribution that is not
 /// enabled has no agent, and Windows Git is never run on it instead.
-enum Served {
+pub(super) enum Served {
     Native(Repository),
     Wsl {
         client: Arc<AgentClient>,
@@ -263,7 +277,7 @@ enum Served {
     },
 }
 
-fn served(entry: Entry) -> Result<Served, IpcError> {
+pub(super) fn served(entry: Entry) -> Result<Served, IpcError> {
     match entry.handle {
         Handle::Native(repository)
             if matches!(repository.location, LocationKind::WslUnc { .. }) =>
@@ -517,7 +531,16 @@ pub fn worktree_discard(
     request: WorktreeDiscardRequest,
     mut sink: impl FnMut(StageLockDto),
 ) -> Result<DiscardResultDto, IpcError> {
-    state.service.require_discard_recovery()?;
+    let recovery = state.service.require_discard_recovery();
+    #[cfg(test)]
+    let recovery = recovery.or_else(|error| {
+        state
+            .commits
+            .discard_executor_for_test
+            .map(|_| ())
+            .ok_or(error)
+    });
+    recovery?;
     let WorktreeDiscardRequest {
         repository_id,
         worktree_path_raw,
@@ -529,16 +552,25 @@ pub fn worktree_discard(
     let served = served(state.repository(&repository_id)?)?;
     let running = begin_worktree_action(state, &served)?;
     match served {
-        Served::Native(repository) => Ok(state
-            .service
-            .worktree_discard(&repository, &path, &typed, &review, |attempt, path| {
+        Served::Native(repository) => {
+            let on_lock = |attempt: evolgit_core::LockAttempt, path: &Path| {
                 sink(StageLockDto {
                     attempt: attempt.attempt,
                     max: attempt.max,
                     path: path.to_string_lossy().into_owned(),
                 });
-            })?
-            .into()),
+            };
+            #[cfg(test)]
+            let mut on_lock = on_lock;
+            #[cfg(test)]
+            if let Some(execute) = state.commits.discard_executor_for_test {
+                return Ok(execute(&repository, &path, &typed, &review, &mut on_lock)?.into());
+            }
+            Ok(state
+                .service
+                .worktree_discard(&repository, &path, &typed, &review, on_lock)?
+                .into())
+        }
         Served::Wsl { client, remote, .. } => {
             let discard = client.start_discard(
                 &remote,

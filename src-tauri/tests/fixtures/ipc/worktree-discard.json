@@ -21,6 +21,22 @@
     "recoveryUnavailableReason": "Discard is unavailable because exact Undo has not been proven on Windows and WSL.",
     "review": "discard-review"
   },
+  "hunkPreview": {
+    "worktree": { "display": "/repo", "raw": "L3JlcG8=" },
+    "steps": [{
+      "action": "reverseUnstagedHunk",
+      "args": ["-c", "apply.ignoreWhitespace=no", "apply", "-R", "--recount", "--whitespace=nowarn", "-"],
+      "paths": [{ "display": "tracked.txt", "raw": "dHJhY2tlZC50eHQ=" }],
+      "patch": "diff --git a/tracked.txt b/tracked.txt\nindex df967b96a579e45a18b8251732d16804b2e56a55..6e5aa7ceca195942768e6e0997c3a0271b07fffc 100644\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-base\n+dirty\n"
+    }],
+    "excludedNewFiles": [],
+    "recoveryUnavailableReason": "Discard is unavailable because exact Undo has not been proven on Windows and WSL.",
+    "review": "hunk-discard-review"
+  },
+  "success": {
+    "effects": [{ "path": { "display": "tracked.txt", "raw": "dHJhY2tlZC50eHQ=" }, "indexChanged": false, "worktreeChanged": true }],
+    "unattemptedPaths": []
+  },
   "events": [{ "attempt": 1, "max": 5, "path": "/repo/.git/index.lock" }],
   "refusals": [
     { "code": "discard_unavailable", "message": "Discard is unavailable because exact Undo has not been proven on Windows and WSL." },

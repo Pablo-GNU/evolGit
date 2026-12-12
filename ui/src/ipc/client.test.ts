@@ -128,6 +128,39 @@ it("sends typed discard requests and preserves preview, refusal and partial-resu
     .toEqual({ ok: false, error: { code: "internal_error", message: "Unexpected IPC failure" } });
 });
 
+it("preserves the original path of a renamed diff", async () => {
+  const request = actions.diffRequests[2] as Parameters<typeof client.worktreeDiff>[0];
+  vi.mocked(invoke).mockResolvedValueOnce(actions.diffs[2]);
+  const response = await client.worktreeDiff(request);
+  expect(response.ok && response.value.originalPath).toEqual({ display: "a", raw: "YQ==" });
+});
+
+it("accepts a hunk discard patch and a successful result without failure, but not null optionals", async () => {
+  const request: Parameters<typeof client.worktreeDiscardPreview>[0] = {
+    ...discard.previewRequest,
+    selection: { scope: { kind: "hunk", pathRaw: "dHJhY2tlZC50eHQ=", side: "unstaged", index: 0, review: "hunk-key" }, deleteNewFiles: false },
+  };
+  const confirmation = { ...request, review: "hunk-discard-review" };
+  const { hunkPreview, success } = discard;
+  vi.mocked(invoke).mockResolvedValueOnce(hunkPreview);
+  const preview = await client.worktreeDiscardPreview(request);
+  expect(preview).toEqual({ ok: true, value: hunkPreview });
+  expect(preview.ok && preview.value.steps[0]?.patch)
+    .toContain("\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-base\n+dirty\n");
+
+  vi.mocked(invoke).mockResolvedValueOnce(success);
+  const result = await client.worktreeDiscard(confirmation, vi.fn());
+  expect(result).toEqual({ ok: true, value: success });
+  if (!result.ok) throw new Error("Missing successful discard result");
+  expect(result.value).not.toHaveProperty("failure");
+
+  const bad = { ok: false, error: { code: "internal_error", message: "Unexpected IPC failure" } };
+  vi.mocked(invoke).mockResolvedValueOnce({ ...hunkPreview, steps: hunkPreview.steps.map((step) => ({ ...step, patch: null })) });
+  expect(await client.worktreeDiscardPreview(request)).toEqual(bad);
+  vi.mocked(invoke).mockResolvedValueOnce({ ...success, failure: null });
+  expect(await client.worktreeDiscard(confirmation, vi.fn())).toEqual(bad);
+});
+
 it("rejects malformed worktree diff and staging responses", async () => {
   const request = actions.diffRequests[0] as Parameters<typeof client.worktreeDiff>[0];
   const [diff] = actions.diffs;

@@ -84,16 +84,39 @@ impl GitRunner {
         paths: &[PathBuf],
         patch: Option<Vec<u8>>,
     ) -> Result<(), GitError> {
-        let mut command = self.command(dir, action.args());
-        for key in [
-            "GIT_GLOB_PATHSPECS",
-            "GIT_NOGLOB_PATHSPECS",
-            "GIT_ICASE_PATHSPECS",
-        ] {
-            command.env_remove(key);
-        }
+        let literal_command = |args: &[&str]| {
+            let mut command = self.command(dir, args);
+            for key in [
+                "GIT_GLOB_PATHSPECS",
+                "GIT_NOGLOB_PATHSPECS",
+                "GIT_ICASE_PATHSPECS",
+            ] {
+                command.env_remove(key);
+            }
+            command
+        };
+        let mut command = literal_command(action.args());
         let input = match action {
-            DiscardAction::ReverseUnstagedHunk | DiscardAction::ReverseStagedHunk => patch,
+            DiscardAction::ReverseUnstagedHunk => patch,
+            DiscardAction::ReverseStagedHunk => {
+                let [path] = paths else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Staged hunk discard requires exactly one path",
+                    )
+                    .into());
+                };
+                // The caller has rechecked the review while holding the write
+                // slot. Read-only status leaves verified stat data in memory;
+                // apply --index can reject identical bytes using the stale
+                // on-disk stat data. Refresh only this literal path, without
+                // staging any content or weakening apply's index check.
+                let mut refresh =
+                    literal_command(&["--literal-pathspecs", "add", "--refresh", "--"]);
+                refresh.arg(path);
+                Self::execute_command(dir, &mut refresh, self.timeout, self.max_output)?;
+                patch
+            }
             _ => {
                 // An empty `clean` path list is unscoped, and NUL is a
                 // delimiter, not a path byte when passed in a pathspec file.

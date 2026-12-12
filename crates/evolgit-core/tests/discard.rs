@@ -278,8 +278,21 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
     let base: String = (1..=24).map(|n| format!("[{n:02}]\n")).collect();
     let second = base.replace("[18]", "second");
     let both = second.replace("[02]", "first");
+    let untouched = "untouched.txt";
     fs::write(dir.join(file), &base).unwrap();
-    git(&dir, &["commit", "-am", "two-hunk base"]);
+    fs::write(dir.join(untouched), "independent file\n").unwrap();
+    let set_mtime = |name, days: u64| {
+        use std::time::{Duration, UNIX_EPOCH};
+        fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(name))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(days * 86_400))
+            .unwrap();
+    };
+    set_mtime(untouched, 1);
+    git(&dir, &["add", "--", file, untouched]);
+    git(&dir, &["commit", "-m", "two-hunk base"]);
     let (service, repo) = setup(&dir);
     let hunk = |side, file| {
         let path = path(file);
@@ -299,8 +312,11 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
     ] {
         fs::write(dir.join(file), &both).unwrap();
         if side == DiffSide::Staged {
+            set_mtime(file, 1);
             git(&dir, &["add", file]);
+            set_mtime(untouched, 2);
         }
+        let untouched_stat = git(&dir, &["ls-files", "--debug", "--", untouched]);
         let before = fs::read(dir.join(".git/index")).unwrap();
         let req = hunk(side, file);
         let reviewed = preview(&service, &repo, &req);
@@ -317,8 +333,24 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
         assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
         assert_eq!(fs::read(dir.join(file)).unwrap(), changed.as_bytes());
         fs::write(dir.join(file), &both).unwrap();
+        if side == DiffSide::Staged {
+            // Make the restored bytes match the index while the cached stat
+            // data differs, independent of the filesystem's clock granularity.
+            set_mtime(file, 2);
+        }
         let result = discard(&service, &repo, &req, &reviewed);
         assert_eq!(result.failure, None, "{side:?}");
+        assert!(result.unattempted_paths.is_empty());
+        assert_eq!(result.effects.len(), 1);
+        assert_eq!(result.effects[0].path, path(file));
+        assert_eq!(
+            git(&dir, &["ls-files", "--debug", "--", untouched]),
+            untouched_stat
+        );
+        assert_eq!(
+            fs::read(dir.join(untouched)).unwrap(),
+            b"independent file\n"
+        );
         assert_eq!(
             result.effects[0].index_changed,
             Some(side == DiffSide::Staged)

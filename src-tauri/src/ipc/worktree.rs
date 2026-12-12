@@ -1,6 +1,5 @@
 //! Working-tree IPC inputs and read-only routes.
 
-use evolgit_core::{CoreError, LocationKind};
 use evolgit_wire::{
     diff::{DiffSideDto, WorktreeDiffDto},
     discard::{DiscardPreviewDto, DiscardSelectionDto},
@@ -10,6 +9,7 @@ use evolgit_wire::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    commit::{served, Served},
     error::IpcError,
     handlers::{AppState, Handle},
 };
@@ -77,17 +77,12 @@ pub fn worktree_discard_preview(
 ) -> Result<DiscardPreviewDto, IpcError> {
     let path = decode_worktree_path(&request.worktree_path_raw)?;
     let selection = request.selection.clone().to_request()?;
-    match state.repository(&request.repository_id)?.handle {
-        Handle::Native(repository)
-            if matches!(repository.location, LocationKind::WslUnc { .. }) =>
-        {
-            Err(CoreError::DiscardUnavailable.into())
-        }
-        Handle::Native(repository) => Ok(state
+    match served(state.repository(&request.repository_id)?)? {
+        Served::Native(repository) => Ok(state
             .service
             .worktree_discard_preview(&repository, &path, &selection)?
             .into()),
-        Handle::Wsl { client, remote, .. } => {
+        Served::Wsl { client, remote, .. } => {
             client.worktree_discard_preview(&remote, &request.worktree_path_raw, &request.selection)
         }
     }

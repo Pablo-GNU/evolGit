@@ -113,7 +113,7 @@
   },
   {
     "code": "wsl_commit_unavailable",
-    "message": "Committing in a repository on a WSL distribution that is not enabled for EvolGit is not available; enable the distribution first"
+    "message": "Windows Git cannot run on a WSL path; enable the distribution in EvolGit first"
   },
   {
     "code": "unknown_operation",

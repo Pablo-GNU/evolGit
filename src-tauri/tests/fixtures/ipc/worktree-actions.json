@@ -16,7 +16,7 @@
       "hunkReview": "hunk-key"
     },
     { "side": "untracked", "path": { "display": "b", "raw": "Yg==" }, "content": { "kind": "untracked", "text": "new\n" } },
-    { "side": "staged", "path": { "display": "c", "raw": "Yw==" }, "content": { "kind": "unavailable", "reason": "binary" } }
+    { "side": "staged", "path": { "display": "c", "raw": "Yw==" }, "originalPath": { "display": "a", "raw": "YQ==" }, "content": { "kind": "unavailable", "reason": "binary" } }
   ],
   "stageRequests": [
     { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "stage", "scope": { "kind": "all" }, "snapshotToken": "snapshot" },
