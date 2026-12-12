@@ -703,7 +703,6 @@ fn discard_confirmation_is_refused_for_every_scope_with_a_held_lock_on_a_linked_
         assert!(!dir.join("tracked.txt").try_exists().unwrap());
         files.map(|path| (fs::read(&path).unwrap(), fs::metadata(path).unwrap().mode()))
     };
-    let before = state();
     let mut agent = Agent::spawn();
     let opened = agent.result("open_repository", json!({"path": path_str(&fixture.main)}));
     let target = json!({
@@ -792,6 +791,7 @@ fn discard_confirmation_is_refused_for_every_scope_with_a_held_lock_on_a_linked_
 
     let lock = git_dir.join("index.lock");
     fs::write(&lock, b"external writer").unwrap();
+    let before = state();
     for (mut params, review) in [
         (file.clone(), &file_preview["review"]),
         (bulk, &bulk_preview["review"]),
