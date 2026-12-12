@@ -1,0 +1,37 @@
+{
+  "diffRequests": [
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "unstaged", "pathRaw": "YQ==" },
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "untracked", "pathRaw": "Yg==" },
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "staged", "pathRaw": "Yw==" }
+  ],
+  "diffs": [
+    {
+      "side": "unstaged",
+      "path": { "display": "a", "raw": "YQ==" },
+      "originalPath": { "display": "old", "raw": "b2xk" },
+      "content": {
+        "kind": "patch",
+        "header": "--- a/old\n+++ b/a\n",
+        "hunks": [{ "oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "text": "@@ -1 +1 @@\n-old\n-new\n" }]
+      },
+      "hunkReview": "hunk-key"
+    },
+    { "side": "untracked", "path": { "display": "b", "raw": "Yg==" }, "content": { "kind": "untracked", "text": "new\n" } },
+    { "side": "staged", "path": { "display": "c", "raw": "Yw==" }, "content": { "kind": "unavailable", "reason": "binary" } }
+  ],
+  "stageRequests": [
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "stage", "scope": { "kind": "all" }, "snapshotToken": "snapshot" },
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "unstage", "scope": { "kind": "file", "pathRaw": "Yg==" }, "snapshotToken": "snapshot" },
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "stage", "scope": { "kind": "hunk", "pathRaw": "YQ==", "index": 0, "review": "hunk-key" }, "snapshotToken": "snapshot" }
+  ],
+  "events": [
+    { "attempt": 1, "max": 5, "path": "/repo/.git/index.lock" },
+    { "event": "writeLocked", "path": "/repo/.git/index.lock" }
+  ],
+  "refusals": [
+    { "code": "index_locked", "message": "Another Git process holds the index lock /repo/.git/index.lock. EvolGit does not remove it; wait for that process to finish, then retry" },
+    { "code": "stale_snapshot", "message": "The selected changes were not reviewed in this session or have been replaced; review them again before staging or unstaging" },
+    { "code": "write_busy", "message": "Another write of this repository is still running" },
+    { "code": "invalid_path", "message": "Expected a non-empty base64 path without NUL bytes" }
+  ]
+}

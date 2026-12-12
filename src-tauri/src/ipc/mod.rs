@@ -4,6 +4,7 @@ pub mod dto;
 pub mod environments;
 pub mod error;
 pub mod handlers;
+pub mod worktree;
 
 #[cfg(test)]
 mod base64;

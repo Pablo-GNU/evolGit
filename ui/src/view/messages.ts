@@ -116,6 +116,14 @@ const messages: Record<string, Entry> = {
     title: "A commit is already running",
     hint: "Wait for it to finish, or cancel it, before starting another commit in this repository.",
   }),
+  write_busy: () => ({
+    title: "Another write is already running",
+    hint: "Wait for it to finish, then review the changes again before retrying.",
+  }),
+  index_refresh_failed: () => ({
+    title: "The index changed, but its status could not be refreshed",
+    hint: "Refresh the worktree and review what is staged before taking another action.",
+  }),
   wsl_commit_unavailable: () => ({
     title: "Enable this WSL distribution to commit here",
     hint: "This repository is on a WSL distribution that is not enabled for EvolGit, and EvolGit will not run Windows Git on a WSL path. Enable the distribution in Settings, under SSH & Environments, then try again.",

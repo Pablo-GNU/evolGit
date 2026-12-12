@@ -2,10 +2,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   parseAcceptHostKeyDto, parseCloneEventDto, parseCloneStartedDto, parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseLocationCheckDto, parseOpenRepositoryDto, parseRecentRepositoryList, parseWorktreeDto,
-  parseWorktreeStatusDto,
+  parseStageEventDto, parseWorktreeDiffDto, parseWorktreeStatusDto,
 } from "./guards";
 import type {
-  AcceptHostKeyDto, CloneEventDto, ClonePlanDto, CloneStartedDto, CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, LocationCheckDto, OpenRepositoryDto, RecentRepositoryDto, WorktreeDto, WorktreeStatusDto,
+  AcceptHostKeyDto, CloneEventDto, ClonePlanDto, CloneStartedDto, CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, LocationCheckDto, OpenRepositoryDto, RecentRepositoryDto,
+  StageEventDto, WorktreeDiffDto, WorktreeDiffRequest, WorktreeDto, WorktreeStageRequest, WorktreeStatusDto,
 } from "./types";
 
 // Command failures are data, not rejected promises. The picker returns null on
@@ -22,6 +23,11 @@ export interface IpcClient {
   checkLocation(path: string, url?: string): Promise<IpcResult<LocationCheckDto>>;
   listWorktrees(repositoryId: string): Promise<IpcResult<WorktreeDto[]>>;
   worktreeStatus(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<WorktreeStatusDto>>;
+  worktreeDiff(request: WorktreeDiffRequest): Promise<IpcResult<WorktreeDiffDto>>;
+  // Lock events arrive during the write; the invoke itself returns fresh status or the refusal.
+  worktreeStage(
+    request: WorktreeStageRequest, onEvent: (event: StageEventDto) => void,
+  ): Promise<IpcResult<WorktreeStatusDto>>;
   closeRepository(repositoryId: string): Promise<IpcResult<void>>;
   // The Recent list of app data: at most ten entries, most recent first. A missing, unreadable or corrupt file is an
   // empty list, never an error; `open_repository` records the repository once it is open.
@@ -185,6 +191,21 @@ export const tauriIpcClient: IpcClient = {
   }),
   worktreeStatus: (repositoryId, worktreePathRaw) =>
     command("worktree_status", { repositoryId, worktreePathRaw }, parseWorktreeStatusDto),
+  worktreeDiff: (request) => command("worktree_diff", { request }, parseWorktreeDiffDto),
+  worktreeStage(request, onEvent) {
+    const channel = new Channel<unknown>();
+    channel.onmessage = (message) => {
+      let event: StageEventDto;
+      try {
+        event = parseStageEventDto(message);
+      } catch {
+        // Do not display malformed progress. The invoke still owns the result.
+        return;
+      }
+      onEvent(event);
+    };
+    return command("worktree_stage", { request, onEvent: channel }, parseWorktreeStatusDto);
+  },
   closeRepository: (repositoryId) => command("close_repository", { repositoryId }, (value) => {
     if (value !== null) throw new TypeError("Invalid IPC close acknowledgement");
   }),

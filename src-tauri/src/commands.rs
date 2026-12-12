@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use evolgit_wire::{diff::WorktreeDiffDto, stage::StageEventDto};
 use tauri::{ipc::Channel, State};
 
 use crate::ipc::{
@@ -13,6 +14,7 @@ use crate::ipc::{
     environments,
     error::IpcError,
     handlers::{self, AppState},
+    worktree::{self, WorktreeDiffRequest, WorktreeStageRequest},
 };
 
 async fn blocking<T: Send + 'static>(
@@ -62,6 +64,31 @@ pub(crate) async fn worktree_status(
 ) -> Result<WorktreeStatusDto, IpcError> {
     let state = Arc::clone(state.inner());
     blocking(move || handlers::worktree_status(&state, repository_id, worktree_path_raw)).await
+}
+
+#[tauri::command]
+pub(crate) async fn worktree_diff(
+    state: State<'_, Arc<AppState>>,
+    request: WorktreeDiffRequest,
+) -> Result<WorktreeDiffDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || worktree::worktree_diff(&state, request)).await
+}
+
+#[tauri::command]
+pub(crate) async fn worktree_stage(
+    state: State<'_, Arc<AppState>>,
+    request: WorktreeStageRequest,
+    on_event: Channel<StageEventDto>,
+) -> Result<WorktreeStatusDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || {
+        commit_ops::worktree_stage(&state, request, |event| {
+            // Closing the window does not change the reviewed index action.
+            let _ = on_event.send(event);
+        })
+    })
+    .await
 }
 
 #[tauri::command]

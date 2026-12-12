@@ -19,6 +19,7 @@ import locationChecks from "../../../src-tauri/tests/fixtures/ipc/location-check
 import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
+import actions from "../../../src-tauri/tests/fixtures/ipc/worktree-actions.json";
 import { tauriIpcClient as client } from "./client";
 import type { CommitPlanDto } from "./types";
 
@@ -36,6 +37,52 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 beforeEach(() => {
   vi.resetAllMocks();
   channels.length = 0;
+});
+
+it("sends the reviewed worktree requests and validates responses, refusals and lock events", async () => {
+  for (const [index, request] of actions.diffRequests.entries()) {
+    const diff = actions.diffs[index];
+    vi.mocked(invoke).mockResolvedValueOnce(diff);
+    expect(await client.worktreeDiff(request as Parameters<typeof client.worktreeDiff>[0]))
+      .toEqual({ ok: true, value: diff });
+    expect(invoke).toHaveBeenLastCalledWith("worktree_diff", { request });
+  }
+  for (const request of actions.stageRequests) {
+    const onEvent = vi.fn();
+    vi.mocked(invoke).mockResolvedValueOnce(status);
+    expect(await client.worktreeStage(request as Parameters<typeof client.worktreeStage>[0], onEvent))
+      .toEqual({ ok: true, value: status });
+    expect(invoke).toHaveBeenLastCalledWith("worktree_stage", { request, onEvent: channels.at(-1) });
+    expect(onEvent).not.toHaveBeenCalled();
+  }
+  for (const error of actions.refusals) {
+    const onEvent = vi.fn();
+    vi.mocked(invoke).mockImplementationOnce(async () => {
+      if (error.code === "index_locked") {
+        for (const event of actions.events) channels.at(-1)?.onmessage(event);
+        channels.at(-1)?.onmessage({ ...actions.events[1], attempt: 2 });
+      }
+      throw error;
+    });
+    const request = actions.stageRequests[0] as Parameters<typeof client.worktreeStage>[0];
+    expect(await client.worktreeStage(request, onEvent)).toEqual({ ok: false, error });
+    expect(onEvent.mock.calls).toEqual(error.code === "index_locked" ? actions.events.map((event) => [event]) : []);
+  }
+});
+
+it("rejects malformed worktree diff and staging responses", async () => {
+  const request = actions.diffRequests[0] as Parameters<typeof client.worktreeDiff>[0];
+  const [diff] = actions.diffs;
+  if (!diff) throw new Error("Missing worktree diff fixture");
+  vi.mocked(invoke).mockResolvedValueOnce({
+    ...diff, content: { ...diff.content, hunks: [{ oldStart: -1 }] },
+  });
+  const bad = { ok: false, error: { code: "internal_error", message: "Unexpected IPC failure" } };
+  expect(await client.worktreeDiff(request)).toEqual(bad);
+
+  const stage = actions.stageRequests[0] as Parameters<typeof client.worktreeStage>[0];
+  vi.mocked(invoke).mockResolvedValueOnce({ ...status, groups: null });
+  expect(await client.worktreeStage(stage, vi.fn())).toEqual(bad);
 });
 
 it("validates all command results and forwards Tauri's camelCase arguments", async () => {

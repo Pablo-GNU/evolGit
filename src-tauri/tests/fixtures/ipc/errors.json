@@ -120,6 +120,14 @@
     "message": "No commit with this id is running"
   },
   {
+    "code": "write_busy",
+    "message": "Another write of this repository is still running"
+  },
+  {
+    "code": "index_refresh_failed",
+    "message": "The index was updated, but its status could not be refreshed: Path is not a worktree of this repository"
+  },
+  {
     "code": "invalid_clone_plan",
     "message": "The source URL is empty"
   },

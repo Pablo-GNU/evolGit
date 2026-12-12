@@ -23,6 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "check_location",
         "list_worktrees",
         "worktree_status",
+        "worktree_diff",
+        "worktree_stage",
         "close_repository",
         "recent_repositories",
         "list_environments",

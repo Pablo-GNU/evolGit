@@ -52,7 +52,7 @@ use evolgit_wire::{
     discard::{DiscardPreviewDto, DiscardResultDto, DiscardSelectionDto, DISCARD_EVENT_METHOD},
     dto::{GitDto, PathStateDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
-    stage::{StageDirectionDto, StageLockDto, StageScopeDto, STAGE_EVENT_METHOD},
+    stage::{StageDirectionDto, StageEventDto, StageLockDto, StageScopeDto, STAGE_EVENT_METHOD},
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
@@ -423,16 +423,16 @@ impl AgentClient {
         Ok(RunningStage { pending })
     }
 
-    /// Reports lock waits as they happen and returns the selected worktree's
-    /// status after the index write.
+    /// Reports lock waits and a terminal write-time collision before returning
+    /// the selected worktree's refreshed status or the refusal.
     pub fn wait_stage(
         &self,
         running: RunningStage,
-        on_lock: impl FnMut(StageLockDto),
+        on_event: impl FnMut(StageEventDto),
     ) -> Result<WorktreeStatusDto, IpcError> {
         self.wait_operation(
             running.pending,
-            on_lock,
+            on_event,
             None,
             "index action",
             "refresh the worktree status before trying again",
@@ -1163,6 +1163,12 @@ impl OperationEvent for CloneEventDto {
     }
 }
 
+impl OperationEvent for StageEventDto {
+    fn output_bytes(&self) -> usize {
+        0
+    }
+}
+
 impl OperationEvent for StageLockDto {
     fn output_bytes(&self) -> usize {
         0
@@ -1212,8 +1218,8 @@ impl FinalAnswer for CloneRunDto {
 }
 
 /// The event of a notification line routed to `operation_id`, for the method it
-/// was routed by. The terminal event is always the response to the request, never
-/// a notification, so one here is a violation.
+/// was routed by. A "finished" outcome must be the response to the request,
+/// never a notification.
 fn parse_operation_event<T: DeserializeOwned>(line: &[u8], operation_id: &str) -> Result<T, Fault> {
     #[derive(Deserialize)]
     struct Line {

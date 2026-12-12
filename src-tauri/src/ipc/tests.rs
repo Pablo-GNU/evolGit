@@ -962,7 +962,7 @@ fn non_utf8_worktree_path_round_trips_through_ipc() {
 }
 
 #[test]
-fn shell_only_allows_read_only_app_commands_and_folder_open() {
+fn shell_only_allows_the_listed_app_commands_and_folder_open() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
@@ -973,6 +973,8 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-check-location",
             "allow-list-worktrees",
             "allow-worktree-status",
+            "allow-worktree-diff",
+            "allow-worktree-stage",
             "allow-close-repository",
             "allow-recent-repositories",
             "allow-list-environments",

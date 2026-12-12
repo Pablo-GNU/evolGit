@@ -25,7 +25,7 @@ use evolgit_wire::{
     diff::{DiffContentDto, DiffSideDto},
     discard::{DiscardActionDto, DiscardScopeDto, DiscardSelectionDto},
     dto::{BranchHeadDto, GitDto},
-    stage::{StageDirectionDto, StageScopeDto},
+    stage::{StageDirectionDto, StageEventDto, StageScopeDto},
 };
 use serde_json::{json, Value};
 
@@ -243,6 +243,9 @@ fn full_round_trip_against_the_real_agent() {
     let before = fs::read(repo.join(".git/index")).unwrap();
     let error = client
         .wait_stage(stage(), |event| {
+            let StageEventDto::WaitingForLock(event) = event else {
+                panic!("a lock held before the write is not a write-time collision");
+            };
             assert_eq!(event.path, lock.to_str().unwrap());
             attempts.push((event.attempt, event.max));
         })
@@ -308,6 +311,50 @@ fn full_round_trip_against_the_real_agent() {
     assert_eq!(
         code(client.open_repository("relative/path")),
         "invalid_path"
+    );
+    assert_eq!(client.state(), AgentState::Ready);
+}
+
+#[test]
+fn the_stage_client_distinguishes_waits_from_terminal_write_collisions() {
+    let dir = TempDir::new();
+    let launcher = fake(
+        &dir,
+        r#"hello
+read -r line
+case "$line" in *'"method":"worktree_stage"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","method":"worktree_stage/event","params":{"operationId":"stage","attempt":1,"max":5,"path":"/repo/.git/index.lock"}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"worktree_stage/event","params":{"operationId":"stage","event":"writeLocked","path":"/repo/.git/index.lock"}}'
+printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Index locked","data":{"code":"index_locked"}}}\n' "$(rid "$line")"
+read -r _"#,
+        &[],
+    );
+    let client = AgentClient::new(launcher);
+    client.ensure_started().unwrap();
+    let stage = client
+        .start_stage(
+            &h("r1", 1),
+            "L3JlcG8=",
+            StageDirectionDto::Stage,
+            &StageScopeDto::All {},
+            "snapshot",
+            "stage",
+        )
+        .unwrap();
+    let mut events = Vec::new();
+    let error = client
+        .wait_stage(stage, |event| {
+            events.push(serde_json::to_value(event).unwrap())
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "index_locked");
+    assert_eq!(error.message, "Index locked");
+    assert_eq!(
+        events,
+        [
+            json!({"attempt": 1, "max": 5, "path": "/repo/.git/index.lock"}),
+            json!({"event": "writeLocked", "path": "/repo/.git/index.lock"}),
+        ]
     );
     assert_eq!(client.state(), AgentState::Ready);
 }

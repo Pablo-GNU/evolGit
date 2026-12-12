@@ -340,6 +340,12 @@ export const mockIpcClient: IpcClient = {
     await delay();
     return lookup(repositoryId, (found) => ok(found.worktrees));
   },
+  async worktreeDiff() {
+    return fail({ code: "internal_error", message: "Working-tree diff is not available in the mock client" });
+  },
+  async worktreeStage() {
+    return fail({ code: "internal_error", message: "Staging is not available in the mock client" });
+  },
   async worktreeStatus(repositoryId, worktreePathRaw) {
     await delay();
     return lookup(repositoryId, (found) => {

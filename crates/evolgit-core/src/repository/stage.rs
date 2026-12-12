@@ -30,6 +30,16 @@ pub enum StageScope {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StageEvent<'a> {
+    WaitingForLock {
+        attempt: LockAttempt,
+        path: &'a Path,
+    },
+    /// Git lost the lock race during the write; it will not be replayed.
+    WriteLocked { path: &'a Path },
+}
+
 impl RepositoryService {
     /// Update the selected index and return its fresh status. The snapshot is
     /// the one in `commit_context`; hunks additionally verify the exact diff
@@ -42,7 +52,7 @@ impl RepositoryService {
         direction: StageDirection,
         scope: &StageScope,
         snapshot: &WriteSnapshot,
-        mut on_lock: impl FnMut(LockAttempt, &Path),
+        mut on_event: impl FnMut(StageEvent<'_>),
     ) -> Result<WorktreeStatus, CoreError> {
         let entry = self.resolve_worktree(repo, worktree_path)?;
         let worktree = &entry.worktree.path;
@@ -52,15 +62,16 @@ impl RepositoryService {
         let dir = native_git_path(worktree)?;
         let _write = self.begin_write(repo)?;
         let lock_path = self.index_lock_path(&dir)?;
-        let mut next_attempt = 1;
         // Staging is a synchronous action with no cancellation entry point.
         if wait_for_index_lock_with(
             &lock_path,
             &INDEX_LOCK_BACKOFF,
             &CancelToken::new(),
             |attempt| {
-                next_attempt = attempt.attempt + 1;
-                on_lock(attempt, &lock_path);
+                on_event(StageEvent::WaitingForLock {
+                    attempt,
+                    path: &lock_path,
+                })
             },
         ) == LockWait::Held
         {
@@ -140,15 +151,7 @@ impl RepositoryService {
         };
         write.map_err(|error| {
             if index_lock_collision(&error, &lock_path) {
-                // A free preflight leaves at least one attempt. Report the
-                // failed Git acquisition without replaying the reviewed write.
-                on_lock(
-                    LockAttempt {
-                        attempt: next_attempt,
-                        max: INDEX_LOCK_BACKOFF.len() as u32 + 1,
-                    },
-                    &lock_path,
-                );
+                on_event(StageEvent::WriteLocked { path: &lock_path });
                 CoreError::IndexLocked { lock_path }
             } else {
                 error.into()

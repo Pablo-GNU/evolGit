@@ -19,6 +19,7 @@ import {
   type CommitPreviewDto,
   type CommitStartedDto,
   type DestinationAfterDto,
+  type DiffContentDto,
   type GpgFormatDto,
   type HeadDto,
   type HeadSnapshotDto,
@@ -43,11 +44,14 @@ import {
   type LocationCheckDto,
   type LocationDto,
   type OpenRepositoryDto,
+  type PatchHunkDto,
   type PathDto,
   type ReasonDto,
   type RecentRepositoryDto,
   type RepositoryDto,
   type WarningDto,
+  type StageEventDto,
+  type WorktreeDiffDto,
   type WorktreeDto,
   type WorktreeStatusDto,
   type WslProblemDto,
@@ -285,6 +289,46 @@ const isGroups = object<GroupsDto>({
   conflicted: arrayOf(isConflict),
 });
 const isStatus = object<WorktreeStatusDto>({ branch: isBranch, groups: isGroups, worktree: isWorktree });
+const nonnegativeInteger: Guard<number> = (value): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isPatchHunk = object<PatchHunkDto>({
+  oldStart: nonnegativeInteger, oldLines: nonnegativeInteger,
+  newStart: nonnegativeInteger, newLines: nonnegativeInteger, text: string,
+});
+const isPatch = object<Extract<DiffContentDto, { kind: "patch" }>>({
+  kind: oneOf("patch"), header: string, hunks: arrayOf(isPatchHunk),
+});
+const isUntrackedDiff = object<Extract<DiffContentDto, { kind: "untracked" }>>({
+  kind: oneOf("untracked"), text: string,
+});
+const isUnavailableDiff = object<Extract<DiffContentDto, { kind: "unavailable" }>>({
+  kind: oneOf("unavailable"),
+  reason: oneOf("binary", "nonUtf8", "tooLarge", "noPatch", "unsupported", "unreadable"),
+});
+const isDiffContent: Guard<DiffContentDto> = (value): value is DiffContentDto =>
+  isPatch(value) || isUntrackedDiff(value) || isUnavailableDiff(value);
+const isDiff = object<WorktreeDiffDto>({
+  side: oneOf("staged", "unstaged", "untracked"), path: isPath,
+  originalPath: { optional: isPath }, content: isDiffContent,
+  hunkReview: { optional: string },
+});
+const isWorktreeDiff: Guard<WorktreeDiffDto> = (value): value is WorktreeDiffDto =>
+  isDiff(value) && (value.hunkReview === undefined || value.content.kind === "patch");
+
+const isStageWait = object<Extract<StageEventDto, { attempt: number }>>({
+  attempt: u32, max: u32, path: string,
+});
+const isStageWriteLocked = object<Extract<StageEventDto, { event: "writeLocked" }>>({
+  event: oneOf("writeLocked"), path: string,
+});
+const isStageEvent: Guard<StageEventDto> = (value): value is StageEventDto =>
+  isStageWriteLocked(value) || (isStageWait(value) && value.attempt >= 1 && value.attempt <= value.max);
+
+export const parseWorktreeDiffDto = (value: unknown): WorktreeDiffDto =>
+  parse(value, isWorktreeDiff, "WorktreeDiffDto");
+export const parseStageEventDto = (value: unknown): StageEventDto =>
+  parse(value, isStageEvent, "StageEventDto");
+
 const isError = object<IpcError>({ code: oneOf(...ipcErrorCodes), message: string });
 
 const i32: Guard<number> = (value): value is number =>

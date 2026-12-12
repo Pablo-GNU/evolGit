@@ -15,6 +15,7 @@ use std::{
 use evolgit_core::RepositoryService;
 use evolgit_git::GitRunner;
 
+use super::commit::worktree_stage;
 use super::{
     commit::{cancel_commit, commit, commit_context, commit_preview},
     dto::{
@@ -22,13 +23,21 @@ use super::{
         CommitStartedDto, HeadDto, IdentityDto, OpenOutcomeDto, OutputStreamDto, SigningDto,
         WorktreeDto,
     },
+    error::IpcError,
     handlers::{close_repository, list_worktrees, open_repository, AppState},
     tests::{
         assert_code, git, git_output, path_string,
         scripts::write_executable,
-        wsl::{debian, isolated_agent, unc},
+        wsl::{agent_binary, debian, isolated_agent, unc},
         TempDir,
     },
+    worktree::{worktree_diff, WorktreeDiffRequest, WorktreeStageRequest},
+};
+use evolgit_agent_client::{AgentClient, Launcher};
+use evolgit_wire::{
+    diff::{DiffContentDto, DiffSideDto},
+    dto::PathDto,
+    stage::{StageDirectionDto, StageEventDto, StageLockDto, StageScopeDto},
 };
 
 /// Who serves the repository: the native service, or the real agent behind a
@@ -404,6 +413,26 @@ fn a_second_commit_of_the_same_repository_is_busy(route: Route) {
     let (first, receiver) = fixture.start(plan("First"), &token).unwrap();
     receiver.recv_timeout(TIMEOUT).unwrap();
     assert_code(fixture.start(plan("Second"), &token), "commit_busy");
+    let index = git_output(&fixture.repo, &["ls-files", "--stage", "-z"]).stdout;
+    let stage = worktree_stage(
+        &fixture.state,
+        WorktreeStageRequest {
+            repository_id: fixture.id.clone(),
+            worktree_path_raw: fixture.root_raw.clone(),
+            direction: StageDirectionDto::Unstage,
+            scope: StageScopeDto::All {},
+            snapshot_token: token.clone(),
+        },
+        |_| panic!("a busy repository must not wait on Git's lock"),
+    );
+    assert_eq!(
+        stage.unwrap_err(),
+        IpcError::from(evolgit_core::CoreError::WriteBusy)
+    );
+    assert_eq!(
+        git_output(&fixture.repo, &["ls-files", "--stage", "-z"]).stdout,
+        index
+    );
 
     // The same repository opened again is the same tab (T4), so the open registers
     // nothing; the guard is the repository's, not the handle's: still busy.
@@ -892,7 +921,248 @@ fn a_repository_closed_during_a_context_read_leaves_no_usable_token() {
     );
 }
 
+fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
+    let fixture = Fixture::new(route);
+    let linked = fixture.temp.0.join("linked");
+    git(
+        &fixture.repo,
+        &["worktree", "add", "-b", "topic", "../linked"],
+    );
+    let tree = list_worktrees(&fixture.state, fixture.id.clone())
+        .unwrap()
+        .into_iter()
+        .find(|tree| tree.path.display == path_string(&linked))
+        .unwrap();
+    let raw = tree.path.raw;
+    let tracked = PathDto::from(evolgit_git::path::GitPath::from("tracked.txt"));
+    let new = PathDto::from(evolgit_git::path::GitPath::from("new[1].txt"));
+    fs::write(linked.join("tracked.txt"), b"dirty\n").unwrap();
+    fs::write(linked.join("new[1].txt"), b"new\n").unwrap();
+    let main_index = fs::read(fixture.repo.join(".git/index")).unwrap();
+    let linked_index = fixture.repo.join(".git/worktrees/linked/index");
+    let before = fs::read(&linked_index).unwrap();
+    let diff = |side, path_raw| {
+        worktree_diff(
+            &fixture.state,
+            WorktreeDiffRequest {
+                repository_id: fixture.id.clone(),
+                worktree_path_raw: raw.clone(),
+                side,
+                path_raw,
+            },
+        )
+    };
+    let snapshot = || {
+        commit_context(&fixture.state, fixture.id.clone(), raw.clone())
+            .unwrap()
+            .snapshot_token
+    };
+    let request = |direction, scope, snapshot_token| WorktreeStageRequest {
+        repository_id: fixture.id.clone(),
+        worktree_path_raw: raw.clone(),
+        direction,
+        scope,
+        snapshot_token,
+    };
+    let run =
+        |request| worktree_stage(&fixture.state, request, |_| panic!("unexpected lock event"));
+    let file = StageScopeDto::File {
+        path_raw: new.raw.clone(),
+    };
+    let is_safe = || {
+        assert_eq!(
+            fs::read(fixture.repo.join(".git/index")).unwrap(),
+            main_index
+        );
+        assert_eq!(fs::read(linked.join("tracked.txt")).unwrap(), b"dirty\n");
+        assert_eq!(fs::read(linked.join("new[1].txt")).unwrap(), b"new\n");
+    };
+    assert_eq!(
+        diff(DiffSideDto::Untracked, new.raw.clone())
+            .unwrap()
+            .content,
+        DiffContentDto::Untracked {
+            text: "new\n".into()
+        }
+    );
+    let patch = diff(DiffSideDto::Unstaged, tracked.raw.clone()).unwrap();
+    assert!(
+        matches!(patch.content, DiffContentDto::Patch { hunks, .. } if hunks.len() == 1 && hunks[0].text.ends_with("-base\n+dirty\n"))
+    );
+    assert_eq!(fs::read(&linked_index).unwrap(), before);
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/ipc/worktree-actions.json"
+    ))
+    .unwrap();
+    let expect_refusal = |actual: IpcError, index: usize| {
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            fixtures["refusals"][index]
+        );
+        assert_eq!(fs::read(&linked_index).unwrap(), before);
+        is_safe();
+    };
+    expect_refusal(
+        run(request(
+            StageDirectionDto::Stage,
+            file.clone(),
+            fixture.context().snapshot_token,
+        ))
+        .unwrap_err(),
+        1,
+    );
+    expect_refusal(
+        run(request(
+            StageDirectionDto::Stage,
+            StageScopeDto::File {
+                path_raw: "bad!".into(),
+            },
+            snapshot(),
+        ))
+        .unwrap_err(),
+        3,
+    );
+    expect_refusal(diff(DiffSideDto::Unstaged, "bad!".into()).unwrap_err(), 3);
+
+    let apply = |direction, scope| {
+        let status = run(request(direction, scope, snapshot())).unwrap();
+        let fresh =
+            super::handlers::worktree_status(&fixture.state, fixture.id.clone(), raw.clone())
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::to_value(fresh).unwrap()
+        );
+        is_safe();
+        status.groups
+    };
+    let hunk = |review| StageScopeDto::Hunk {
+        path_raw: tracked.raw.clone(),
+        index: 0,
+        review,
+    };
+    let staged = apply(StageDirectionDto::Stage, hunk(patch.hunk_review.unwrap()));
+    assert_eq!(staged.staged.len(), 1);
+    assert_eq!(staged.staged[0].path, tracked);
+    assert_eq!(staged.untracked, std::slice::from_ref(&new));
+    let staged_patch = diff(DiffSideDto::Staged, tracked.raw.clone()).unwrap();
+    assert!(apply(
+        StageDirectionDto::Unstage,
+        hunk(staged_patch.hunk_review.unwrap())
+    )
+    .staged
+    .is_empty());
+    assert_eq!(
+        apply(StageDirectionDto::Stage, file.clone()).staged[0].path,
+        new
+    );
+    assert!(apply(StageDirectionDto::Unstage, file).staged.is_empty());
+    assert_eq!(
+        apply(StageDirectionDto::Stage, StageScopeDto::All {})
+            .staged
+            .len(),
+        2
+    );
+    let after = apply(StageDirectionDto::Unstage, StageScopeDto::All {});
+    assert!(after.staged.is_empty());
+    assert_eq!(after.unstaged[0].path, tracked);
+    assert_eq!(after.untracked, [new]);
+}
+
+fn stage_lock_events_and_commit_exclusion_use_one_write_slot(route: Route) {
+    let temp = TempDir::new();
+    let repo = temp.committed_repo();
+    git(&repo, &["config", "user.name", "Example User"]);
+    git(&repo, &["config", "user.email", "user@example.invalid"]);
+    fs::write(repo.join("tracked.txt"), b"dirty\n").unwrap();
+    let lock = repo.join(".git/index.lock");
+    let wrapper = temp.0.join("git");
+    write_executable(&wrapper, &format!(
+        "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\ncase \" $* \" in *' add '*) printf late > '{}';; esac\nexport PATH=\"${{REAL_GIT_PATH:-$PATH}}\"\nexec git \"$@\"",
+        lock.display(),
+    ));
+    let state = match route {
+        Route::Native => AppState::with_service(RepositoryService::with_runner(GitRunner::new().with_program(wrapper))),
+        Route::Wsl => debian(AgentClient::new(Launcher::new(
+            "/bin/sh",
+            [
+                "-c".into(),
+                "export REAL_GIT_PATH=\"$PATH\"; PATH=\"$1:$PATH\"; export PATH; exec \"$2\" --stdio".into(),
+                "sh".into(),
+                temp.0.clone().into_os_string(),
+                agent_binary().into_os_string(),
+            ],
+        ))),
+    };
+    let opened = open_repository(&state, route.location(&repo))
+        .unwrap()
+        .repository;
+    let fixture = Fixture {
+        temp,
+        repo,
+        state: Arc::new(state),
+        id: opened.id,
+        root_raw: opened.root.raw,
+    };
+    let before = fs::read(fixture.repo.join(".git/index")).unwrap();
+    let head = fixture.head();
+    let token = fixture.context().snapshot_token;
+    let request = || WorktreeStageRequest {
+        repository_id: fixture.id.clone(),
+        worktree_path_raw: fixture.root_raw.clone(),
+        direction: StageDirectionDto::Stage,
+        scope: StageScopeDto::All {},
+        snapshot_token: token.clone(),
+    };
+    let wait = |attempt| {
+        StageEventDto::WaitingForLock(StageLockDto {
+            attempt,
+            max: 5,
+            path: path_string(&lock),
+        })
+    };
+    let locked = IpcError::from(evolgit_core::CoreError::IndexLocked {
+        lock_path: lock.clone(),
+    });
+    fs::write(&lock, "external").unwrap();
+    let mut events = Vec::new();
+    let error = worktree_stage(&fixture.state, request(), |event| {
+        assert_eq!(event, wait(events.len() as u32 + 1));
+        if events.is_empty() {
+            let busy = fixture.start(plan("Must not start"), &token).unwrap_err();
+            assert_eq!(busy, IpcError::from(evolgit_core::CoreError::WriteBusy));
+            assert_eq!(fixture.head(), head);
+        }
+        events.push(event);
+    })
+    .unwrap_err();
+    assert_eq!(error, locked);
+    assert_eq!(events, (1..=5).map(wait).collect::<Vec<_>>());
+    assert_eq!(fs::read(&lock).unwrap(), b"external");
+    assert_eq!(fs::read(fixture.repo.join(".git/index")).unwrap(), before);
+
+    fs::remove_file(&lock).unwrap();
+    events.clear();
+    let error = worktree_stage(&fixture.state, request(), |event| events.push(event)).unwrap_err();
+    assert_eq!(error, locked);
+    assert_eq!(
+        events,
+        [StageEventDto::WriteLocked {
+            path: path_string(&lock)
+        }]
+    );
+    assert_eq!(fs::read(&lock).unwrap(), b"late");
+    assert_eq!(fs::read(fixture.repo.join(".git/index")).unwrap(), before);
+    assert_eq!(
+        fs::read(fixture.repo.join("tracked.txt")).unwrap(),
+        b"dirty\n"
+    );
+    assert_eq!(fixture.head(), head);
+}
+
 on_both_routes!(
+    diff_and_all_file_and_hunk_actions_use_the_selected_worktree,
+    stage_lock_events_and_commit_exclusion_use_one_write_slot,
     a_commit_starts_at_once_and_finishes_with_the_new_head,
     the_preview_shows_the_command_and_the_final_message_without_writing,
     hook_output_is_streamed_in_order_and_a_refusal_keeps_its_tail,

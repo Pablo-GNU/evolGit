@@ -32,7 +32,7 @@ pub use discard::{
     DiscardAction, DiscardEffect, DiscardFailure, DiscardPreview, DiscardRequest, DiscardResult,
     DiscardScope, DiscardStep, DISCARD_UNAVAILABLE_REASON,
 };
-pub use stage::{StageDirection, StageScope};
+pub use stage::{StageDirection, StageEvent, StageScope};
 
 pub struct RepositoryService {
     runner: GitRunner,

@@ -6,11 +6,10 @@ use std::sync::Arc;
 
 use evolgit_wire::{
     dto::WorktreeStatusDto,
-    error::IpcError,
     input::decode_worktree_path,
     stage::{
-        StageDirectionDto, StageEventNotificationDto, StageLockDto, StageScopeDto,
-        STAGE_EVENT_METHOD,
+        unknown_stage_snapshot, StageDirectionDto, StageEventDto, StageEventNotificationDto,
+        StageScopeDto, STAGE_EVENT_METHOD,
     },
 };
 use serde::Deserialize;
@@ -54,12 +53,7 @@ impl RepositoryMethods {
         let snapshot = self
             .commits
             .snapshot(&snapshot_token, &repository_id, &worktree)
-            .ok_or_else(|| {
-                RpcError::from_ipc(&IpcError::new(
-                    "stale_snapshot",
-                    "The selected changes were not reviewed in this session or have been replaced; review them again before staging or unstaging",
-                ))
-            })?;
+            .ok_or_else(|| RpcError::from_ipc(&unknown_stage_snapshot()))?;
         let service = Arc::clone(&self.service);
         Ok(Box::new(move |notify| {
             let status = service
@@ -69,14 +63,10 @@ impl RepositoryMethods {
                     direction.into(),
                     &scope,
                     &snapshot,
-                    |attempt, path| {
+                    |event| {
                         let event = StageEventNotificationDto {
                             operation_id: operation_id.clone(),
-                            event: StageLockDto {
-                                attempt: attempt.attempt,
-                                max: attempt.max,
-                                path: path.to_string_lossy().into_owned(),
-                            },
+                            event: StageEventDto::from(event),
                         };
                         if let Ok(params) = serde_json::to_value(event) {
                             notify(STAGE_EVENT_METHOD, params);

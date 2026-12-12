@@ -92,7 +92,7 @@ impl<'a> Checkout<'a> {
         snapshot: &WriteSnapshot,
     ) -> Result<WorktreeStatus, CoreError> {
         self.service
-            .worktree_stage(self.repo, self.root, direction, scope, snapshot, |_, _| {
+            .worktree_stage(self.repo, self.root, direction, scope, snapshot, |_| {
                 panic!("the index was not locked")
             })
     }
@@ -302,17 +302,14 @@ fn p5_held_index_lock_preserves_everything_until_retry() {
         fs::write(&lock, b"external writer").unwrap();
         let mut attempts = Vec::new();
         let error = service
-            .worktree_stage(
-                &repo,
-                &repo.root,
-                direction,
-                &scope,
-                &snapshot,
-                |attempt, path| {
-                    assert_eq!(path, lock);
-                    attempts.push((attempt.attempt, attempt.max));
-                },
-            )
+            .worktree_stage(&repo, &repo.root, direction, &scope, &snapshot, |event| {
+                let evolgit_core::repository::StageEvent::WaitingForLock { attempt, path } = event
+                else {
+                    panic!("expected a preflight wait");
+                };
+                assert_eq!(path, lock);
+                attempts.push((attempt.attempt, attempt.max));
+            })
             .unwrap_err();
         assert_eq!(error.code(), "index_locked", "{direction:?} {scope:?}");
         assert_eq!(
@@ -410,7 +407,7 @@ fn p7_stage_and_commit_exclude_each_other_across_services() {
                     Stage,
                     &StageScope::All,
                     &stage_snapshot,
-                    |_, _| {
+                    |_| {
                         assert!(!waited, "round {round}");
                         waited = true;
                         wait_for_peer(&tx, &rx);

@@ -89,6 +89,52 @@ fn repository_on(root: &str) -> Repository {
 }
 
 #[test]
+fn worktree_action_fixtures() {
+    use super::worktree::{WorktreeDiffRequest, WorktreeStageRequest};
+    use evolgit_wire::{
+        diff::WorktreeDiffDto,
+        input::decode_file_path,
+        stage::{unknown_stage_snapshot, StageEventDto, StageLockDto},
+    };
+    use serde_json::{from_value, json, Value};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/ipc/worktree-actions.json"
+    ))
+    .unwrap();
+    let diff_requests: Vec<WorktreeDiffRequest> =
+        from_value(fixture["diffRequests"].clone()).unwrap();
+    let stage_requests: Vec<WorktreeStageRequest> =
+        from_value(fixture["stageRequests"].clone()).unwrap();
+    let diffs: Vec<WorktreeDiffDto> = from_value(fixture["diffs"].clone()).unwrap();
+    let path = "/repo/.git/index.lock";
+    assert_fixture(
+        "worktree-actions.json",
+        json!({
+            "diffRequests": diff_requests,
+            "diffs": diffs,
+            "stageRequests": stage_requests,
+            "events": [
+                StageEventDto::WaitingForLock(StageLockDto { attempt: 1, max: 5, path: path.into() }),
+                StageEventDto::WriteLocked { path: path.into() },
+            ],
+            "refusals": [
+                IpcError::from(CoreError::IndexLocked { lock_path: path.into() }),
+                unknown_stage_snapshot(),
+                IpcError::from(CoreError::WriteBusy),
+                decode_file_path("bad!").unwrap_err(),
+            ],
+        }),
+    );
+    let mut invalid = fixture["stageRequests"][2].clone();
+    invalid["scope"]["patch"] = json!("caller-supplied patch");
+    assert!(from_value::<WorktreeStageRequest>(invalid).is_err());
+    let mut invalid_event = fixture["events"][1].clone();
+    invalid_event["attempt"] = json!(2);
+    assert!(from_value::<StageEventDto>(invalid_event).is_err());
+}
+
+#[test]
 fn repository_fixtures() {
     let main = Repository {
         root: path(b"/repo/main"),
@@ -323,6 +369,12 @@ fn error_fixture() {
         IpcError::commit_busy(),
         IpcError::wsl_commit_unavailable(),
         IpcError::unknown_operation(),
+    ]);
+    errors.extend([
+        IpcError::from(CoreError::WriteBusy),
+        IpcError::from(CoreError::IndexRefreshFailed(Box::new(
+            CoreError::PathOutsideRepository,
+        ))),
     ]);
     // The clone and its host key. The codes a failed clone carries are pinned with the
     // sentence the dialog shows above Git's own output; the rest are what the core and

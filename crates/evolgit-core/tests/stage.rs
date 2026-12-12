@@ -5,6 +5,7 @@ mod common;
 use std::{fs, path::Path};
 
 use common::{git, git_output, linked, TempDir};
+use evolgit_core::repository::StageEvent;
 use evolgit_core::{
     CoreError, DiffContent, DiffSide, Repository, RepositoryService, StageDirection, StageScope,
 };
@@ -44,7 +45,7 @@ fn all_and_literal_file_actions_refresh_only_the_selected_index() {
     let snapshot = || service.commit_context(&repo, &worktree).unwrap().snapshot;
     let action = |direction, scope| {
         let result = service
-            .worktree_stage(&repo, &worktree, direction, &scope, &snapshot(), |_, _| {})
+            .worktree_stage(&repo, &worktree, direction, &scope, &snapshot(), |_| {})
             .unwrap();
         assert_eq!(result, service.worktree_status(&repo, &worktree).unwrap());
         assert_eq!(index(&main), before_main);
@@ -62,7 +63,7 @@ fn all_and_literal_file_actions_refresh_only_the_selected_index() {
             StageDirection::Stage,
             &file,
             &snapshot(),
-            |_, _| {},
+            |_| {},
         )
         .unwrap_err();
     assert_eq!(error.code(), "path_outside_repository");
@@ -77,7 +78,7 @@ fn all_and_literal_file_actions_refresh_only_the_selected_index() {
             StageDirection::Stage,
             &file,
             &snapshot(),
-            |_, _| {},
+            |_| {},
         )
         .unwrap_err();
     assert_eq!(error.code(), "stale_snapshot");
@@ -130,7 +131,7 @@ fn unstage_on_an_unborn_branch(scope: StageScope) {
     let act = |direction, scope| {
         let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
         let status = service
-            .worktree_stage(&repo, &repo.root, direction, scope, &snapshot, |_, _| {
+            .worktree_stage(&repo, &repo.root, direction, scope, &snapshot, |_| {
                 panic!("the index was not locked")
             })
             .unwrap();
@@ -187,7 +188,7 @@ fn file_actions_move_both_paths_of_a_reviewed_rename_and_no_other_path() {
     let apply = |direction| {
         let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
         let status = service
-            .worktree_stage(&repo, &repo.root, direction, &scope, &snapshot, |_, _| {
+            .worktree_stage(&repo, &repo.root, direction, &scope, &snapshot, |_| {
                 panic!("the index was not locked")
             })
             .unwrap();
@@ -251,7 +252,7 @@ fn conflicted_and_untracked_files_are_stage_only_and_clean_files_are_refused() {
             direction,
             &StageScope::File(GitPath::from(path)),
             &snapshot,
-            |_, _| panic!("the index was not locked"),
+            |_| panic!("the index was not locked"),
         )
     };
     let status = service.worktree_status(&repo, &repo.root).unwrap();
@@ -356,6 +357,7 @@ fn write_time_index_lock_is_reported_for_path_and_hunk_actions() {
             fs::write(&lock, b"first writer").unwrap();
         }
         let mut attempts = Vec::new();
+        let mut terminal = 0;
         let error = service
             .worktree_stage(
                 &repo,
@@ -363,15 +365,17 @@ fn write_time_index_lock_is_reported_for_path_and_hunk_actions() {
                 direction,
                 &scope,
                 &snapshot,
-                |attempt, path| {
-                    assert_eq!(path, lock);
-                    attempts.push((attempt.attempt, attempt.max));
-                    let content = fs::read(path).unwrap();
-                    if earlier_lock && attempt.attempt == 1 {
-                        assert_eq!(content, b"first writer");
+                |event| match event {
+                    StageEvent::WaitingForLock { attempt, path } => {
+                        assert_eq!(path, lock);
+                        assert_eq!(fs::read(path).unwrap(), b"first writer");
+                        attempts.push((attempt.attempt, attempt.max));
                         fs::remove_file(path).unwrap();
-                    } else {
-                        assert_eq!(content, b"late writer");
+                    }
+                    StageEvent::WriteLocked { path } => {
+                        assert_eq!(path, lock);
+                        assert_eq!(fs::read(path).unwrap(), b"late writer");
+                        terminal += 1;
                     }
                 },
             )
@@ -384,12 +388,9 @@ fn write_time_index_lock_is_reported_for_path_and_hunk_actions() {
         );
         assert_eq!(error.code(), "index_locked");
         assert_eq!(error.to_string(), format!("Another Git process holds the index lock {}. EvolGit does not remove it; wait for that process to finish, then retry", lock.display()));
-        let expected = if earlier_lock {
-            &[(1, 5), (2, 5)][..]
-        } else {
-            &[(1, 5)][..]
-        };
+        let expected = if earlier_lock { &[(1, 5)][..] } else { &[][..] };
         assert_eq!(attempts, expected);
+        assert_eq!(terminal, 1);
         assert_eq!(fs::read(&lock).unwrap(), b"late writer");
         assert_eq!(fs::read(&index_file).unwrap(), before);
         assert_eq!(fs::read(&file).unwrap(), b"dirty\n");
@@ -439,7 +440,7 @@ fn only_the_reviewed_hunk_moves_and_stale_review_refuses_without_writing() {
             StageDirection::Stage,
             &stale,
             &snapshot(),
-            |_, _| {},
+            |_| {},
         )
         .unwrap_err();
     assert_eq!(error.code(), "stale_snapshot");
@@ -458,7 +459,7 @@ fn only_the_reviewed_hunk_moves_and_stale_review_refuses_without_writing() {
             StageDirection::Stage,
             &review(DiffSide::Unstaged, 1),
             &snapshot(),
-            |_, _| {},
+            |_| {},
         )
         .unwrap();
     assert_eq!(indexed_file(&dir), second.as_bytes());
@@ -473,7 +474,7 @@ fn only_the_reviewed_hunk_moves_and_stale_review_refuses_without_writing() {
             StageDirection::Unstage,
             &review(DiffSide::Staged, 0),
             &snapshot(),
-            |_, _| {},
+            |_| {},
         )
         .unwrap();
     assert_eq!(indexed_file(&dir), second.as_bytes());
@@ -520,7 +521,10 @@ fn checkout_replaced_during_lock_wait_cannot_redirect_the_write() {
             StageDirection::Stage,
             &StageScope::All,
             &snapshot,
-            |attempt, path| {
+            |event| {
+                let StageEvent::WaitingForLock { attempt, path } = event else {
+                    panic!("expected a preflight wait");
+                };
                 assert_eq!((attempt.attempt, attempt.max), (1, 5));
                 fs::rename(&topic, temp.path().join("former topic")).unwrap();
                 fs::rename(&foreign, &topic).unwrap();
@@ -571,7 +575,10 @@ fn held_index_lock_retries_and_commit_shares_write_exclusion_across_linked_workt
             StageDirection::Stage,
             &StageScope::All,
             &snapshot,
-            |attempt, path| {
+            |event| {
+                let StageEvent::WaitingForLock { attempt, path } = event else {
+                    panic!("expected a preflight wait");
+                };
                 assert_eq!(path.canonicalize().unwrap(), lock.canonicalize().unwrap());
                 if attempts.is_empty() {
                     let error = service
@@ -619,7 +626,10 @@ fn held_index_lock_retries_and_commit_shares_write_exclusion_across_linked_workt
             StageDirection::Stage,
             &StageScope::All,
             &snapshot,
-            |attempt, path| {
+            |event| {
+                let StageEvent::WaitingForLock { attempt, path } = event else {
+                    panic!("expected a preflight wait");
+                };
                 assert_eq!((attempt.attempt, attempt.max), (1, 5));
                 fs::write(&late, b"not reviewed\n").unwrap();
                 fs::remove_file(path).unwrap();

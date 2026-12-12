@@ -53,6 +53,8 @@ pub fn run() -> tauri::Result<()> {
             commands::check_location,
             commands::list_worktrees,
             commands::worktree_status,
+            commands::worktree_diff,
+            commands::worktree_stage,
             commands::close_repository,
             commands::recent_repositories,
             commands::list_environments,
