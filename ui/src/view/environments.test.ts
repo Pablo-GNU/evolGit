@@ -138,6 +138,13 @@ describe("environment rows", () => {
     }]);
   });
 
+  it("offers Reinstall agent for a same-version rebuild when the switch is on", () => {
+    const rebuilt = { ...entry("Debian"), agentUpdateAvailable: true };
+    expect(environmentRows([rebuilt], new Set())).toMatchObject([{
+      agent: "Update available", repair: "Reinstall agent", repairLabel: "Reinstall agent (Debian)", enabled: true,
+    }]);
+  });
+
   it("offers Install agent when there is no agent, Reinstall agent when it failed or is out of date, none when current", () => {
     expect(row("Ubuntu-24.04")).toMatchObject({ repair: "Install agent", repairLabel: "Install agent (Ubuntu-24.04)" });
     expect(row("kali-linux").repair).toBe("Install agent");

@@ -4,8 +4,8 @@
 //!
 //! Installing the agent without enabling (`install_agent`) is the same two
 //! steps and the same rules, with its own confirmations (an enabling's does not
-//! confirm it, nor the other way round); it registers no client, and only
-//! restarts the one of an enabled distribution whose agent was not running.
+//! confirm it, nor the other way round); it does not enable a distribution, but
+//! restarts an enabled client if its agent was replaced or was not running.
 //!
 //! Enabling is two steps: a call without a valid confirmation returns the
 //! plan and does nothing; the confirmation the plan carries installs the agent
@@ -116,6 +116,10 @@ impl Environments {
             .installed
             .retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
         inner.installed.push((distro.into(), version.into()));
+        // A pre-install checksum no longer describes the installed agent.
+        inner
+            .probes
+            .retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
     }
 
     /// The agent is confirmed missing: what this app installed there is gone.
@@ -558,9 +562,9 @@ pub fn enable_environment(
 }
 
 /// The same two steps as `enable_environment`, with its own confirmations, but
-/// the distribution is not enabled: the agent is installed (or reinstalled) and
-/// no client is registered, so a distribution that was not enabled stays so and
-/// one that was keeps its client as it is. Run it off the UI thread.
+/// a distribution that was not enabled stays so. An enabled distribution
+/// starts serving with the replacement after it handshakes; a no-op install
+/// leaves a working client alone. Run it off the UI thread.
 pub fn install_agent(
     state: &AppState,
     name: String,
@@ -592,40 +596,46 @@ pub fn install_agent(
     };
     let (installer, installed) = install(state, &mut enabling, &distro, &bundle)?;
     distro.state = DistributionState::Running;
-    restart_unusable_client(state, &distro.name, &installer, &installed);
+    let restarted = restart_client_after_install(state, &distro.name, &installer, &installed);
     enabling.installed(generation);
+    restarted?;
     drop(enabling);
     Ok(InstallAgentDto::Installed {
         environment: entry(state, &distro),
     })
 }
 
-/// An enabled distribution whose agent was missing or broken has a client that
-/// is not running: now that the agent is installed it is restarted in place
-/// (the status becomes ready), as a registration of the same enablement. A
-/// running client is left alone, with its open repositories, and a distribution
-/// that is not enabled, or was disabled meanwhile, gets nothing.
-fn restart_unusable_client(
+/// Restart a broken client or replace a working one when a new binary was
+/// installed. A distribution that was not enabled or was disabled meanwhile
+/// gets nothing.
+fn restart_client_after_install(
     state: &AppState,
     distro: &str,
     installer: &Installer,
     installed: &Installed,
-) {
+) -> Result<(), IpcError> {
     let Some(old) = state.wsl.get(distro) else {
-        return;
+        return Ok(());
     };
-    if old.state() == AgentState::Ready {
-        return;
+    let was_ready = old.state() == AgentState::Ready;
+    if was_ready && !installed.copied {
+        return Ok(());
     }
     let client = AgentClient::new(installer.launcher(installed));
-    // As in an enabling: a failure shows up as the agent's status.
-    let _ = client.ensure_started();
-    // The old client may have recovered while this one started: one that works
-    // is not replaced.
+    let started = client.ensure_started();
     if old.state() == AgentState::Ready {
-        return;
+        // A broken client that recovered meanwhile stays, as does a working
+        // client until its replacement has handshaken.
+        if !was_ready {
+            return Ok(());
+        }
+        started?;
     }
     state.wsl.restart(distro, &old, client);
+    if was_ready {
+        state.revoke(distro)?;
+    }
+    Ok(())
 }
 
 /// Drops the client of the distribution and revokes the repositories it was
@@ -725,13 +735,11 @@ fn scan(state: &AppState, detected: Vec<Distribution>, began: Instant) -> Vec<Di
     newest.unwrap_or(detected)
 }
 
-/// Looks, read-only, for the installed agent in every distribution that is
-/// running, not enabled, not tool-owned and of which nothing is known: those
-/// are the ones whose agent state would otherwise be a guess. A stopped one is
-/// never touched (that would start it), and `snapshot` may be old by the time a
-/// probe is due, so each probe is preceded by a listing of its own: only a
-/// distribution that listing reports as Running is looked at. Only
-/// `rescan_environments` calls this; a cached detection never leads to a probe.
+/// Looks, read-only, for the installed agent in running distributions that
+/// are enabled (to detect a same-version rebuild) or that this app has not
+/// installed an agent in. A tool-owned, stopped or installing distribution
+/// is not probed. `snapshot` can age, so each probe first checks that the
+/// distribution is still running. Only `rescan_environments` calls this.
 ///
 /// The whole rescan has `state.scan_budget`, counted from `began` (its start,
 /// the initial listing included). When it is spent the rest is left
@@ -745,9 +753,9 @@ fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64, began: I
         let name = &distro.name;
         if distro.state != DistributionState::Running
             || tool_owner(name).is_some()
-            || state.wsl.get(name).is_some()
             || state.environments.is_enabling(name)
-            || state.environments.installed_version(name).is_some()
+            || (state.wsl.get(name).is_none()
+                && state.environments.installed_version(name).is_some())
         {
             continue;
         }
@@ -756,10 +764,11 @@ fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64, began: I
             return;
         }
         let listing = remaining.min(DEFAULT_REQUEST_TIMEOUT);
-        let running =
-            detect_within(state, listing).is_ok_and(|(fresh, _)| is_running(&fresh, name));
+        let Ok((fresh, generation)) = detect_within(state, listing) else {
+            continue;
+        };
         let remaining = left();
-        if !running {
+        if !is_running(&fresh, name) || state.environments.is_enabling(name) {
             continue;
         }
         if remaining.is_zero() {
@@ -793,13 +802,15 @@ fn check_agents(state: &AppState, snapshot: &[Distribution], scan: u64, began: I
             Err(_) => return,
         };
         let mut inner = state.environments.lock();
-        // A scan that began meanwhile knows better, and so does a detection
-        // (a plan's too) newer than this probe's listing that says it stopped.
+        // A newer detection may show a stopped distribution, or come from
+        // an install that invalidates a same-version checksum discrepancy.
         let still_running = inner
             .detected
             .as_deref()
             .is_some_and(|newest| is_running(newest, name));
-        if inner.scan == scan && still_running {
+        let stale_rebuild = inner.generation != generation
+            && matches!(probe, Probe::Installed { rebuilt: true, .. });
+        if inner.scan == scan && still_running && !stale_rebuild {
             inner.probes.push((name.clone(), probe));
         }
     }
@@ -977,7 +988,10 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
             status: AgentStatusDto::Ready,
             git: snapshot.git,
             version: snapshot.agent_version.or(installed),
-            rebuilt: false,
+            rebuilt: matches!(
+                state.environments.probe(name),
+                Some(Probe::Installed { rebuilt: true, .. })
+            ),
         },
         AgentState::Stopped => without_agent(AgentStatusDto::Starting),
         AgentState::Dead => match snapshot.last_error {

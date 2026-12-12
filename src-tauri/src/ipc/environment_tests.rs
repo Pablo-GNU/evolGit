@@ -1429,6 +1429,70 @@ fn confirming_installs_the_agent_and_does_not_enable_the_distribution() {
 }
 
 #[test]
+fn a_same_version_rebuild_is_offered_while_enabled_and_reinstall_replaces_the_session() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    fs::copy(agent_binary(), fake.state().join("home/real-agent")).unwrap();
+    let original = "#!/bin/sh\nexec \"$HOME/real-agent\" \"$@\"\n";
+    let bundle = fake.state().join("bundle");
+    fs::write(&bundle, original).unwrap();
+    let state = fake.app_with_bundle(&bundle);
+    let enabled = enable(&state, "Debian");
+    assert_eq!(enabled.agent, Some(AgentStatusDto::Ready));
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+
+    let rebuilt = format!("{original}# rebuilt agent\n");
+    fs::write(&bundle, &rebuilt).unwrap();
+    let before_scan = fake.calls().len();
+    let scanned = rescan_environments(&state, false).unwrap();
+    let debian = entry(&scanned, "Debian");
+    assert!(debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(debian.git, enabled.git);
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(true));
+
+    let calls = fake.calls();
+    assert!(calls[before_scan..]
+        .iter()
+        .any(|call| call == "Debian sha256sum"));
+    for call in &calls[before_scan..] {
+        let (distro, program) = call.split_once(' ').unwrap();
+        assert_eq!(distro, "Debian");
+        assert!(READ_ONLY.contains(&program), "{call}");
+    }
+    let cached = list_environments(&state, false).unwrap();
+    assert_eq!(entry(&cached, "Debian").agent_update_available, Some(true));
+    let (token, will_start) = install_plan(&state, "Debian", None);
+    assert!(!will_start);
+    assert_eq!(fake.calls(), calls);
+    assert_eq!(
+        fs::read_to_string(fake.installed_agent()).unwrap(),
+        original
+    );
+    assert!(list_worktrees(&state, open.id.clone()).is_ok());
+
+    let InstallAgentDto::Installed { environment } =
+        install_agent(&state, "Debian".into(), Some(token)).unwrap()
+    else {
+        panic!("expected the confirmed reinstall to succeed");
+    };
+    assert!(environment.enabled);
+    assert_eq!(environment.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(environment.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(environment.agent_update_available, Some(false));
+    assert_eq!(fs::read_to_string(fake.installed_agent()).unwrap(), rebuilt);
+    assert_code(list_worktrees(&state, open.id), "unknown_repository");
+    let fresh = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+    assert!(list_worktrees(&state, fresh.id).is_ok());
+}
+
+#[test]
 fn installing_on_an_enabled_distribution_leaves_it_enabled_and_its_client_alone() {
     let fake = Fake::new(LISTING);
     let temp = TempDir::new();
@@ -1439,10 +1503,18 @@ fn installing_on_an_enabled_distribution_leaves_it_enabled_and_its_client_alone(
         .unwrap()
         .repository;
 
+    let scanned = rescan_environments(&state, false).unwrap();
+    let debian = entry(&scanned, "Debian");
+    assert!(debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(false));
+
     let reinstalled = install(&state, "Debian");
 
     assert!(reinstalled.enabled);
     assert_eq!(reinstalled.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(reinstalled.agent_update_available, Some(false));
     assert!(list_worktrees(&state, open.id).is_ok());
 }
 
