@@ -68,6 +68,43 @@ fn parses_the_ssh_forms_with_their_host_and_port() {
 }
 
 #[test]
+fn ssh_usernames_allow_safe_characters_and_refuse_expansion_and_options() {
+    for (user, invalid_reason) in [
+        ("role.A_7-test", None),
+        ("role+7", None),
+        ("role~7", None),
+        ("rôle", None),
+        ("角色", None),
+        ("", Some("the user is empty")),
+        ("-role", Some("the user starts with '-'")),
+        ("ro le", Some("the user contains whitespace")),
+        ("ro\u{a0}le", Some("the user contains whitespace")),
+        ("ro%6ce", Some("the user contains an invalid character")),
+        ("ro$le", Some("the user contains an invalid character")),
+        ("ro;le", Some("the user contains an invalid character")),
+        ("ro'le", Some("the user contains an invalid character")),
+        ("ro`le", Some("the user contains an invalid character")),
+        ("ro*le", Some("the user contains an invalid character")),
+        ("ro\u{7f}le", Some("the user contains an invalid character")),
+    ] {
+        for url in [
+            format!("ssh://{user}@git.example.invalid/owner/repo.git"),
+            format!("{user}@git.example.invalid:owner/repo.git"),
+        ] {
+            let parsed = super::SshRemote::parse(&url).map(|remote| remote.user);
+            let expected = match invalid_reason {
+                None => Ok(Some(user.into())),
+                Some(reason) => Err(super::SshError::InvalidUrl {
+                    url: url.clone(),
+                    reason: reason.into(),
+                }),
+            };
+            assert_eq!(parsed, expected, "{url:?}");
+        }
+    }
+}
+
+#[test]
 fn refuses_a_source_that_cannot_be_used() {
     assert_eq!(CloneSource::parse("   "), Err(ClonePlanError::EmptySource));
     assert!(matches!(
@@ -263,8 +300,10 @@ fn git_for_windows_selector_is_replaced_without_losing_other_helpers() {
 
 #[cfg(unix)]
 #[test]
-fn selector_probe_failures_leave_the_clone_command_unchanged() {
-    use super::{CancelToken, CloneStatus, DestinationAfter};
+fn selector_probe_failures_warn_and_leave_the_clone_command_unchanged() {
+    use super::{
+        CancelToken, CloneEvent, CloneStatus, DestinationAfter, OutputChunk, OutputStream,
+    };
     use std::{fs, os::unix::fs::PermissionsExt, process, time::SystemTime};
 
     struct Scratch(PathBuf);
@@ -290,7 +329,7 @@ fn selector_probe_failures_leave_the_clone_command_unchanged() {
     .unwrap();
     let mut results = Vec::new();
     for probe in [
-        "exit 2",
+        "echo 'private config diagnostic' >&2; exit 2",
         "exec sleep 10",
         "printf 'malformed\\000'; exit 0",
         "printf '\\377'; exit 0",
@@ -303,12 +342,13 @@ fn selector_probe_failures_leave_the_clone_command_unchanged() {
         );
         fs::write(&git, &body).unwrap();
         fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-        results.push((
-            probe,
-            CloneRunner::new()
-                .with_program(git.clone())
-                .clone(&plan, &CancelToken::new(), |_| {}),
-        ));
+        let mut events = Vec::new();
+        let result = CloneRunner::new().with_program(git.clone()).clone(
+            &plan,
+            &CancelToken::new(),
+            |event| events.push(event),
+        );
+        results.push((probe, result, events));
         assert_eq!(fs::read_to_string(&git).unwrap(), body);
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
     }
@@ -329,8 +369,16 @@ fn selector_probe_failures_leave_the_clone_command_unchanged() {
         "",
     ]
     .join("\n");
-    for (probe, result) in results {
+    for (probe, result, events) in results {
         let outcome = result.unwrap_or_else(|error| panic!("{probe}: {error}"));
+        assert_eq!(
+            events.first(),
+            Some(&CloneEvent::Output(OutputChunk {
+                stream: OutputStream::Stderr,
+                bytes: b"Could not read Git's credential helper configuration; using the configured helpers.\n".to_vec(),
+            })),
+            "{probe}"
+        );
         assert_eq!(outcome.output.stdout, expected.as_bytes(), "{probe}");
         assert_eq!(
             outcome.output.stderr, b"fatal: unable to get password from user\n",

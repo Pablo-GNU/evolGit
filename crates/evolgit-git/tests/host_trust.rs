@@ -6,7 +6,7 @@
 use evolgit_git::{
     ssh::{Acceptance, SshError},
     AcceptedKey, CancelToken, CloneFailure, CloneOutcome, ClonePlan, CloneRunner, CloneStatus,
-    DestinationAfter, SshRemote,
+    DestinationAfter, SshHostKeys, SshRemote,
 };
 use std::{
     env,
@@ -100,9 +100,8 @@ exit 255
             "ssh-keyscan",
             r#"
 if [ -f "$HOME/gate" ] && mkdir "$HOME/gate-claimed" 2>/dev/null; then
-    for n in 1 2 3 4 5; do
-        [ ! -f "$HOME/release" ] || break
-        sleep 0.4
+    while [ ! -f "$HOME/release" ]; do
+        sleep 0.02
     done
 fi
 printf '%s\n' '[git.example.invalid]:2222 ssh-ed25519 AAAA'
@@ -143,7 +142,7 @@ esac
         let start = Instant::now();
         while !self.root.join("gate-claimed").exists() {
             assert!(
-                start.elapsed() < Duration::from_secs(3),
+                start.elapsed() < Duration::from_secs(20),
                 "accept did not start a scan"
             );
             thread::sleep(Duration::from_millis(5));
@@ -246,7 +245,7 @@ fn one_resolved_ssh_with_spaces_serves_the_probe_and_git_and_trust_appends_once(
 }
 
 #[test]
-fn custom_ssh_forms_own_trust_even_on_direct_accept_without_a_review() {
+fn custom_ssh_owns_trust_but_config_is_not_probed_without_a_review() {
     let fixture = Fixture::new();
     let custom = fixture.tool(
         "custom-ssh",
@@ -279,8 +278,12 @@ fn custom_ssh_forms_own_trust_even_on_direct_accept_without_a_review() {
                 .unwrap();
             }
         }
+        let expected = match setting {
+            "GIT_SSH_COMMAND" | "GIT_SSH" => SshError::ExternalTrustRequired,
+            _ => SshError::ReviewStale,
+        };
         let result = runner.accept_host_key(&remote, &key);
-        assert_eq!(result, Err(SshError::ExternalTrustRequired), "{setting}");
+        assert_eq!(result, Err(expected), "{setting}");
         let result = runner.clone(&plan, &CancelToken::new(), |_| {}).unwrap();
         assert_git_failure(result, &plan, CloneFailure::ExternalHostTrust);
         assert_eq!(fs::read_to_string(&store).unwrap(), "# existing\n");
@@ -297,6 +300,61 @@ fn custom_ssh_forms_own_trust_even_on_direct_accept_without_a_review() {
     );
     reviewed(&runner, &plan);
     assert_eq!(fs::read_to_string(&store).unwrap(), "# existing\n");
+}
+
+#[test]
+fn accept_without_a_review_does_not_probe_git_in_the_working_directory() {
+    let fixture = Fixture::new();
+    let repo = fixture.root.join("cwd");
+    let initialized = process::Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(&repo)
+        .output()
+        .unwrap();
+    assert!(initialized.status.success(), "{initialized:?}");
+    assert_eq!(initialized.stdout, b"");
+    assert_eq!(initialized.stderr, b"");
+    let configured = process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["config", "--local", "core.sshCommand", "ssh -F custom.conf"])
+        .output()
+        .unwrap();
+    assert!(configured.status.success(), "{configured:?}");
+    assert_eq!(configured.stdout, b"");
+    assert_eq!(configured.stderr, b"");
+    let config = fs::read(repo.join(".git/config")).unwrap();
+    let git = fixture.tool(
+        "counting-git",
+        "echo invoked >> \"$HOME/git.log\"; exec git \"$@\"",
+    );
+    let remote = SshRemote::parse(URL).unwrap();
+    let key = AcceptedKey::new("ssh-ed25519", "SHA256:fixture");
+    let previous_cwd = env::current_dir().unwrap();
+    env::set_current_dir(&repo).unwrap();
+    let configured_git = CloneRunner::new()
+        .with_program(git)
+        .accept_host_key(&remote, &key);
+    let missing_git = CloneRunner::new()
+        .with_program(fixture.bin.join("missing-git"))
+        .accept_host_key(&remote, &key);
+    env::set_current_dir(previous_cwd).unwrap();
+
+    assert_eq!(
+        (
+            configured_git,
+            missing_git,
+            fixture.root.join("git.log").exists()
+        ),
+        (
+            Err(SshError::ReviewStale),
+            Err(SshError::ReviewStale),
+            false
+        )
+    );
+    assert_eq!(fs::read(repo.join(".git/config")).unwrap(), config);
+    assert!(!fixture.root.join("probe.log").exists());
+    assert!(!repo.join("known_hosts").exists());
 }
 
 #[test]
@@ -362,7 +420,9 @@ fn a_then_b_then_accept_then_a_reviews_the_latest_store_each_time() {
 #[test]
 fn a_new_review_can_finish_while_accept_scans_and_prevents_the_old_write() {
     let fixture = Fixture::new();
-    let runner = CloneRunner::new();
+    // Leave room for both watchdogs while the stand-in waits for release.
+    let runner =
+        CloneRunner::new().with_host_keys(SshHostKeys::new().with_timeout(Duration::from_secs(45)));
     let a = fixture.plan("a");
     let b = fixture.plan("b");
     let (remote, key) = reviewed(&runner, &a);
@@ -375,7 +435,7 @@ fn a_new_review_can_finish_while_accept_scans_and_prevents_the_old_write() {
             reviewed(&runner, &b);
             sent.send(()).unwrap();
         });
-        let replaced = received.recv_timeout(Duration::from_secs(1));
+        let replaced = received.recv_timeout(Duration::from_secs(20));
         fs::write(fixture.root.join("release"), "").unwrap();
         (replaced, accepting.join().unwrap())
     });

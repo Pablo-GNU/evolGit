@@ -38,7 +38,8 @@
 //!   `credential.interactive=never` and `GCM_INTERACTIVE=never` disable Git
 //!   Credential Manager prompts. Git for Windows' helper selector is bypassed
 //!   for HTTP(S) clones when its config can be read, without changing the configured
-//!   credential stores. If the probe fails, Git keeps its configured helpers.
+//!   credential stores. If the probe fails, the clone reports it in its output
+//!   and Git keeps its configured helpers.
 //! - `LC_ALL=C`, `LANG=C`: the progress lines and the failure texts are parsed,
 //!   so Git must print the English text. This is the one place where the crate
 //!   overrides the caller's locale (the commit path keeps it, because nothing
@@ -638,11 +639,7 @@ impl CloneRunner {
         }
     }
 
-    fn has_custom_ssh(
-        &self,
-        parent: &Path,
-        destination: Option<&Path>,
-    ) -> Result<bool, CloneError> {
+    fn has_custom_ssh(&self, parent: &Path, destination: &Path) -> Result<bool, CloneError> {
         if custom_ssh_environment() {
             return Ok(true);
         }
@@ -650,22 +647,14 @@ impl CloneRunner {
         // Git needs the probe path's immediate parent to exist to evaluate
         // includeIf.gitdir. Point it at the first missing path that clone
         // will create, without creating anything to probe it.
-        let git_dir = if let Some(destination) = destination {
-            let path = std::path::absolute(destination.join(".git"))
-                .map_err(|error| CloneError::Ssh(error.into()))?;
-            Some(
-                path.ancestors()
-                    .find(|path| path.parent().is_some_and(Path::is_dir))
-                    .ok_or(CloneError::Ssh(SshError::ReviewStale))?
-                    .to_path_buf(),
-            )
-        } else {
-            // With no review, check the process's Git configuration only to
-            // explain the refusal; there is no clone destination to probe.
-            None
-        };
+        let path = std::path::absolute(destination.join(".git"))
+            .map_err(|error| CloneError::Ssh(error.into()))?;
+        let git_dir = path
+            .ancestors()
+            .find(|path| path.parent().is_some_and(Path::is_dir))
+            .ok_or(CloneError::Ssh(SshError::ReviewStale))?;
         let probe = |args: &[&OsStr]| {
-            self.config_probe(parent, git_dir.as_deref(), args, |code| {
+            self.config_probe(parent, Some(git_dir), args, |code| {
                 CloneError::Ssh(SshError::ToolFailed {
                     tool: "git config".into(),
                     code,
@@ -724,20 +713,17 @@ impl CloneRunner {
         if custom_ssh_environment() {
             return Err(SshError::ExternalTrustRequired);
         }
-        let review = self.trust.snapshot(remote, key)?;
-        let (parent, destination) = if let Some((review, _)) = &review {
-            Self::destination_before(&review.destination).map_err(|_| SshError::ReviewStale)?;
-            (review.parent.as_path(), Some(review.destination.as_path()))
-        } else {
-            (Path::new("."), None)
-        };
+        let (review, used) = self
+            .trust
+            .snapshot(remote, key)?
+            .ok_or(SshError::ReviewStale)?;
+        Self::destination_before(&review.destination).map_err(|_| SshError::ReviewStale)?;
         if self
-            .has_custom_ssh(parent, destination)
+            .has_custom_ssh(&review.parent, &review.destination)
             .map_err(|_| SshError::GitSshConfigUnreadable)?
         {
             return Err(SshError::ExternalTrustRequired);
         }
-        let (review, used) = review.ok_or(SshError::ReviewStale)?;
         let config = self.host_keys.clone_config(
             &review.remote,
             review.explicit_port,
@@ -768,16 +754,21 @@ impl CloneRunner {
         let before = Self::destination_before(&destination)?;
         let mut command = self.git();
         #[cfg(any(windows, all(unix, test)))]
-        if matches!(plan.source.transport, Transport::Http | Transport::Https) {
-            // The probe leaves the command untouched unless it can replay the helpers.
-            let _ = credentials::bypass_selector(self, plan, &destination, &mut command);
+        if matches!(plan.source.transport, Transport::Http | Transport::Https)
+            && credentials::bypass_selector(self, plan, &destination, &mut command).is_err()
+        {
+            // Keep the command unchanged and never emit raw probe output or paths.
+            on_event(CloneEvent::Output(OutputChunk {
+                stream: OutputStream::Stderr,
+                bytes: b"Could not read Git's credential helper configuration; using the configured helpers.\n".to_vec(),
+            }));
         }
         command.args(self.argv(plan));
         let mut custom_ssh = false;
         // The host key comes first on the managed path: nothing is created for
         // a host this environment has never trusted.
         if let Some(remote) = &plan.source.ssh {
-            custom_ssh = self.has_custom_ssh(&plan.parent, Some(&destination))?;
+            custom_ssh = self.has_custom_ssh(&plan.parent, &destination)?;
             if !custom_ssh {
                 let ssh_command = self.host_keys.clone_command().map_err(CloneError::Ssh)?;
                 let explicit_port = ssh::explicit_port(&plan.source.url);

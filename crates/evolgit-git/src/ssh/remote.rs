@@ -57,10 +57,9 @@ impl SshRemote {
             if user.chars().any(char::is_whitespace) {
                 return Err(SshError::invalid(url, "the user contains whitespace"));
             }
-            if !user
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
-            {
+            if !user.chars().all(|c| {
+                c.is_alphabetic() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '+' | '~')
+            }) {
                 return Err(SshError::invalid(
                     url,
                     "the user contains an invalid character",
