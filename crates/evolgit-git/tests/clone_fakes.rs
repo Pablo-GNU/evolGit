@@ -544,6 +544,60 @@ fn a_failed_clone_reports_the_kind_git_printed_and_keeps_the_inputs() {
 }
 
 #[test]
+fn github_missing_credentials_only_hide_access_for_plain_github_https() {
+    let dir = TempDir::new();
+    let stderr = "fatal: unable to get password from user\n";
+    let runner = CloneRunner::new().with_program(fake_git(
+        &dir,
+        "git-auth",
+        &format!("printf '%s' '{stderr}' >&2; exit 128"),
+    ));
+    for (url, failure) in [
+        ("https://github.com/owner/repo.git", CloneFailure::NotFound),
+        (
+            "https://git.example.invalid/owner/repo.git",
+            CloneFailure::Authentication,
+        ),
+        (
+            "http://github.com/owner/repo.git",
+            CloneFailure::Authentication,
+        ),
+        (
+            "https://owner@github.com/owner/repo.git",
+            CloneFailure::Authentication,
+        ),
+        (
+            "https://github.com:443/owner/repo.git",
+            CloneFailure::Authentication,
+        ),
+        (
+            "https://github.com:2222/owner/repo.git",
+            CloneFailure::Authentication,
+        ),
+        (
+            "https://github.com@other.example.invalid/owner/repo.git",
+            CloneFailure::Authentication,
+        ),
+    ] {
+        let plan = ClonePlan::new(url, dir.path("dest"), "repo").unwrap();
+        let outcome = runner.clone(&plan, &CancelToken::new(), |_| {}).unwrap();
+        assert_eq!(
+            outcome.status,
+            CloneStatus::Failed {
+                failure,
+                code: Some(128)
+            },
+            "{url}"
+        );
+        assert_eq!(outcome.output.stdout, b"", "{url}");
+        assert_eq!(outcome.output.stderr, stderr.as_bytes(), "{url}");
+        assert_eq!(outcome.plan, plan);
+        assert_eq!(outcome.disk, DestinationAfter::Nothing);
+        assert!(!plan.destination().exists());
+    }
+}
+
+#[test]
 fn a_failed_clone_removes_what_it_left_behind() {
     let temp = TempDir::new();
     // The destination is the last argument, inside the `-C` parent.

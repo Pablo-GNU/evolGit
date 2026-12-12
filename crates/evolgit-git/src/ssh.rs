@@ -164,6 +164,20 @@ pub enum Acceptance {
     AlreadyKnown,
 }
 
+/// An acceptance checked against the presented keys and the trust store, with
+/// any required hashing complete. Finishing it runs no subprocesses.
+pub(crate) struct PendingAcceptance(Option<(PathBuf, String)>);
+
+impl PendingAcceptance {
+    pub(crate) fn finish(self) -> Result<Acceptance, SshError> {
+        let Some((path, line)) = self.0 else {
+            return Ok(Acceptance::AlreadyKnown);
+        };
+        known_hosts::append(&path, &line)?;
+        Ok(Acceptance::Written { path })
+    }
+}
+
 /// The OpenSSH programs this module runs. Overridable for embedding and tests.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SshTools {
@@ -258,6 +272,7 @@ impl SshHostKeys {
 /// | `host_key_changed` | [`SshError::ChangedKey`] |
 /// | `fingerprint_mismatch` | [`SshError::FingerprintMismatch`] |
 /// | `external_trust_required` | [`SshError::ExternalTrustRequired`] |
+/// | `git_ssh_config_unreadable` | [`SshError::GitSshConfigUnreadable`] |
 /// | `review_stale` | [`SshError::ReviewStale`] |
 /// | `no_known_hosts_file` | [`SshError::NoKnownHostsFile`] |
 /// | `known_hosts_write` | [`SshError::KnownHostsWrite`] |
@@ -299,6 +314,8 @@ pub enum SshError {
     NoKnownHostsFile,
     /// Git uses a custom SSH command; EvolGit cannot determine its trust store.
     ExternalTrustRequired,
+    /// Git's SSH settings could not be established during acceptance.
+    GitSshConfigUnreadable,
     /// No unambiguous review covers the current SSH configuration.
     ReviewStale,
     /// Writing the accepted key failed; `known_hosts` is left as it was.
@@ -329,6 +346,7 @@ impl SshError {
             Self::FingerprintMismatch { .. } => "fingerprint_mismatch",
             Self::NoKnownHostsFile => "no_known_hosts_file",
             Self::ExternalTrustRequired => "external_trust_required",
+            Self::GitSshConfigUnreadable => "git_ssh_config_unreadable",
             Self::ReviewStale => "review_stale",
             Self::KnownHostsWrite { .. } => "known_hosts_write",
             Self::Io { .. } => "io",
@@ -380,6 +398,9 @@ impl fmt::Display for SshError {
             }
             Self::ExternalTrustRequired => f.write_str(
                 "EvolGit cannot determine Git's SSH trust store. Verify and trust this host outside EvolGit, then retry the clone.",
+            ),
+            Self::GitSshConfigUnreadable => f.write_str(
+                "Could not read Git's SSH configuration. Check that Git runs and its configuration files are readable and valid, then accept the host key again.",
             ),
             Self::ReviewStale => f.write_str(
                 "The host-key review no longer identifies one SSH trust store. Retry the clone to review the key again.",
@@ -454,15 +475,16 @@ impl SshHostKeys {
         remote: &SshRemote,
         accepted: &AcceptedKey,
     ) -> Result<Acceptance, SshError> {
-        self.accept_config(&self.config(remote), accepted, true)
+        self.prepare_acceptance(&self.config(remote), accepted, true)?
+            .finish()
     }
 
-    pub(crate) fn accept_config(
+    pub(crate) fn prepare_acceptance(
         &self,
         config: &SshConfig,
         accepted: &AcceptedKey,
         allow_write: bool,
-    ) -> Result<Acceptance, SshError> {
+    ) -> Result<PendingAcceptance, SshError> {
         let target = config
             .write_target()
             .map(Path::to_path_buf)
@@ -500,12 +522,12 @@ impl SshHostKeys {
             .iter()
             .any(|entry| entry.key_type == key.key_type && entry.blob == key.blob)
         {
-            return Ok(Acceptance::AlreadyKnown);
+            return Ok(PendingAcceptance(None));
         }
         if !allow_write {
             return Err(SshError::ReviewStale);
         }
-        known_hosts::append(
+        let line = known_hosts::prepare_entry(
             &target,
             &host_name,
             &key.line(),
@@ -514,7 +536,7 @@ impl SshHostKeys {
             self.home.as_deref(),
             self.timeout,
         )?;
-        Ok(Acceptance::Written { path: target })
+        Ok(PendingAcceptance(Some((target, line))))
     }
 
     /// The configuration that applies to `remote`, as this environment's own

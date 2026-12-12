@@ -105,6 +105,7 @@ impl From<SshError> for IpcError {
         let code = match &error {
             SshError::ChangedKey { .. } => "clone_host_key_changed",
             SshError::ExternalTrustRequired => "clone_host_key_external_trust_required",
+            SshError::GitSshConfigUnreadable => "clone_host_key_git_config_unreadable",
             SshError::ReviewStale => "clone_host_key_review_stale",
             SshError::FingerprintMismatch { .. } => "clone_host_key_fingerprint_mismatch",
             SshError::NoKnownHostsFile | SshError::KnownHostsWrite { .. } => {

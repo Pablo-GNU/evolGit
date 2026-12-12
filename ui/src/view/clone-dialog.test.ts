@@ -219,7 +219,12 @@ it("reports what a finished clone did with the board's texts, keeping the inputs
   expect(resultView(failed("clone_network_unreachable"), source)).toMatchObject({
     items: [{ symbol: "alert", message: "Network unreachable. Check your connection, then try again." }],
   });
-  expect(resultView(failed("clone_repository_not_found"), source)).toMatchObject({
+  expect(resultView(failed("clone_repository_not_found"), parseCloneSource("https://github.com/owner/repo.git"))).toEqual({
+    kind: "failed", retry: true,
+    items: [{ symbol: "alert", message: "Repository not found or no access. Check the URL or select another repository.", link: "Check account in Settings" }],
+  });
+  expect(resultView(failed("clone_repository_not_found"), source)).toEqual({
+    kind: "failed", retry: true,
     items: [{ symbol: "alert", message: "Repository not found or no access. Check the URL or select another repository." }],
   });
   expect(resultView(failed("clone_destination_not_empty"), source)).toMatchObject({

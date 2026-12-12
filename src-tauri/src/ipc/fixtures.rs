@@ -368,6 +368,7 @@ fn error_fixture() {
             tool: "ssh-keyscan".into(),
         }),
         IpcError::from(SshError::ExternalTrustRequired),
+        IpcError::from(SshError::GitSshConfigUnreadable),
         IpcError::from(SshError::ReviewStale),
         IpcError::from(SshError::FingerprintMismatch {
             accepted: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n".into(),

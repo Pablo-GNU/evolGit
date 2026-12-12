@@ -216,10 +216,9 @@ fn parse_entries(text: &str) -> Vec<Entry> {
         .collect()
 }
 
-/// Appends `<host_name> <type base64>` for `public_key` to `path` as a single
-/// new line, creating the file and its directory when they do not exist.
-/// Existing bytes are never rewritten, moved or removed.
-pub(super) fn append(
+/// Prepares one entry without touching the actual trust store. Hashing may
+/// invoke `ssh-keygen` on a disposable file.
+pub(super) fn prepare_entry(
     path: &Path,
     host_name: &str,
     public_key: &str,
@@ -227,7 +226,7 @@ pub(super) fn append(
     keygen: &Path,
     home: Option<&Path>,
     timeout: Duration,
-) -> Result<(), SshError> {
+) -> Result<String, SshError> {
     let field_ok =
         |text: &str| !text.is_empty() && !text.chars().any(|c| c.is_control() || c.is_whitespace());
     let key_fields_ok = public_key
@@ -240,6 +239,17 @@ pub(super) fn append(
             message: "the accepted key is not a single `type base64` line".into(),
         });
     }
+    let entry = format!("{host_name} {public_key}");
+    if hash {
+        hashed_line(&entry, keygen, home, timeout)
+    } else {
+        Ok(entry)
+    }
+}
+
+/// Appends a prepared entry as a single new line, creating the file and its
+/// directory if needed. Existing bytes are never rewritten, moved or removed.
+pub(super) fn append(path: &Path, line: &str) -> Result<(), SshError> {
     if let Some(directory) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         if !directory.exists() {
             fs::create_dir_all(directory).map_err(|error| write_error(path, &error))?;
@@ -247,12 +257,6 @@ pub(super) fn append(
             restrict(directory, 0o700)?;
         }
     }
-    let entry = format!("{host_name} {public_key}");
-    let line = if hash {
-        hashed_line(&entry, keygen, home, timeout)?
-    } else {
-        entry
-    };
     let ends_without_newline = fs::read(path).is_ok_and(|bytes| {
         bytes
             .last()
@@ -274,7 +278,7 @@ pub(super) fn append(
         // The previous entry had no trailing newline: keep it a line of its own.
         text.push('\n');
     }
-    text.push_str(&line);
+    text.push_str(line);
     text.push('\n');
     // One write on a descriptor opened for append: existing bytes are never
     // rewritten, moved or removed, and a crash can lose the new line but cannot

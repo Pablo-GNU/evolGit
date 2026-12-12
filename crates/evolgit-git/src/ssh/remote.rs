@@ -42,6 +42,11 @@ impl SshRemote {
 
     fn validated(self, url: &str) -> Result<Self, SshError> {
         validate_host(url, &self.host)?;
+        self.validate_user(url)?;
+        Ok(self)
+    }
+
+    pub(crate) fn validate_user(&self, url: &str) -> Result<(), SshError> {
         if let Some(user) = &self.user {
             if user.is_empty() {
                 return Err(SshError::invalid(url, "the user is empty"));
@@ -52,14 +57,17 @@ impl SshRemote {
             if user.chars().any(char::is_whitespace) {
                 return Err(SshError::invalid(url, "the user contains whitespace"));
             }
-            if user.chars().any(forbidden_in_user) {
+            if !user
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+            {
                 return Err(SshError::invalid(
                     url,
                     "the user contains an invalid character",
                 ));
             }
         }
-        Ok(self)
+        Ok(())
     }
 }
 
@@ -96,20 +104,14 @@ fn validate_host(url: &str, host: &str) -> Result<(), SshError> {
     Ok(())
 }
 
-/// The characters neither the host nor the user may contain: they end the
-/// field they are in, so they would break the argument, the `known_hosts` line
-/// or the tool's parsing of either.
+/// These characters would break the argument, the `known_hosts` line or the
+/// tool's parsing of either.
 fn forbidden_in_host(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '@' | '/' | '\\' | '[' | ']' | '"' | '\'' | ',' | ';' | '|'
         )
-}
-
-/// The user additionally refuses `:`, which separates the host from the path.
-fn forbidden_in_user(c: char) -> bool {
-    forbidden_in_host(c) || c == ':'
 }
 
 /// A scheme-less URL that is a local path, not a remote: an absolute or

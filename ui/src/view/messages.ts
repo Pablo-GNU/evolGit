@@ -182,6 +182,10 @@ const messages: Record<string, Entry> = {
     title: "Trust this host outside EvolGit",
     hint: "Use Git’s configured SSH command to verify and trust the host outside EvolGit, then retry the clone.",
   }),
+  clone_host_key_git_config_unreadable: () => ({
+    title: "Git’s SSH configuration could not be read",
+    hint: "Check that Git runs and its configuration files are readable and valid, then accept the host key again.",
+  }),
   clone_host_key_review_stale: () => ({
     title: "The host-key review is out of date",
     hint: "Retry the clone to review the fingerprint again. If separate reviews conflict, restart EvolGit before retrying.",

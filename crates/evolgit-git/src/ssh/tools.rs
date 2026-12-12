@@ -162,12 +162,23 @@ pub(super) fn run(
         }
     };
 
-    // Both readers end at EOF; a descendant that keeps a pipe open (a killed
-    // stand-in for a hung tool) is not waited for.
+    // After killing a scan, share one deadline across the readers: a
+    // descendant can keep either pipe open. Only stderr can affect a timeout.
+    let collect_deadline = Instant::now() + COLLECT;
     let mut captured = [Vec::new(), Vec::new()];
     for _ in 0..2 {
-        match receiver.recv_timeout(COLLECT) {
-            Ok((is_stderr, bytes)) => captured[usize::from(is_stderr)] = bytes,
+        let wait = if status.is_none() {
+            collect_deadline.saturating_duration_since(Instant::now())
+        } else {
+            COLLECT
+        };
+        match receiver.recv_timeout(wait) {
+            Ok((is_stderr, bytes)) => {
+                captured[usize::from(is_stderr)] = bytes;
+                if status.is_none() && is_stderr {
+                    break;
+                }
+            }
             Err(_) => break,
         }
     }

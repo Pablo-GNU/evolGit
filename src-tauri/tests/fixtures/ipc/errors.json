@@ -172,6 +172,10 @@
     "message": "EvolGit cannot determine Git's SSH trust store. Verify and trust this host outside EvolGit, then retry the clone."
   },
   {
+    "code": "clone_host_key_git_config_unreadable",
+    "message": "Could not read Git's SSH configuration. Check that Git runs and its configuration files are readable and valid, then accept the host key again."
+  },
+  {
     "code": "clone_host_key_review_stale",
     "message": "The host-key review no longer identifies one SSH trust store. Retry the clone to review the key again."
   },

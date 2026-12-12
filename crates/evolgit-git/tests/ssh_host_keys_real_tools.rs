@@ -321,7 +321,7 @@ fn refuses_in_the_user_the_characters_the_host_already_refuses() {
     // the host from the path in a scp-like URL, and a `\\` makes the text a
     // local path before it is parsed at all.
     for user in [
-        "gi\"t", "gi't", "gi\\t", "gi[t", "gi]t", "gi,t", "gi;t", "gi|t",
+        "gi\"t", "gi't", "gi\\t", "gi[t", "gi]t", "gi,t", "gi;t", "gi|t", "gi%74", "gi$()&t",
     ] {
         let url = format!("ssh://{user}@git.example.invalid/owner/repo.git");
         match SshRemote::parse(&url) {
@@ -332,7 +332,9 @@ fn refuses_in_the_user_the_characters_the_host_already_refuses() {
             other => panic!("{url}: {other:?}"),
         }
     }
-    for user in ["gi\"t", "gi't", "gi[t", "gi]t", "gi,t", "gi;t", "gi|t"] {
+    for user in [
+        "gi\"t", "gi't", "gi[t", "gi]t", "gi,t", "gi;t", "gi|t", "gi%74", "gi$()&t",
+    ] {
         let url = format!("{user}@git.example.invalid:owner/repo.git");
         match SshRemote::parse(&url) {
             Err(SshError::InvalidUrl { reason, .. }) => assert!(
@@ -1052,6 +1054,49 @@ fn fails_with_a_timeout_when_ssh_keyscan_never_answers() {
         }
     );
     assert_eq!(fs::read(&known_hosts).unwrap(), unchanged);
+}
+
+#[test]
+fn ssh_keyscan_timeout_has_one_collection_budget_for_inherited_pipes() {
+    let dir = TempDir::new();
+    let known_hosts = user_known_hosts(&dir);
+    write_known_hosts(&known_hosts, &[]);
+    let config = ssh_config(
+        &dir.path("."),
+        "git.example.invalid",
+        &known_hosts,
+        &global_known_hosts(&dir).display().to_string(),
+        false,
+    );
+    let ssh = fake_ssh(&dir.bin(), &config);
+    let keyscan = dir.bin().join("ssh-keyscan");
+    // The parent is killed at 200 ms. The two descendants keep different
+    // pipes open; EOF on the first must not restart the collection budget.
+    write_executable(&keyscan, "sleep 0.55 2>/dev/null & sleep 1.4 >&2 & wait");
+    let timeout = Duration::from_millis(200);
+    let inspector = SshHostKeys::new()
+        .with_home(dir.home())
+        .with_timeout(timeout)
+        .with_tools(SshTools {
+            keyscan,
+            keygen: PathBuf::from("ssh-keygen"),
+            ssh,
+        });
+    let start = std::time::Instant::now();
+    let source = remote("git@git.example.invalid:owner/repo.git");
+    assert_eq!(
+        inspector.inspect(&source).unwrap_err(),
+        SshError::Timeout {
+            tool: "ssh-keyscan".into(),
+            after: timeout,
+        }
+    );
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(930),
+        "scan waited {elapsed:?}"
+    );
+    assert_eq!(fs::read(&known_hosts).unwrap(), b"");
 }
 
 // ----------------------------------------------------------- acceptance (T5)

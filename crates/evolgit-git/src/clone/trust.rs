@@ -1,12 +1,13 @@
 //! Reviews live with the runner, not with a clone job that has already ended.
 
 use crate::ssh::{
-    Acceptance, AcceptedKey, HostKeyReport, HostKeyState, SshConfig, SshError, SshRemote,
+    Acceptance, AcceptedKey, HostKeyReport, HostKeyState, PendingAcceptance, SshConfig, SshError,
+    SshRemote,
 };
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 #[derive(Debug)]
@@ -20,7 +21,7 @@ pub(super) struct Context {
 
 #[derive(Debug)]
 struct Review {
-    context: Context,
+    context: Arc<Context>,
     key: AcceptedKey,
     state: HostKeyState,
     used: bool,
@@ -35,7 +36,7 @@ impl Reviews {
             return;
         };
         let review = Review {
-            context,
+            context: Arc::new(context),
             key: AcceptedKey::new(&key.key_type, &key.fingerprint_sha256),
             state: report.state,
             used: false,
@@ -45,18 +46,15 @@ impl Reviews {
         reviews.insert((report.host.clone(), report.port), review);
     }
 
-    pub fn accept(
+    pub fn snapshot(
         &self,
         remote: &SshRemote,
         key: &AcceptedKey,
-        accept: impl FnOnce(&Context, bool) -> Result<Acceptance, SshError>,
-    ) -> Result<Acceptance, SshError> {
-        // Keep the review stable through the recheck and append. Other clones
-        // cannot replace it mid-acceptance and concurrent Accepts are serialized.
-        let mut reviews = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let review = reviews
-            .get_mut(&(remote.host.clone(), remote.port))
-            .ok_or(SshError::ReviewStale)?;
+    ) -> Result<Option<(Arc<Context>, bool)>, SshError> {
+        let reviews = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(review) = reviews.get(&(remote.host.clone(), remote.port)) else {
+            return Ok(None);
+        };
         if review.state == HostKeyState::Changed {
             return Err(SshError::ChangedKey {
                 host: remote.host.clone(),
@@ -70,8 +68,29 @@ impl Reviews {
                 presented: vec![review.key.fingerprint_sha256.clone()],
             });
         }
-        let result = accept(&review.context, !review.used);
-        review.used |= result.is_ok();
-        result
+        Ok(Some((Arc::clone(&review.context), review.used)))
+    }
+
+    pub fn finish(
+        &self,
+        remote: &SshRemote,
+        context: &Arc<Context>,
+        was_used: bool,
+        pending: PendingAcceptance,
+    ) -> Result<Acceptance, SshError> {
+        let mut reviews = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let review = reviews
+            .get_mut(&(remote.host.clone(), remote.port))
+            .filter(|review| Arc::ptr_eq(&review.context, context))
+            .ok_or(SshError::ReviewStale)?;
+        // The same review was successfully accepted during our probes. Never
+        // append twice; an acceptance started later must still check the store.
+        if review.used && !was_used {
+            return Ok(Acceptance::AlreadyKnown);
+        }
+        // This performs only the local append, serialized against record().
+        let result = pending.finish()?;
+        review.used = true;
+        Ok(result)
     }
 }

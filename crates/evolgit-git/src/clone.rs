@@ -37,7 +37,8 @@
 //!   waiting for a terminal nobody can answer ([`CloneFailure::Authentication`]).
 //!   `credential.interactive=never` and `GCM_INTERACTIVE=never` disable Git
 //!   Credential Manager prompts. Git for Windows' helper selector is bypassed
-//!   for HTTP(S) clones without changing the configured credential stores.
+//!   for HTTP(S) clones when its config can be read, without changing the configured
+//!   credential stores. If the probe fails, Git keeps its configured helpers.
 //! - `LC_ALL=C`, `LANG=C`: the progress lines and the failure texts are parsed,
 //!   so Git must print the English text. This is the one place where the crate
 //!   overrides the caller's locale (the commit path keeps it, because nothing
@@ -605,16 +606,16 @@ impl CloneRunner {
     fn config_probe(
         &self,
         parent: &Path,
-        git_dir: &Path,
+        git_dir: Option<&Path>,
         args: &[&OsStr],
         failed: impl FnOnce(Option<i32>) -> CloneError,
     ) -> Result<Vec<u8>, CloneError> {
         let mut command = self.git();
+        command.arg("-C").arg(existing_parent(parent));
+        if let Some(git_dir) = git_dir {
+            command.arg("--git-dir").arg(git_dir);
+        }
         command
-            .arg("-C")
-            .arg(existing_parent(parent))
-            .arg("--git-dir")
-            .arg(git_dir)
             .arg("config")
             .args(args)
             // git config (unlike git clone) honours this deprecated override.
@@ -637,7 +638,11 @@ impl CloneRunner {
         }
     }
 
-    fn has_custom_ssh(&self, destination: &Path, parent: &Path) -> Result<bool, CloneError> {
+    fn has_custom_ssh(
+        &self,
+        parent: &Path,
+        destination: Option<&Path>,
+    ) -> Result<bool, CloneError> {
         if custom_ssh_environment() {
             return Ok(true);
         }
@@ -645,14 +650,22 @@ impl CloneRunner {
         // Git needs the probe path's immediate parent to exist to evaluate
         // includeIf.gitdir. Point it at the first missing path that clone
         // will create, without creating anything to probe it.
-        let git_dir = std::path::absolute(destination.join(".git"))
-            .map_err(|error| CloneError::Ssh(error.into()))?;
-        let git_dir = git_dir
-            .ancestors()
-            .find(|path| path.parent().is_some_and(Path::is_dir))
-            .ok_or(CloneError::Ssh(SshError::ReviewStale))?;
+        let git_dir = if let Some(destination) = destination {
+            let path = std::path::absolute(destination.join(".git"))
+                .map_err(|error| CloneError::Ssh(error.into()))?;
+            Some(
+                path.ancestors()
+                    .find(|path| path.parent().is_some_and(Path::is_dir))
+                    .ok_or(CloneError::Ssh(SshError::ReviewStale))?
+                    .to_path_buf(),
+            )
+        } else {
+            // With no review, check the process's Git configuration only to
+            // explain the refusal; there is no clone destination to probe.
+            None
+        };
         let probe = |args: &[&OsStr]| {
-            self.config_probe(parent, git_dir, args, |code| {
+            self.config_probe(parent, git_dir.as_deref(), args, |code| {
                 CloneError::Ssh(SshError::ToolFailed {
                     tool: "git config".into(),
                     code,
@@ -674,8 +687,15 @@ impl CloneRunner {
                 .to_path_buf()
                 .map_err(|_| invalid())
         };
-        let mut fields = included.split(|byte| *byte == 0);
-        while let (Some(origin), Some(entry)) = (fields.next(), fields.next()) {
+        if included.is_empty() {
+            return Ok(false);
+        }
+        let mut fields = included
+            .strip_suffix(&[0])
+            .ok_or_else(invalid)?
+            .split(|byte| *byte == 0);
+        while let Some(origin) = fields.next() {
+            let entry = fields.next().ok_or_else(invalid)?;
             let mut setting = entry.splitn(2, |byte| *byte == b'\n');
             let value = setting.nth(1).ok_or_else(invalid)?;
             let mut target = path(value)?;
@@ -704,24 +724,30 @@ impl CloneRunner {
         if custom_ssh_environment() {
             return Err(SshError::ExternalTrustRequired);
         }
-        self.trust.accept(remote, key, |review, allow_write| {
+        let review = self.trust.snapshot(remote, key)?;
+        let (parent, destination) = if let Some((review, _)) = &review {
             Self::destination_before(&review.destination).map_err(|_| SshError::ReviewStale)?;
-            if self
-                .has_custom_ssh(&review.destination, &review.parent)
-                .map_err(|_| SshError::ReviewStale)?
-            {
-                return Err(SshError::ExternalTrustRequired);
-            }
-            let config = self.host_keys.clone_config(
-                &review.remote,
-                review.explicit_port,
-                existing_parent(&review.parent),
-            )?;
-            if config != review.config {
-                return Err(SshError::ReviewStale);
-            }
-            self.host_keys.accept_config(&config, key, allow_write)
-        })
+            (review.parent.as_path(), Some(review.destination.as_path()))
+        } else {
+            (Path::new("."), None)
+        };
+        if self
+            .has_custom_ssh(parent, destination)
+            .map_err(|_| SshError::GitSshConfigUnreadable)?
+        {
+            return Err(SshError::ExternalTrustRequired);
+        }
+        let (review, used) = review.ok_or(SshError::ReviewStale)?;
+        let config = self.host_keys.clone_config(
+            &review.remote,
+            review.explicit_port,
+            existing_parent(&review.parent),
+        )?;
+        if config != review.config {
+            return Err(SshError::ReviewStale);
+        }
+        let pending = self.host_keys.prepare_acceptance(&config, key, !used)?;
+        self.trust.finish(remote, &review, used, pending)
     }
 
     /// Runs the clone, delivering output and phases to `on_event` as they
@@ -733,19 +759,25 @@ impl CloneRunner {
         cancel: &CancelToken,
         mut on_event: impl FnMut(CloneEvent),
     ) -> Result<CloneOutcome, CloneError> {
+        if let Some(remote) = &plan.source.ssh {
+            remote
+                .validate_user(&plan.source.url)
+                .map_err(CloneError::Ssh)?;
+        }
         let destination = plan.destination();
         let before = Self::destination_before(&destination)?;
         let mut command = self.git();
         #[cfg(any(windows, all(unix, test)))]
         if matches!(plan.source.transport, Transport::Http | Transport::Https) {
-            credentials::bypass_selector(self, plan, &destination, &mut command)?;
+            // The probe leaves the command untouched unless it can replay the helpers.
+            let _ = credentials::bypass_selector(self, plan, &destination, &mut command);
         }
         command.args(self.argv(plan));
         let mut custom_ssh = false;
         // The host key comes first on the managed path: nothing is created for
         // a host this environment has never trusted.
         if let Some(remote) = &plan.source.ssh {
-            custom_ssh = self.has_custom_ssh(&destination, &plan.parent)?;
+            custom_ssh = self.has_custom_ssh(&plan.parent, Some(&destination))?;
             if !custom_ssh {
                 let ssh_command = self.host_keys.clone_command().map_err(CloneError::Ssh)?;
                 let explicit_port = ssh::explicit_port(&plan.source.url);
@@ -1024,8 +1056,7 @@ fn github_access_hidden(source: &CloneSource, stderr: &[u8]) -> bool {
         .url
         .split_once("://")
         .map_or("", |(_, rest)| rest.split('/').next().unwrap_or_default());
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    (host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("github.com:443"))
+    authority.eq_ignore_ascii_case("github.com")
         && String::from_utf8_lossy(stderr).lines().any(|line| {
             line == "fatal: unable to get password from user"
                 || (line.starts_with("fatal: could not read Username for ")

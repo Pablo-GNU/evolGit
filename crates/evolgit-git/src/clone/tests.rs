@@ -261,6 +261,93 @@ fn git_for_windows_selector_is_replaced_without_losing_other_helpers() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn selector_probe_failures_leave_the_clone_command_unchanged() {
+    use super::{CancelToken, CloneStatus, DestinationAfter};
+    use std::{fs, os::unix::fs::PermissionsExt, process, time::SystemTime};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("evolgit-selector-{}-{nonce}", process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let git = scratch.0.join("git");
+    let plan = ClonePlan::new(
+        "https://git.example.invalid/owner/repo.git",
+        &scratch.0,
+        "repo",
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for probe in [
+        "exit 2",
+        "exec sleep 10",
+        "printf 'malformed\\000'; exit 0",
+        "printf '\\377'; exit 0",
+    ] {
+        let body = format!(
+            "#!/bin/sh\ncase \"$*\" in *' config '*) {probe};; esac\n\
+             printf '%s\\n' \"$@\"\n\
+             printf '%s\\n' \"${{EVOLGIT_CLONE_HELPER_0-unset}}\"\n\
+             echo 'fatal: unable to get password from user' >&2\nexit 128\n"
+        );
+        fs::write(&git, &body).unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        results.push((
+            probe,
+            CloneRunner::new()
+                .with_program(git.clone())
+                .clone(&plan, &CancelToken::new(), |_| {}),
+        ));
+        assert_eq!(fs::read_to_string(&git).unwrap(), body);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+    let expected = [
+        "-c",
+        "color.ui=false",
+        "-c",
+        "credential.interactive=never",
+        "--no-pager",
+        "-C",
+        scratch.0.to_str().unwrap(),
+        "clone",
+        "--progress",
+        "--",
+        &plan.source.url,
+        "repo",
+        "unset",
+        "",
+    ]
+    .join("\n");
+    for (probe, result) in results {
+        let outcome = result.unwrap_or_else(|error| panic!("{probe}: {error}"));
+        assert_eq!(outcome.output.stdout, expected.as_bytes(), "{probe}");
+        assert_eq!(
+            outcome.output.stderr, b"fatal: unable to get password from user\n",
+            "{probe}"
+        );
+        assert_eq!(
+            outcome.status,
+            CloneStatus::Failed {
+                failure: CloneFailure::Authentication,
+                code: Some(128)
+            },
+            "{probe}"
+        );
+        assert_eq!(outcome.disk, DestinationAfter::Nothing);
+    }
+}
+
 #[test]
 fn parses_the_progress_lines_git_prints() {
     let mut parser = Parser::new();

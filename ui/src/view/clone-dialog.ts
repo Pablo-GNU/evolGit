@@ -318,13 +318,17 @@ export type CloneResultView =
   | { kind: "failed" | "error"; items: CloneItem[]; retry: true }
   | { kind: "stopped"; items: CloneItem[] };
 
-const failureTexts: Partial<Record<CloneFailureCode, (host: string) => CloneItem[]>> = {
+const accountSettings = "Check account in Settings";
+const failureTexts: Partial<Record<CloneFailureCode, (host: string, transport: CloneTransport | undefined) => CloneItem[]>> = {
   clone_authentication_failed: (host) =>
-    [{ symbol: "alert", message: `Authentication failed for ${host}`, link: "Check account in Settings" }],
+    [{ symbol: "alert", message: `Authentication failed for ${host}`, link: accountSettings }],
   clone_network_unreachable: () =>
     [{ symbol: "alert", message: "Network unreachable. Check your connection, then try again." }],
-  clone_repository_not_found: () =>
-    [{ symbol: "alert", message: "Repository not found or no access. Check the URL or select another repository." }],
+  clone_repository_not_found: (host, transport) => [{
+    symbol: "alert",
+    message: "Repository not found or no access. Check the URL or select another repository.",
+    ...(transport === "HTTPS" && host === "github.com" && { link: accountSettings }),
+  }],
   clone_destination_not_empty: () =>
     [{ symbol: "alert", message: "Folder exists and is not empty · Nothing is overwritten." }],
 };
@@ -371,9 +375,9 @@ export function resultView(result: CloneFinalDto, source: CloneSource, destinati
       return { kind: "hostKey", report, items: [{ symbol: "alert", message }] };
     }
     case "failed": {
-      const host = source.host ?? parseCloneSource(result.plan.url).host ?? result.plan.url;
+      const actual = source.host === undefined ? parseCloneSource(result.plan.url) : source;
       const texts = failureTexts[result.code];
-      if (texts) return { kind: "failed", items: texts(host), retry: true };
+      if (texts) return { kind: "failed", items: texts(actual.host ?? result.plan.url, actual.transport), retry: true };
       // A kind the board does not draw: the IPC's curated words and its own message, never invented ones.
       const error = errorMessage({ code: result.code, message: result.output.stderr.trim() });
       const detail = result.output.stderr.trim();

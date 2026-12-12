@@ -12,7 +12,7 @@ fn config_error(code: Option<i32>) -> CloneError {
     // Config output can contain helper snippets; do not expose it on failure.
     CloneError::Git(GitError::CommandFailed {
         code,
-        stderr: "Could not read Git's credential helper configuration; no clone was run".into(),
+        stderr: "Could not read Git's credential helper configuration".into(),
     })
 }
 
@@ -28,7 +28,7 @@ pub(super) fn bypass_selector(
         .map_err(|error| CloneError::Git(error.into()))?;
     let probe = |args: &[&str]| {
         let args: Vec<_> = args.iter().map(OsStr::new).collect();
-        let bytes = runner.config_probe(&plan.parent, &git_dir, &args, config_error)?;
+        let bytes = runner.config_probe(&plan.parent, Some(&git_dir), &args, config_error)?;
         String::from_utf8(bytes).map_err(|_| config_error(None))
     };
     let configured = probe(&["--null", "--get-regexp", r"^credential\.(.*\.)?helper$"])?;
