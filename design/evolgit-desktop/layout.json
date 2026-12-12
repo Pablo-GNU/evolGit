@@ -1,9 +1,9 @@
 {
-  "arrangement": "grid",
+  "arrangement": "free",
   "positions": {
     "01-workbench.html": {
-      "x": 0,
-      "y": 0
+      "x": 3,
+      "y": 10
     },
     "02-settings.html": {
       "x": 1520,
