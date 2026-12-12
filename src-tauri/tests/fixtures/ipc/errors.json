@@ -1,0 +1,58 @@
+[
+  {
+    "code": "invalid_path",
+    "message": "Invalid path: relative path"
+  },
+  {
+    "code": "git_missing",
+    "message": "Git is missing or not executable: git"
+  },
+  {
+    "code": "git_too_old",
+    "message": "Git 3.0.0 or newer is required; found git version 2.53.0"
+  },
+  {
+    "code": "not_a_repository",
+    "message": "Not a Git repository or worktree"
+  },
+  {
+    "code": "dubious_ownership",
+    "message": "Git rejected the repository ownership"
+  },
+  {
+    "code": "path_outside_repository",
+    "message": "Path is not a worktree of this repository"
+  },
+  {
+    "code": "bare_repository_has_no_work_tree",
+    "message": "A bare repository has no worktree"
+  },
+  {
+    "code": "worktree_missing",
+    "message": "Worktree directory is unavailable: /repo/missing"
+  },
+  {
+    "code": "git_failed",
+    "message": "Git exited with code 1: Git failure"
+  },
+  {
+    "code": "timeout",
+    "message": "Git timed out after 5s"
+  },
+  {
+    "code": "output_too_large",
+    "message": "Git output exceeded 1024 bytes"
+  },
+  {
+    "code": "parse_error",
+    "message": "Invalid Git worktree listing: MissingPath { record: 0 }"
+  },
+  {
+    "code": "unknown_repository",
+    "message": "Repository is not open"
+  },
+  {
+    "code": "internal_error",
+    "message": "Repository state is unavailable"
+  }
+]

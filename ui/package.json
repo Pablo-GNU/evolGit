@@ -1,0 +1,22 @@
+{
+  "name": "evolgit-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "vite",
+    "dev:mock": "vite --mode mock",
+    "build:mock": "tsc --noEmit && vite build --mode mock && node scripts/classic-html.mjs dist-mock/index.html"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0"
+  }
+}

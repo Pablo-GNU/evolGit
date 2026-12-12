@@ -1,0 +1,288 @@
+//! Opens repositories and inspects worktrees without writing to Git metadata.
+//!
+//! All Git operations go through the read-only runner. Status always checks a
+//! fresh worktree listing before passing a worktree path to Git.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use evolgit_git::{
+    path::GitPath,
+    status::{parse_status, BranchInfo, StatusGroups},
+    worktree::{parse_worktree_list, Worktree, WorktreeKind},
+    GitCapabilities, GitRunner, RevParseQuery,
+};
+
+use crate::{
+    classify_location, parse_input_path, warnings, CoreError, Environment, LocationKind,
+    LocationWarning,
+};
+
+pub struct RepositoryService {
+    runner: GitRunner,
+    environment: Environment,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Repository {
+    pub root: GitPath,
+    pub common_dir: GitPath,
+    pub kind: RepositoryKind,
+    pub is_linked_worktree: bool,
+    pub location: LocationKind,
+    pub warnings: Vec<LocationWarning>,
+    pub git: GitCapabilities,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RepositoryKind {
+    Normal,
+    Bare,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeEntry {
+    pub worktree: Worktree,
+    pub exists_on_disk: bool,
+    pub is_selected_root: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeStatus {
+    pub branch: BranchInfo,
+    pub groups: StatusGroups,
+    pub unknown_headers: Vec<String>,
+    pub entry: WorktreeEntry,
+}
+
+impl Default for RepositoryService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RepositoryService {
+    pub fn new() -> Self {
+        Self::with_runner(GitRunner::new())
+    }
+
+    pub fn with_runner(runner: GitRunner) -> Self {
+        Self {
+            runner,
+            environment: Environment::Native,
+        }
+    }
+
+    /// Opens an existing bare repository or the worktree containing the path.
+    pub fn open_repository(&self, raw_path: &str) -> Result<Repository, CoreError> {
+        let input = parse_input_path(raw_path)?;
+        let dir = Path::new(input.as_str());
+        if !dir.is_absolute() {
+            return Err(CoreError::InvalidPath {
+                reason: "path is not absolute in the native environment".into(),
+            });
+        }
+        let metadata = fs::metadata(dir).map_err(|error| CoreError::InvalidPath {
+            reason: format!("{}: {error}", dir.display()),
+        })?;
+        if !metadata.is_dir() {
+            return Err(CoreError::InvalidPath {
+                reason: format!("{} is not a directory", dir.display()),
+            });
+        }
+
+        let git = match self.environment {
+            Environment::Native => self.runner.probe()?,
+        };
+        let bare = self.rev_parse_bool(dir, RevParseQuery::IsBareRepository)?;
+        let inside_worktree = self.rev_parse_bool(dir, RevParseQuery::IsInsideWorkTree)?;
+        let (kind, toplevel) = if bare {
+            (RepositoryKind::Bare, None)
+        } else if inside_worktree {
+            (
+                RepositoryKind::Normal,
+                Some(self.rev_parse_path(dir, RevParseQuery::ShowToplevel)?),
+            )
+        } else {
+            return Err(CoreError::NotARepository);
+        };
+        let common_dir = self.rev_parse_path(dir, RevParseQuery::GitCommonDir)?;
+        // A primary checkout's git dir is the common dir, wherever it lives.
+        let git_dir = self.rev_parse_path(dir, RevParseQuery::GitDir)?;
+        let is_linked_worktree = !same_dir(&git_dir, &common_dir);
+        let location = classify_location(input.as_str());
+        Ok(Repository {
+            root: toplevel.unwrap_or_else(|| common_dir.clone()),
+            common_dir,
+            kind,
+            is_linked_worktree,
+            warnings: warnings(location.clone()),
+            location,
+            git,
+        })
+    }
+
+    fn rev_parse_bool(&self, dir: &Path, query: RevParseQuery) -> Result<bool, CoreError> {
+        let output = self.runner.rev_parse(dir, query)?;
+        match without_line_ending(&output.stdout) {
+            b"true" => Ok(true),
+            b"false" => Ok(false),
+            value => Err(CoreError::GitFailed {
+                code: None,
+                stderr: format!("Unexpected Git response to {query:?}: {value:?}"),
+            }),
+        }
+    }
+
+    fn rev_parse_path(&self, dir: &Path, query: RevParseQuery) -> Result<GitPath, CoreError> {
+        let output = self.runner.rev_parse(dir, query)?;
+        let path = normalize_git_path(without_line_ending(&output.stdout));
+        native_git_path(&path)?;
+        Ok(path)
+    }
+
+    /// Lists Git's worktree records and checks whether each directory exists.
+    pub fn list_worktrees(&self, repo: &Repository) -> Result<Vec<WorktreeEntry>, CoreError> {
+        let output = self.runner.worktree_list(native_git_path(&repo.root)?)?;
+        let worktrees = parse_worktree_list(&output.stdout).map_err(CoreError::ParseWorktrees)?;
+        Ok(worktrees
+            .into_iter()
+            .map(|mut worktree| {
+                worktree.path = normalize_git_path(worktree.path.as_bytes());
+                // A directory only counts if it is this registered worktree.
+                let exists_on_disk = native_git_path(&worktree.path).is_ok_and(|path| {
+                    fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+                        && self.is_registered_checkout(repo, &worktree, &path)
+                });
+                WorktreeEntry {
+                    is_selected_root: worktree.path == repo.root,
+                    exists_on_disk,
+                    worktree,
+                }
+            })
+            .collect())
+    }
+
+    /// Checks that `dir` is the checkout Git registered at the listed path,
+    /// not another worktree or repository reached through a symlink.
+    fn is_registered_checkout(&self, repo: &Repository, worktree: &Worktree, dir: &Path) -> bool {
+        let Ok(git_dir) = self.rev_parse_path(dir, RevParseQuery::GitDir) else {
+            return false;
+        };
+        if worktree.kind != WorktreeKind::Linked {
+            return same_dir(&git_dir, &repo.common_dir);
+        }
+        let linked_git_dir = canonical(&git_dir);
+        let registry = canonical(&repo.common_dir).and_then(|common| {
+            let registry = common.join("worktrees");
+            fs::canonicalize(registry).ok()
+        });
+        let (Some(linked_git_dir), Some(registry)) = (linked_git_dir, registry) else {
+            return false;
+        };
+        if linked_git_dir.parent() != Some(registry.as_path()) {
+            return false;
+        }
+        // Git records the worktree's `.git` file path here.
+        let Ok(recorded) = fs::read(linked_git_dir.join("gitdir")) else {
+            return false;
+        };
+        let recorded = normalize_git_path(without_line_ending(&recorded));
+        let mut expected = trim_trailing_slashes(worktree.path.as_bytes()).to_vec();
+        expected.extend_from_slice(b"/.git");
+        trim_trailing_slashes(recorded.as_bytes()) == expected
+    }
+
+    /// Reads status only for an available, non-bare worktree in the current listing.
+    pub fn worktree_status(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+    ) -> Result<WorktreeStatus, CoreError> {
+        let requested = normalize_git_path(worktree_path.as_bytes());
+        let entry = self
+            .list_worktrees(repo)?
+            .into_iter()
+            .find(|entry| entry.worktree.path == requested)
+            .ok_or(CoreError::PathOutsideRepository)?;
+        if entry.worktree.kind == WorktreeKind::Bare {
+            return Err(CoreError::BareRepositoryHasNoWorkTree);
+        }
+        if !entry.exists_on_disk {
+            return Err(CoreError::WorktreeMissing {
+                path: entry.worktree.path,
+            });
+        }
+
+        let output = self.runner.status(native_git_path(&entry.worktree.path)?)?;
+        let report = parse_status(&output.stdout).map_err(CoreError::ParseStatus)?;
+        Ok(WorktreeStatus {
+            groups: report.groups(),
+            branch: report.branch,
+            unknown_headers: report.unknown_headers,
+            entry,
+        })
+    }
+}
+
+fn canonical(path: &GitPath) -> Option<PathBuf> {
+    path.to_path_buf()
+        .ok()
+        .and_then(|path| fs::canonicalize(path).ok())
+}
+
+fn same_dir(left: &GitPath, right: &GitPath) -> bool {
+    match (canonical(left), canonical(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn trim_trailing_slashes(mut bytes: &[u8]) -> &[u8] {
+    while let Some(rest) = bytes.strip_suffix(b"/") {
+        bytes = rest;
+    }
+    bytes
+}
+
+fn native_git_path(path: &GitPath) -> Result<PathBuf, CoreError> {
+    let native = path.to_path_buf().map_err(|error| CoreError::InvalidPath {
+        reason: error.to_string(),
+    })?;
+    if !native.is_absolute() || path.as_bytes().contains(&0) {
+        return Err(CoreError::InvalidPath {
+            reason: "Git returned a path that is not a valid native absolute path".into(),
+        });
+    }
+    Ok(native)
+}
+
+// Strip only the Git line terminator, not spaces or newlines in filenames.
+fn without_line_ending(bytes: &[u8]) -> &[u8] {
+    let line = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    if cfg!(windows) {
+        return line.strip_suffix(b"\r").unwrap_or(line);
+    }
+    line
+}
+
+// Keep byte identity on Unix; on Windows, use Git's forward slash spelling.
+// Never resolve symlinks or collapse dot components in a supplied status path.
+fn normalize_git_path(bytes: &[u8]) -> GitPath {
+    let mut bytes = bytes.to_vec();
+    if cfg!(windows) {
+        for byte in &mut bytes {
+            if *byte == b'\\' {
+                *byte = b'/';
+            }
+        }
+        if let Some(drive @ [b'a'..=b'z' | b'A'..=b'Z', b':', b'/', ..]) =
+            bytes.strip_prefix(b"//?/")
+        {
+            return GitPath::from(drive.to_vec());
+        }
+    }
+    GitPath::from(bytes)
+}

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/evolgit-git", "crates/evolgit-core", "src-tauri"]
+
+[workspace.package]
+edition = "2021"
+version = "0.0.0"
+license = "MIT"
+publish = false
+authors = ["Pablo-GNU"]
+
+[workspace.dependencies]
+tauri-plugin-dialog = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"

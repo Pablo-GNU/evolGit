@@ -1,0 +1,86 @@
+[
+  {
+    "branch": "refs/heads/main",
+    "detached": false,
+    "existsOnDisk": true,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "isSelectedRoot": true,
+    "kind": "main",
+    "path": {
+      "display": "/repo/main",
+      "raw": "L3JlcG8vbWFpbg=="
+    }
+  },
+  {
+    "branch": "refs/heads/topic",
+    "detached": false,
+    "existsOnDisk": true,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "isSelectedRoot": false,
+    "kind": "linked",
+    "path": {
+      "display": "/repo/topic",
+      "raw": "L3JlcG8vdG9waWM="
+    }
+  },
+  {
+    "detached": true,
+    "existsOnDisk": true,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "isSelectedRoot": false,
+    "kind": "linked",
+    "path": {
+      "display": "/repo/detached",
+      "raw": "L3JlcG8vZGV0YWNoZWQ="
+    }
+  },
+  {
+    "branch": "refs/heads/locked",
+    "detached": false,
+    "existsOnDisk": true,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "isSelectedRoot": false,
+    "kind": "linked",
+    "locked": {
+      "reason": "portable drive"
+    },
+    "path": {
+      "display": "/repo/locked",
+      "raw": "L3JlcG8vbG9ja2Vk"
+    }
+  },
+  {
+    "branch": "refs/heads/missing",
+    "detached": false,
+    "existsOnDisk": false,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "isSelectedRoot": false,
+    "kind": "linked",
+    "path": {
+      "display": "/repo/missing",
+      "raw": "L3JlcG8vbWlzc2luZw=="
+    },
+    "prunable": {}
+  },
+  {
+    "detached": true,
+    "existsOnDisk": true,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "isSelectedRoot": false,
+    "kind": "linked",
+    "path": {
+      "display": "/repo/non-utf8-�",
+      "raw": "L3JlcG8vbm9uLXV0Zjgt/w=="
+    }
+  },
+  {
+    "detached": false,
+    "existsOnDisk": true,
+    "isSelectedRoot": false,
+    "kind": "bare",
+    "path": {
+      "display": "/repo/bare",
+      "raw": "L3JlcG8vYmFyZQ=="
+    }
+  }
+]
