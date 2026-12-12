@@ -4,7 +4,7 @@ import { conflictsFirst, statusSections, type StatusRow } from "./status";
 
 export type TreeTarget = Pick<WorktreeStageRequest, "repositoryId" | "worktreePathRaw">;
 export type Layout = "unified" | "split";
-export interface StageAction { direction: StageDirectionDto; scope: StageScopeDto; description: string }
+export interface StageAction { direction: StageDirectionDto; scope: StageScopeDto; description: string; fileName?: string }
 export interface WorkingFile extends StatusRow {
   name: string;
   directory: string;
@@ -30,7 +30,7 @@ export function workingFiles(status: WorktreeStatusDto): WorkingFile[] {
     const state = conflict ? "Conflicted" : sides.includes("untracked") ? "Untracked"
       : fullyStaged ? "Staged" : sides.includes("staged") ? "Partially staged" : "Unstaged";
     return { ...row, name, directory: row.path.slice(0, slash), sides, state,
-      action: { direction: fullyStaged ? "unstage" : "stage", scope: { kind: "file", pathRaw: row.key }, description: `file · ${name}` } };
+      action: { direction: fullyStaged ? "unstage" : "stage", scope: { kind: "file", pathRaw: row.key }, description: "file", fileName: name } };
   });
 }
 
@@ -43,7 +43,7 @@ export function bulkAction(files: readonly WorkingFile[]): StageAction | undefin
 export function hunkAction(diff: WorktreeDiffDto, index: number, name: string): StageAction | undefined {
   if (diff.content.kind !== "patch" || !diff.content.hunks[index] || !diff.hunkReview || diff.side === "untracked") return undefined;
   return { direction: diff.side === "staged" ? "unstage" : "stage",
-    scope: { kind: "hunk", pathRaw: diff.path.raw, index, review: diff.hunkReview }, description: `hunk ${index + 1} · ${name}` };
+    scope: { kind: "hunk", pathRaw: diff.path.raw, index, review: diff.hunkReview }, description: `hunk ${index + 1}`, fileName: name };
 }
 
 export interface PatchRow { kind: string; old?: number; next?: number; text: string }

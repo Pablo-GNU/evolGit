@@ -202,7 +202,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .segmented .control + .control { border-inline-start: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
 .segmented .control[aria-pressed="true"] { background: var(--selection); color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
 .tree-action-reason, .tree-write-status { padding: 3px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.tree-write-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.tree-write-status { padding-block: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .tree-write-status p { flex-basis: 100%; }
 .file-list { margin: 0; padding: 0; list-style: none; background: var(--panel); }
 .file-list > li { border-bottom: 1px solid var(--line); }
@@ -223,6 +223,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .diff-key { min-height: 25px; padding-block: 2px; font: 11px var(--mono); color: var(--muted); border-bottom: 1px solid var(--line); }
 .diff-key > span:not(.side), .diff-key .side > span { padding: 2px 8px; }
 .hunk + .hunk { border-top: 1px solid var(--line); }
+.update-badge { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-size: 11px; font-weight: 500; }
+.update-badge .icon { width: 13px; height: 13px; }
+.hunk-actions { gap: 8px; }
+.hunk-actions .control { min-height: 27px; }
 .hunk-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 13px 3px 0; background: var(--panel); border-bottom: 1px solid var(--line); }
 .hunk-bar > .meta { padding-inline-start: 13px; }
 .hunk.active .hunk-bar { box-shadow: inset 3px 0 var(--accent); }

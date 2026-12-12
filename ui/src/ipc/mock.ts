@@ -149,7 +149,15 @@ function scenario(typed: string): IpcResult<Scenario> {
   const treeKind = mockWorkingTreeKind(path);
   if (treeKind) {
     const workingTrees = new Map(first.map((tree) => [tree.path.raw, createMockWorkingTree(tree.path, treeKind, tree.kind === "linked", pathDto)]));
-    const status: Scenario["status"] = (tree) => ok(withGroups(tree, workingTrees.get(tree.path.raw)!.groups()));
+    const status: Scenario["status"] = (tree) => {
+      const current = withGroups(tree, workingTrees.get(tree.path.raw)!.groups());
+      if (tree.branch && !tree.detached) {
+        const name = tree.branch.replace(/^refs\/heads\//, "");
+        current.branch.head = { kind: "named", name };
+        current.branch.upstream = `origin/${name}`;
+      }
+      return ok(current);
+    };
     return ok({ ...served(status, first), workingTrees });
   }
   switch (path) {

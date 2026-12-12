@@ -34,6 +34,15 @@ async function open(path = "/demo/working-tree") {
   return { select };
 }
 
+it("labels the primary and linked working trees with their own branches", async () => {
+  const { select } = await open();
+  for (const [index, name] of ["main", "topic"].entries()) {
+    const status = await select(index).status();
+    expect(status.worktree.path.display).toBe(`/repo/${name}`);
+    expect(status.branch).toMatchObject({ head: { kind: "named", name }, upstream: `origin/${name}` });
+  }
+});
+
 const refusal = (code: string, message: string) => ({ ok: false, error: { code, message } });
 const stale = refusal("stale_snapshot", "The selected changes were not reviewed in this session or have been replaced; review them again before staging or unstaging");
 const lockPath = "/repo/.git/index.lock";

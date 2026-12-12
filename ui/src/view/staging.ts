@@ -8,7 +8,7 @@ const lock = "Another Git process is using this repository (index.lock).";
 const locked = `${lock} Still busy`;
 const drift = "The working tree changed. Nothing was written. Review the refreshed changes.";
 
-export interface StageNotice { text: string; lockPath?: string; retry?: boolean }
+export interface StageNotice { text: string; changedPath?: string; lockPath?: string; retry?: boolean }
 const verb = (action: StageAction) => action.direction === "stage" ? "Staged" : "Unstaged";
 
 // One pipeline for all stage controls and Retry. The backend owns exclusion and drift/lock checks; the UI retains
@@ -57,7 +57,7 @@ export function createStaging(input: {
       await input.refresh(result.value);
       running = false;
       notice = undefined;
-      input.changed(`${verb(action)} ${action.description}`);
+      input.changed(`${verb(action)} ${action.description}${action.fileName ? ` · ${action.fileName}` : ""}`);
       return;
     }
 
@@ -70,7 +70,11 @@ export function createStaging(input: {
       // the opposite operation, leave it to the toolbar. File/hunk actions are selected again in the refreshed diff.
       const refreshed = scope.kind === "all" && input.snapshot() ? input.bulk() : undefined;
       if (refreshed?.direction === direction) retry = { action: refreshed };
-      show({ text: drift, ...(retry && { retry: true }) });
+      if (scope.kind === "all") show({ text: drift, ...(retry && { retry: true }) });
+      else show({
+        changedPath: scope.pathRaw,
+        text: `${action.fileName} changed on disk after this diff was shown. The diff was refreshed. Review it, then ${direction} again.`,
+      });
       return;
     }
     if (error.code === "index_refresh_failed") await input.refresh();

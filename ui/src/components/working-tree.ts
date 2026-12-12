@@ -98,6 +98,9 @@ export function createWorkingTreePanel() {
       `Discard hunk ${ordinal + 1} of ${file.name}`, focusKey(file, `discard:${key}`));
     const layout = tree.layout();
     const parts: Child[] = file.sides.length ? [diffKey(layout)] : [h("p", { class: "tree-action-reason meta" }, file.label)];
+    if (model?.staging.notice()?.changedPath === file.key) {
+      parts.unshift(h("span", { class: "update-badge" }, alertIcon(), "Changed"));
+    }
     let ordinal = 0;
     for (const side of file.sides) {
       const diff = tree.diff(file.key, side);
@@ -145,13 +148,13 @@ export function createWorkingTreePanel() {
     const suffix = current ? "" : `-file-${index}`;
     const diffId = current ? "diff" : `file-diff-${index}`;
     const toggle = h("button", { type: "button", class: "file", id: `file-${index}`, title: file.text,
-      "aria-label": `${file.text} · ${file.label === file.state ? file.state : `${file.label} · ${file.state}`}`,
       "aria-expanded": String(open), "aria-controls": diffId, "aria-current": current ? "true" : undefined,
       "data-tree-focus": focusKey(file, "file"), onclick: () => void tree.toggle(file.key) }, icon("m6 3 5 5-5 5"),
     h("span", { class: "file-kind", "aria-hidden": "true" }, file.letter),
     h("span", { class: "file-path" }, h("strong", {}, file.name), h("code", { class: "muted" }, file.directory),
       file.originalPath && h("code", { class: "muted" }, `← ${file.originalPath}`)),
-    h("span", { class: "file-stats" }, h("span", { class: "meta" }, file.state), delta(tree, file)));
+    h("span", { class: "file-stats" }, h("span", { class: "meta" }, file.state), delta(tree, file)),
+    file.label !== file.state && h("span", { class: "sr-only" }, file.label));
     const action = file.action;
     const control = button(current ? "stage-file" : `stage-file-${index}`, `${verb(action)} file`, {
       "aria-disabled": String(stageDisabled()), "aria-label": `${verb(action)} file ${file.path}`,

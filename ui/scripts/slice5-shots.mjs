@@ -108,7 +108,15 @@ await inChrome(async ({ open, size, ev, call, key, errors }) => {
           assert.ok(facts.visibleDiff >= (state === "wide" ? 250 : 150), JSON.stringify(facts));
         }
         if (state === "staged" || state === "unstaged") assert.equal(facts.letters.at(-1), state === "staged" ? "A" : "?");
-        if (state === "drift" || state === "lock-details") assert.equal(facts.focus, "stage-file");
+        if (state === "drift" || state === "lock-details") {
+          assert.equal(facts.focus, "stage-file");
+          assert.equal(styles["#write-status"].padding, "4px 8px", name);
+        }
+        if (state === "drift") assert.equal(facts.badge, "Changed", name);
+        if (state === "default") {
+          assert.equal(styles[".hunk-actions"].gap, "8px", name);
+          for (const part of ["#stage-0", "#discard-hunk-0-0"]) assert.equal(styles[part].minHeight, "27px", name);
+        }
         if (theme === "evolgit") await checkTree(call, facts);
         const { data } = await call("Page.captureScreenshot", { format: "png" });
         writeFileSync(`${out}/${name}.png`, Buffer.from(data, "base64"));

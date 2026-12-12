@@ -257,7 +257,12 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
   for (const selector of ["#stage-file", "#stage-1"]) {
     await start("-stale");
     await activate(selector);
-    await waitFor(ev, (message) => document.querySelector("#write-message")?.textContent === message, "refreshed review", drift);
+    await waitFor(ev, () => document.querySelector("#write-message")?.textContent.includes("Review"), "refreshed review");
+    const message = "editor.ts changed on disk after this diff was shown. The diff was refreshed. Review it, then stage again.";
+    assert.equal(await text("#write-message"), message);
+    assertPoliteAnnouncements(await readLiveRegions(ev), [message], message);
+    assert.equal(await text("#diff .update-badge"), "Changed");
+    assert.equal(await active(), selector);
     assert.equal(await text("#retry-write"), "", "a refreshed file or hunk cannot be substituted by ordinal");
     assert.ok((await texts("#diff .line-code")).includes("external edit"));
     if (selector === "#stage-1") assert.deepEqual(await texts("#diff .hunk.active .line-code"), ["old editor", "external edit"]);

@@ -24,9 +24,9 @@ it("merges each raw path into one section and switches Stage all only when all f
   const files = workingFiles(withStatus({ staged: [file], unstaged: [file], untracked: [other.path] }));
   expect(files.map(({ key, name, sides, state, action }) => ({ key, name, sides, state, action }))).toEqual([
     { key: file.path.raw, name: "a.txt", sides: ["staged", "unstaged"], state: "Partially staged",
-      action: { direction: "stage", scope: { kind: "file", pathRaw: file.path.raw }, description: "file · a.txt" } },
+      action: { direction: "stage", scope: { kind: "file", pathRaw: file.path.raw }, description: "file", fileName: "a.txt" } },
     { key: other.path.raw, name: "b.txt", sides: ["untracked"], state: "Untracked",
-      action: { direction: "stage", scope: { kind: "file", pathRaw: other.path.raw }, description: "file · b.txt" } },
+      action: { direction: "stage", scope: { kind: "file", pathRaw: other.path.raw }, description: "file", fileName: "b.txt" } },
   ]);
   expect(bulkAction(files)).toEqual({ direction: "stage", scope: { kind: "all" }, description: "2 files" });
   const staged = workingFiles(withStatus({ staged: [file, other] }));
@@ -81,7 +81,7 @@ it("shows the exact range and lines in both layouts and stages only a reviewed p
   ]);
   expect(splitRows(rows)).toEqual([[rows[0], rows[0]], [rows[1], rows[3]], [rows[2], undefined], [undefined, rows[4]]]);
   expect(hunkAction(patch("unstaged", "before"), 0, "a.txt")).toEqual({ direction: "stage",
-    scope: { kind: "hunk", pathRaw: file.path.raw, index: 0, review: "before" }, description: "hunk 1 · a.txt" });
+    scope: { kind: "hunk", pathRaw: file.path.raw, index: 0, review: "before" }, description: "hunk 1", fileName: "a.txt" });
   expect(hunkAction(patch("staged", "after"), 0, "a.txt")?.direction).toBe("unstage");
   const { hunkReview: _, ...notReviewed } = patch("staged", "after");
   expect(hunkAction(notReviewed, 0, "a.txt")).toBeUndefined();
@@ -138,7 +138,10 @@ it("does not replay a stale hunk; refreshes before new attempts and only retries
   write.mockResolvedValue({ ok: false, error: { code: "stale_snapshot", message: "changed" } });
   const action = hunkAction(patch("unstaged", "old-patch"), 0, "a.txt")!;
   await runner.run(action);
-  expect(runner.notice()).toEqual({ text: "The working tree changed. Nothing was written. Review the refreshed changes." });
+  expect(runner.notice()).toEqual({
+    text: "a.txt changed on disk after this diff was shown. The diff was refreshed. Review it, then stage again.",
+    changedPath: file.path.raw,
+  });
   expect(changed.mock.calls.at(-1)?.[0]).toBe(runner.notice()?.text);
   advance(600);
   await runner.retry();

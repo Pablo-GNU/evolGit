@@ -155,7 +155,7 @@ const scenarios = [
   ["Working tree, stale hunk", "", async (ev) => {
     await openWorkingTree(ev, `${workingTreePath}-stale`);
     await click(ev, "#stage-1");
-    await until(ev, () => document.querySelector("#write-message")?.innerText.includes("Review the refreshed changes."));
+    await until(ev, () => document.querySelector("#write-message")?.innerText.includes("Review it, then stage again."));
     await waitForDiffs(ev);
   }],
   ["Working tree, Retry and lock Details", "", async (ev) => {
