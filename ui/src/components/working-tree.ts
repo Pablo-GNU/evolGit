@@ -9,6 +9,10 @@ const stashReason = "Stash changes will be available in a later slice.";
 const discardReason = "Discard is unavailable until Undo is verified on Windows and WSL.";
 const button = (id: string, label: string, props: Props = {}, symbol?: Child) =>
   h("button", { type: "button", class: "control outline", id, ...props }, symbol, label);
+// Keep these in the tab order so the reason is discoverable, but attach no action under D7.
+const discardButton = (id: string, label: string, name?: string, focus?: string) => button(id, label, {
+  "aria-disabled": "true", "aria-describedby": "discard-all-reason", "aria-label": name, "data-tree-focus": focus,
+}, icon("M2.5 4.5h11m-9.5 0 1 9h6l1-9m-6-2h4M7 7v4m2-4v4"));
 const layoutBox = { x: "2", y: "3", width: "12", height: "10", rx: "1" };
 function delta(tree: WorkingTree, file: WorkingFile) {
   if (!file.sides.length) return;
@@ -51,8 +55,7 @@ export function createWorkingTreePanel() {
     const action = model && bulkAction(model.tree.files());
     if (action) stage(action);
   } }, checkIcon(), stageLabel);
-  const discard = button("discard-all", "Discard all…", { "aria-disabled": "true", "aria-describedby": "discard-all-reason" },
-    icon("M2.5 4.5h11m-9.5 0 1 9h6l1-9m-6-2h4M7 7v4m2-4v4"));
+  const discard = discardButton("discard-all", "Discard all…");
   const stash = button("stash-open", "Stash changes…", { "aria-disabled": "true", "aria-describedby": "stash-open-reason" },
     icon("M2 3h12v3H2zM3 6v7h10V6M6 9h4"));
   const toolbar = h("div", { class: "tree-toolbar", id: "working-tree-actions", role: "toolbar", "aria-label": "Working tree actions" },
@@ -90,7 +93,9 @@ export function createWorkingTreePanel() {
   const focusKey = (file: WorkingFile, action: string) => `${file.key}:${action}`;
   const sideLabel = (side: DiffSideDto) => ({ staged: "Staged", unstaged: "Unstaged", untracked: "Untracked" })[side];
 
-  function fileDiff(tree: WorkingTree, file: WorkingFile, suffix: string): Child[] {
+  function fileDiff(tree: WorkingTree, file: WorkingFile, fileIndex: number, suffix: string): Child[] {
+    const discardHunk = (ordinal: number, key: string) => discardButton(`discard-hunk-${fileIndex}-${ordinal}`, "Discard hunk…",
+      `Discard hunk ${ordinal + 1} of ${file.name}`, focusKey(file, `discard:${key}`));
     const layout = tree.layout();
     const parts: Child[] = file.sides.length ? [diffKey(layout)] : [h("p", { class: "tree-action-reason meta" }, file.label)];
     let ordinal = 0;
@@ -103,7 +108,11 @@ export function createWorkingTreePanel() {
       if (value.content.kind === "unavailable") {
         parts.push(h("p", { class: "tree-action-reason meta" }, unavailable[value.content.reason]));
       } else if (value.content.kind === "untracked") {
-        parts.push(diffRows(layout, untrackedRows(value.content.text)));
+        const rows = untrackedRows(value.content.text);
+        // The board shows this entry point for the whole-file addition. The contents are not a reviewed patch.
+        if (rows.length) parts.push(h("div", { class: "hunk-bar" }, h("span", { class: "meta" }, sideLabel(side)),
+          h("span", { class: "hunk-actions" }, discardHunk(ordinal++, side))));
+        parts.push(diffRows(layout, rows));
       } else {
         if (!value.content.hunks.length) parts.push(h("pre", { class: "patch-metadata mono" }, value.content.header));
         for (const [index, hunk] of value.content.hunks.entries()) {
@@ -122,7 +131,7 @@ export function createWorkingTreePanel() {
           });
           parts.push(h("section", { class: current ? "hunk active" : "hunk", "aria-labelledby": pick.id },
             h("header", { class: "hunk-bar" }, pick, h("span", { class: "hunk-actions" },
-              side === "staged" && h("span", { class: "meta" }, "Staged"), control)), diffRows(layout, rows)));
+              side === "staged" && h("span", { class: "meta" }, "Staged"), control, discardHunk(ordinal, id))), diffRows(layout, rows)));
           ordinal++;
         }
       }
@@ -148,11 +157,12 @@ export function createWorkingTreePanel() {
       "aria-disabled": String(stageDisabled()), "aria-label": `${verb(action)} file ${file.path}`,
       "data-tree-focus": focusKey(file, "stage-file"), "data-action": "stage-file", onclick: () => stage(action),
     }, checkIcon());
+    const discardFile = discardButton(`discard-file-${index}`, "Discard…", `Discard changes to ${file.name}…`, focusKey(file, "discard-file"));
     const diff = h("div", { id: diffId, class: "diff-scroll", role: "region", tabindex: "0", hidden: !open,
       "data-tree-focus": focusKey(file, "diff"), "aria-label": `${tree.layout() === "unified" ? "Unified" : "Split"} diff for ${file.path}` },
-    ...(open ? fileDiff(tree, file, suffix) : []));
+    ...(open ? fileDiff(tree, file, index, suffix) : []));
     return h("li", { "data-file-path": file.key }, h("section", { "aria-labelledby": toggle.id },
-      h("header", { class: "file-head" }, toggle, h("div", { class: "file-actions" }, control)), diff));
+      h("header", { class: "file-head" }, toggle, h("div", { class: "file-actions" }, control, discardFile)), diff));
   }
 
   function render(next: TreeModel, changedPath?: string) {

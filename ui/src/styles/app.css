@@ -195,7 +195,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .tree-group, .file-actions, .hunk-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .tree-toolbar > :not(:first-child) { border-inline-start: 1px solid var(--line); padding-inline-start: 6px; }
 .tree-toolbar .control, .file-actions .control, .hunk-actions .control, .tree-write-status .control { min-height: 26px; padding: 2px 6px; gap: 4px; font-size: 12px; }
-.tree-toolbar .icon, .file .icon, .file-actions .icon, .tree-write-status .icon { width: 12px; height: 12px; }
+.tree-toolbar .icon, .file .icon, .file-actions .icon, .hunk-actions .icon, .tree-write-status .icon { width: 12px; height: 12px; }
 #working-tree-actions [aria-disabled="true"], .file-actions [aria-disabled="true"], .hunk-actions [aria-disabled="true"], #commit-open[aria-disabled="true"], #retry-write[aria-disabled="true"] { color: var(--muted); background: transparent; cursor: default; }
 .segmented { display: flex; }
 .segmented .control:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
@@ -224,6 +224,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .diff-key > span:not(.side), .diff-key .side > span { padding: 2px 8px; }
 .hunk + .hunk { border-top: 1px solid var(--line); }
 .hunk-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 13px 3px 0; background: var(--panel); border-bottom: 1px solid var(--line); }
+.hunk-bar > .meta { padding-inline-start: 13px; }
 .hunk.active .hunk-bar { box-shadow: inset 3px 0 var(--accent); }
 .hunk-pick { min-width: 24px; min-height: 28px; padding: 2px 13px; border: 0; border-radius: 3px; background: transparent; color: var(--muted); text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hunk-pick[aria-pressed="true"] { color: var(--accent); }
