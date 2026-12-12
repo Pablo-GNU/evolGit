@@ -334,6 +334,39 @@ fn the_agent_clone_disables_credential_helper_prompts() {
 }
 
 #[test]
+fn the_agent_reports_a_noninteractive_credential_failure_as_authentication() {
+    let temp = TempDir::new("auth");
+    let bin = temp.dir("bin");
+    let stderr = "fatal: unable to get password from user\n";
+    write_executable(
+        &bin.join("git"),
+        &format!("printf '%s' '{stderr}' >&2\nexit 128"),
+    );
+    let mut command = Command::new(AGENT);
+    isolate(&mut command);
+    command.env("PATH", path_with(&bin)).env("HOME", &temp.0);
+    let mut agent = Agent::spawn_command(command);
+    let params = plan(&temp, "https://gitlab.com/owner/repo.git", "repo");
+    let result = agent.result("clone", params.clone());
+    assert_eq!(result["outcome"], "failed", "{result}");
+    assert_eq!(result["code"], "clone_authentication_failed");
+    assert_eq!(result["exitCode"], 128);
+    assert_eq!(
+        result["output"],
+        json!({"stdout": "", "stderr": stderr, "truncated": false})
+    );
+    assert_eq!(output_text(&agent.events("op1")), stderr);
+    assert_eq!(result["plan"], params["plan"]);
+    assert_eq!(
+        result["destination"]["display"],
+        temp.path("dest/repo").to_string_lossy().as_ref()
+    );
+    assert_eq!(result["disk"]["state"], "nothing");
+    assert!(!temp.path("dest/repo").exists());
+    agent.finish();
+}
+
+#[test]
 fn a_custom_ssh_command_owns_trust_and_is_not_replaced() {
     for setting in ["GIT_SSH_COMMAND", "GIT_SSH", "core.sshCommand"] {
         let temp = TempDir::new("custom-ssh");

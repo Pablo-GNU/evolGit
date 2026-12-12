@@ -983,6 +983,7 @@ fn classify(stderr: &[u8]) -> CloneFailure {
         "terminal prompts disabled",
         "could not read username",
         "could not read password",
+        "unable to get password from user",
         "permission denied (publickey",
         "no supported authentication methods",
         "invalid username or password",

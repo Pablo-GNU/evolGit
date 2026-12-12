@@ -872,68 +872,85 @@ fn a_destination_that_is_not_empty_is_refused_and_nothing_is_overwritten() {
 fn a_git_that_refuses_reports_its_kind_and_keeps_every_input() {
     let fixture = Fixture::new();
     let message = fixture.temp.0.join("stderr.txt");
-    fs::write(
-        &message,
-        "fatal: could not read Username for 'https://git.example.invalid': terminal prompts disabled\n",
-    )
-    .unwrap();
     let program = fixture.temp.0.join("git-refusing");
     write_executable(
         &program,
         &format!("cat '{}' >&2\nexit 128", message.display()),
     );
     let state = fixture.state(&program);
-    let plan = fixture.plan("https://git.example.invalid/owner/repo.git", "repo");
+    let destination = fixture.parent.join("repo");
 
-    let (_, receiver) = fixture.start(&state, plan.clone()).unwrap();
-    let (_, result) = finish(&receiver);
-    let CloneFinalDto::Failed {
-        code,
-        exit_code,
-        output,
-        inputs,
-    } = &result
-    else {
-        panic!("not a failure: {result:?}");
-    };
-    assert_eq!(code, "clone_authentication_failed");
-    assert_eq!(*exit_code, Some(128));
-    assert!(
-        output.stderr.contains("terminal prompts disabled"),
-        "{output:?}"
-    );
-    assert_eq!(inputs.plan, plan);
-    assert_eq!(
-        inputs.destination.display,
-        path_string(&fixture.parent.join("repo"))
-    );
-    assert_eq!(inputs.disk, DestinationAfterDto::Nothing);
-    assert!(!fixture.parent.join("repo").exists());
-    // Each failure kind of the classification keeps its code.
-    for (kind, expected) in [
+    let auth = "clone_authentication_failed";
+    let not_found = "clone_repository_not_found";
+    let windows = "fatal: unable to get password from user\n";
+    for (host, stderr, expected) in [
+        ("gitlab.com", windows, auth),
         (
-            "fatal: repository 'https://git.example.invalid/owner/repo.git/' not found\n",
-            "clone_repository_not_found",
+            "gitlab.com",
+            "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled\n",
+            auth,
         ),
         (
+            "gitlab.com",
+            "fatal: could not read Password for 'https://gitlab.com': terminal prompts disabled\n",
+            auth,
+        ),
+        ("github.com", windows, not_found),
+        (
+            "github.com",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
+            not_found,
+        ),
+        (
+            "github.com",
+            "fatal: could not read Password for 'https://github.com': terminal prompts disabled\n",
+            auth,
+        ),
+        (
+            "git.example.invalid",
+            "fatal: repository 'https://git.example.invalid/owner/repo.git/' not found\n",
+            not_found,
+        ),
+        (
+            "git.example.invalid",
             "fatal: unable to access 'https://git.example.invalid/': Could not resolve host: git.example.invalid\n",
             "clone_network_unreachable",
         ),
         (
+            "git.example.invalid",
             "fatal: destination path 'repo' already exists and is not an empty directory.\n",
             "clone_destination_not_empty",
         ),
-        ("fatal: something else happened\n", "clone_failed"),
+        (
+            "git.example.invalid",
+            "fatal: something else happened\n",
+            "clone_failed",
+        ),
     ] {
-        fs::write(&message, kind).unwrap();
-        let (_, receiver) = fixture
-            .start(&state, fixture.plan("https://git.example.invalid/owner/repo.git", "repo"))
-            .unwrap();
-        let (_, result) = finish(&receiver);
-        let CloneFinalDto::Failed { code, .. } = &result else {
+        fs::write(&message, stderr).unwrap();
+        let plan = fixture.plan(&format!("https://{host}/owner/repo.git"), "repo");
+        let (_, receiver) = fixture.start(&state, plan.clone()).unwrap();
+        let (events, result) = finish(&receiver);
+        let CloneFinalDto::Failed {
+            code,
+            exit_code,
+            output,
+            inputs,
+        } = result
+        else {
             panic!("not a failure: {result:?}");
         };
-        assert_eq!(code, expected, "{kind}");
+        assert_eq!(code, expected, "{host}: {stderr}");
+        assert_eq!(exit_code, Some(128));
+        assert_eq!(output.stdout, "");
+        assert_eq!(output.stderr, stderr);
+        assert!(!output.truncated);
+        assert_eq!(output_of(&events), stderr);
+        assert_eq!(inputs.plan, plan);
+        assert_eq!(inputs.destination.display, path_string(&destination));
+        assert_eq!(inputs.disk, DestinationAfterDto::Nothing);
+        assert!(!destination.exists());
+        assert!(super::handlers::recent_repositories(&state).is_empty());
     }
 }
 
