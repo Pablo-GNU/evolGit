@@ -17,6 +17,8 @@
 // there, `/demo/errors/<code>` is not a repository, an enabled distribution's `\\wsl.localhost` path is
 // served by its agent, and `/mnt/c` carries the slow-path note. `/demo/cloned` is a repository whose origin remote is
 // `https://git.example.test/owner/cloned.git`, so the check of that URL into it answers `alreadyCloned` (T14).
+// /demo/working-tree and /demo/working-tree-peer have independent indexes and a linked worktree each.
+// Add -locked, -write-locked, -busy or -stale for one staging refusal followed by an available Retry.
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
@@ -31,6 +33,7 @@ import type { IpcClient, IpcResult } from "./client";
 import { cancelMockClone, mockAcceptHostKey, resetMockClone, startMockClone, type MockCloneTools } from "./mock-clone";
 import { cancelMockCommit, newCommitState, startMockCommit, type CommitKind, type CommitState } from "./mock-commit";
 import { createMockEnvironments, type MockEnvironments } from "./mock-environments";
+import { createMockWorkingTree, mockWorkingTreeKind, type MockWorkingTree } from "./mock-working-tree";
 import { parseCommitContextDto, parseIpcError, parseRecentRepositoryDto, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
 import { conflictKinds, type CommitContextDto, type CommitPlanDto, type GroupsDto, type IpcError, type LocationCheckDto, type PathDto, type RepositoryDto, type WarningDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
 
@@ -39,6 +42,8 @@ interface Scenario {
   worktrees: WorktreeDto[];
   status: (worktree: WorktreeDto) => IpcResult<WorktreeStatusDto>;
   commit: CommitState;
+  workingTrees?: Map<string, MockWorkingTree>;
+  writing?: boolean;
   // The one demo scenario whose close_repository refuses, for the app's context report (T13).
   closeError?: IpcError;
 }
@@ -141,6 +146,12 @@ function scenario(typed: string): IpcResult<Scenario> {
   const served = (status: Scenario["status"], list: WorktreeDto[], kind: CommitKind = "ok", closeError?: IpcError): Scenario =>
     ({ repository: repository(repositoryFixture), worktrees: list, status, commit: newCommitState(kind), ...(closeError && { closeError }) });
   if (commitKind) return ok(served(mainStatus, all, commitKind));
+  const treeKind = mockWorkingTreeKind(path);
+  if (treeKind) {
+    const workingTrees = new Map(first.map((tree) => [tree.path.raw, createMockWorkingTree(tree.path, treeKind, tree.kind === "linked", pathDto)]));
+    const status: Scenario["status"] = (tree) => ok(withGroups(tree, workingTrees.get(tree.path.raw)!.groups()));
+    return ok({ ...served(status, first), workingTrees });
+  }
   switch (path) {
     case "/demo/close/fail": return ok(served(mainStatus, first, "ok", errorFor("agent_failed")));
     case "C:\\demo\\main": return ok(served(mainStatus, all));
@@ -161,7 +172,7 @@ function scenario(typed: string): IpcResult<Scenario> {
 // What a commit and a change from outside did to the staged set: a commit empties it, and the stale scenario gains a file.
 function currentStatus(found: Scenario, worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
   const status = found.status(worktree);
-  if (!status.ok || worktree.kind === "bare") return status;
+  if (!status.ok || worktree.kind === "bare" || found.workingTrees) return status;
   const { groups } = status.value;
   const staged = found.commit.committed ? [] : [...groups.staged, ...(found.commit.late ? [{ path: pathDto("late.txt"), kind: "added" as const }] : [])];
   return ok({ ...status.value, groups: { ...groups, staged } });
@@ -340,17 +351,44 @@ export const mockIpcClient: IpcClient = {
     await delay();
     return lookup(repositoryId, (found) => ok(found.worktrees));
   },
-  async worktreeDiff() {
-    return fail({ code: "internal_error", message: "Working-tree diff is not available in the mock client" });
+  async worktreeDiff(request) {
+    await delay();
+    return lookup(request.repositoryId, (found) => {
+      if (!found.workingTrees) return fail({ code: "internal_error", message: "Working-tree diff is not available in the mock client" });
+      return found.workingTrees.get(request.worktreePathRaw)?.diff(request) ?? fail(errorFor("path_outside_repository"));
+    });
   },
-  async worktreeStage() {
-    return fail({ code: "internal_error", message: "Staging is not available in the mock client" });
+  async worktreeStage(request, onEvent) {
+    await delay();
+    const found = open.get(request.repositoryId);
+    if (!found) return fail(errorFor("unknown_repository"));
+    if (!found.workingTrees) return fail({ code: "internal_error", message: "Staging is not available in the mock client" });
+    const tree = found.workingTrees.get(request.worktreePathRaw);
+    const worktree = found.worktrees.find((item) => item.path.raw === request.worktreePathRaw);
+    if (!tree || !worktree) return fail(errorFor("path_outside_repository"));
+    if (found.writing) return fail(errorFor("write_busy"));
+    found.writing = true;
+    try {
+      const error = await tree.stage(request, onEvent);
+      return error ? fail(error) : currentStatus(found, worktree);
+    } finally {
+      found.writing = false;
+    }
   },
-  async worktreeDiscardPreview() {
-    return fail({ code: "internal_error", message: "Discard preview is not available in the mock client" });
+  async worktreeDiscardPreview(request) {
+    return lookup(request.repositoryId, (found) => {
+      if (!found.workingTrees) return fail({ code: "internal_error", message: "Discard preview is not available in the mock client" });
+      const worktree = found.worktrees.find((item) => item.path.raw === request.worktreePathRaw);
+      if (!worktree) return fail(errorFor("path_outside_repository"));
+      // Availability evidence only: no executable plan is offered under D7.
+      return ok({ worktree: worktree.path, steps: [], excludedNewFiles: [], review: "mock-unavailable-discard",
+        recoveryUnavailableReason: errorFor("discard_unavailable").message });
+    });
   },
   async worktreeDiscard() {
-    return fail({ code: "internal_error", message: "Discard is not available in the mock client" });
+    // Browser checks watch this sentinel: merely receiving the refusal would not prove confirmation was never called.
+    console.error("Mock working tree: unexpected Discard confirmation");
+    return fail(errorFor("discard_unavailable"));
   },
   async worktreeStatus(repositoryId, worktreePathRaw) {
     await delay();
@@ -393,11 +431,13 @@ export const mockIpcClient: IpcClient = {
       if (!base) return fail(errorFor("internal_error"));
       const files = status.value.groups.staged;
       const count = (kind: string) => files.filter((file) => file.kind === kind).length;
-      found.commit.token++;
+      const tree = found.workingTrees?.get(worktreePathRaw);
+      const commit = tree?.commit ?? found.commit;
       const context: CommitContextDto = {
-        branch: status.value.branch, identity: base.identity, snapshotToken: `${base.snapshotToken}-${found.commit.token}`,
-        ...(found.commit.tip && { tip: found.commit.tip }),
-        signing: { ...base.signing, gpgsign: found.commit.gpgsign },
+        branch: status.value.branch, identity: base.identity,
+        snapshotToken: tree?.snapshot(repositoryId) ?? `${base.snapshotToken}-${++commit.token}`,
+        ...(commit.tip && { tip: commit.tip }),
+        signing: { ...base.signing, gpgsign: commit.gpgsign },
         staged: {
           files,
           counts: {
@@ -424,8 +464,18 @@ export const mockIpcClient: IpcClient = {
       if (refused) return refused;
       if (found.commit.kind === "busy") return fail(errorFor("commit_busy"));
       const [base] = Array.from(commitContextFixtures, parseCommitContextDto);
-      if (snapshotToken !== `${base?.snapshotToken}-${found.commit.token}`) return fail(errorFor("stale_snapshot"));
-      return ok({ operationId: startMockCommit(found.commit, plan, onEvent, errorFor) });
+      const tree = found.workingTrees?.get(worktreePathRaw);
+      if (snapshotToken !== (tree?.snapshot(repositoryId) ?? `${base?.snapshotToken}-${found.commit.token}`)) return fail(errorFor("stale_snapshot"));
+      if (!tree) return ok({ operationId: startMockCommit(found.commit, plan, onEvent, errorFor) });
+      if (found.writing) return fail(errorFor("write_busy"));
+      found.writing = true;
+      return ok({ operationId: startMockCommit(tree.commit, plan, (event) => {
+        if (event.event === "finished") {
+          found.writing = false;
+          if (event.result.outcome === "committed" && plan.mode !== "reword") tree.committed();
+        }
+        onEvent(event);
+      }, errorFor) });
     });
   },
   async cancelCommit(operationId) {
