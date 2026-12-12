@@ -230,8 +230,8 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
 fn a_ready_agent_reports_its_git_and_version_and_an_older_one_has_an_update_available() {
     let fake = Fake::new(LISTING);
     let current =
-        format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":4,"git":{GIT_2_47}}}"#);
-    let older = format!(r#"{{"agentVersion":"0.0.0-older","protocolVersion":4,"git":{GIT_2_47}}}"#);
+        format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":5,"git":{GIT_2_47}}}"#);
+    let older = format!(r#"{{"agentVersion":"0.0.0-older","protocolVersion":5,"git":{GIT_2_47}}}"#);
     let agents = WslAgents::default();
     agents.enable(
         "Debian",
@@ -289,7 +289,7 @@ fn enabling_with_the_real_agent_reports_its_git_and_the_installed_version() {
 #[test]
 fn an_agent_that_is_not_ready_has_no_git_and_a_hello_without_git_has_none() {
     let fake = Fake::new(LISTING);
-    let no_git = format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":4}}"#);
+    let no_git = format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":5}}"#);
     let agents = WslAgents::default();
     agents.enable(
         "Debian",
@@ -1070,7 +1070,7 @@ fn an_agent_of_the_previous_protocol_is_not_installed_and_never_enabled() {
     let fake = Fake::new(LISTING);
     let temp = TempDir::new();
     let bundle = temp.0.join("evolgit-agent");
-    fs::write(&bundle, old_agent(2)).unwrap();
+    fs::write(&bundle, old_agent(4)).unwrap();
     let state = fake.app_with_bundle(&bundle);
     let EnableEnvironmentDto::Plan { confirmation, .. } =
         enable_environment(&state, "Debian".into(), None).unwrap()
@@ -1089,12 +1089,12 @@ fn an_agent_of_the_previous_protocol_is_not_installed_and_never_enabled() {
 }
 
 #[test]
-fn an_installed_agent_of_the_previous_protocol_needs_to_be_installed_again() {
+fn an_installed_agent_of_the_previous_protocol_reports_reinstall() {
     let fake = Fake::new(LISTING);
     let temp = TempDir::new();
     let path = temp.0.join("old-agent.sh");
-    // Protocol 3 is the one this slice retires: its agents need Reinstall agent.
-    fs::write(&path, old_agent(3)).unwrap();
+    // Protocol 4 is the one this slice retires: its agents need Reinstall agent.
+    fs::write(&path, old_agent(4)).unwrap();
     let agents = WslAgents::default();
     agents.enable(
         "Debian",
@@ -1102,18 +1102,26 @@ fn an_installed_agent_of_the_previous_protocol_needs_to_be_installed_again() {
             .with_timeouts(Duration::from_secs(5), Duration::from_secs(5)),
     );
     let state = fake.app().with_wsl_agents(agents);
-    // The first use is what finds out; it does not fail as a missing field.
-    assert_code(
-        open_repository(&state, r"\\wsl.localhost\Debian\home\u\repo".into()),
-        "protocol_mismatch",
+    // The first use is what finds out.
+    let error = open_repository(&state, r"\\wsl.localhost\Debian\home\u\repo".into()).unwrap_err();
+    assert_eq!(error.code, "protocol_mismatch");
+    assert_eq!(
+        error.message,
+        "The EvolGit agent speaks protocol version 4; this app needs version 5"
     );
 
     let entries = list_environments(&state, false).unwrap();
 
+    let debian = entry(&entries, "Debian");
     assert_eq!(
-        entry(&entries, "Debian").agent,
-        Some(AgentStatusDto::InstallNeeded)
+        debian.agent,
+        Some(AgentStatusDto::Failed {
+            code: error.code,
+            message: error.message,
+        })
     );
+    assert!(debian.enabled);
+    assert_unknown_agent(debian);
 }
 
 #[test]
@@ -1131,7 +1139,7 @@ fn a_repository_that_finishes_opening_after_its_distribution_was_disabled_is_ref
     let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
     let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
     let body = format!(
-        "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":4}}'\n\
+        "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":5}}'\n\
          read -r line\ntouch '{reached}'\nwhile [ ! -e '{release}' ]; do sleep 0.01; done\n\
          {reply} \"{id}\" \"$(cat '{result}')\"\n\
          read -r line\nprintf '%s\\n' \"$line\" > '{closed}'\n{reply} \"{id}\" null\nread -r line\n",
@@ -1677,7 +1685,7 @@ fn a_disabling_during_an_install_does_not_bring_back_the_client_of_a_broken_agen
 #[test]
 fn a_replacement_built_for_a_client_that_was_disabled_or_replaced_registers_nothing() {
     let fake = Fake::new(LISTING);
-    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":4}"#);
+    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":5}"#);
     let agents = WslAgents::default();
     agents.enable("Debian", scripted_client(&fake, "broken", MISSING_AGENT));
     let old = agents.get("Debian").unwrap();
@@ -2421,7 +2429,7 @@ fn enabling_again_keeps_the_working_client_when_the_replacement_fails_its_handsh
 #[test]
 fn a_restart_does_not_replace_a_client_that_recovered_while_the_replacement_started() {
     let fake = Fake::new(LISTING);
-    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":4}"#);
+    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":5}"#);
     let script = fake.temp.0.join("Debian-agent.sh");
     fs::write(&script, MISSING_AGENT).unwrap();
     let agents = WslAgents::default();

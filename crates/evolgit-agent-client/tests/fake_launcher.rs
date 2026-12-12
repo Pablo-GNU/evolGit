@@ -21,7 +21,10 @@ use std::{
 };
 
 use evolgit_agent_client::{AgentClient, AgentState, Launcher, RepositoryHandle};
-use evolgit_wire::dto::{BranchHeadDto, GitDto};
+use evolgit_wire::{
+    diff::{DiffContentDto, DiffSideDto},
+    dto::{BranchHeadDto, GitDto},
+};
 use serde_json::{json, Value};
 
 struct TempDir(PathBuf);
@@ -61,7 +64,7 @@ impl Drop for TempDir {
 const PRELUDE: &str = r#"
 rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
-HELLO='{"agentVersion":"0.0.0","protocolVersion":4}'
+HELLO='{"agentVersion":"0.0.0","protocolVersion":5}'
 hello() { read -r line; reply "$(rid "$line")" "$HELLO"; }
 "#;
 
@@ -197,6 +200,24 @@ fn full_round_trip_against_the_real_agent() {
     assert!(matches!(&status.branch.head, BranchHeadDto::Named { name } if name == "main"));
     assert_eq!(status.groups.untracked.len(), 1);
     assert_eq!(status.groups.untracked[0].display, "new.txt");
+    let file = &status.groups.untracked[0];
+    let detail = client
+        .worktree_diff(
+            &opened.handle,
+            &trees[0].path.raw,
+            DiffSideDto::Untracked,
+            &file.raw,
+        )
+        .unwrap();
+    assert_eq!(&detail.path, file);
+    assert_eq!(detail.side, DiffSideDto::Untracked);
+    assert_eq!(detail.original_path, None);
+    assert_eq!(
+        detail.content,
+        DiffContentDto::Untracked {
+            text: "new\n".into()
+        }
+    );
 
     client.close_repository(&opened.handle).unwrap();
     // Core errors keep the slice 1 codes and do not take the process down.
@@ -215,7 +236,7 @@ fn full_round_trip_against_the_real_agent() {
     assert_eq!(client.state(), AgentState::Ready);
 }
 
-const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":4,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;
+const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":5,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;
 
 #[test]
 fn the_git_of_hello_is_kept_from_the_latest_handshake() {
@@ -226,7 +247,7 @@ fn the_git_of_hello_is_kept_from_the_latest_handshake() {
         &dir,
         r#"read -r line
 if [ -e "$1" ]; then
-  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":4}'
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":5}'
 else
   : > "$1"
   reply "$(rid "$line")" "$2"
@@ -265,7 +286,7 @@ fn a_snapshot_reads_state_git_version_and_error_of_one_agent() {
         &dir,
         r#"read -r line
 if [ -e "$1" ]; then
-  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":4}'
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":5}'
 else
   : > "$1"
   reply "$(rid "$line")" "$2"
@@ -303,7 +324,7 @@ fn a_git_in_hello_that_is_not_a_git_dto_is_absent_and_does_not_fail_the_handshak
     let launcher = fake(
         &dir,
         r#"read -r line
-reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":4,"git":"2.47.3"}'
+reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":5,"git":"2.47.3"}'
 read -r _"#,
         &[],
     );
@@ -471,7 +492,7 @@ read -r _"#,
     let error = client.ensure_started().unwrap_err();
     assert_eq!(error.code, "protocol_mismatch");
     assert!(
-        error.message.contains("version 2") && error.message.contains("needs version 4"),
+        error.message.contains("version 2") && error.message.contains("needs version 5"),
         "{}",
         error.message
     );

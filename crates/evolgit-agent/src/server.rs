@@ -7,7 +7,7 @@ use std::{
 };
 
 use evolgit_core::RepositoryService;
-use evolgit_wire::dto::GitDto;
+use evolgit_wire::{dto::GitDto, AGENT_PROTOCOL_VERSION};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -16,11 +16,6 @@ use crate::methods::{clone::CloneMethods, RepositoryMethods};
 use crate::protocol::{Notification, Request, Response, RpcError};
 
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// 3: the commit methods (`commit_context`, `commit_preview`, `commit`,
-/// `cancel_commit`) and the `commit/event` notifications.
-/// 4: the clone methods (`clone`, `cancel_clone`, `accept_host_key`, `path_state`)
-/// and the `clone/event` notifications (`T8`, `D14`).
-pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A set of pluggable methods. Return [`RpcError::method_not_found`] for a
 /// method the handler does not know.
@@ -48,7 +43,7 @@ pub type Job = Box<dyn FnOnce(Notify<'_>) -> Result<Value, RpcError> + Send>;
 #[serde(rename_all = "camelCase")]
 struct Hello {
     agent_version: &'static str,
-    protocol_version: u32,
+    protocol_version: u64,
     /// The Git the agent runs; absent when it cannot be probed (missing, too old).
     #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<GitDto>,
@@ -70,7 +65,7 @@ impl Handler for AgentHandler {
             }
             "hello" => serde_json::to_value(Hello {
                 agent_version: AGENT_VERSION,
-                protocol_version: PROTOCOL_VERSION,
+                protocol_version: AGENT_PROTOCOL_VERSION,
                 git: RepositoryService::new()
                     .git_capabilities()
                     .ok()
@@ -80,6 +75,7 @@ impl Handler for AgentHandler {
             "open_repository" => self.repositories.open_repository(params),
             "list_worktrees" => self.repositories.list_worktrees(params),
             "worktree_status" => self.repositories.worktree_status(params),
+            "worktree_diff" => self.repositories.worktree_diff(params),
             "close_repository" => self.repositories.close_repository(params),
             "commit_context" => self.repositories.commit_context(params),
             "commit_preview" => self.repositories.commit_preview(params),
@@ -293,7 +289,7 @@ mod tests {
     }
 
     fn hello_result() -> Value {
-        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 4})
+        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 5})
     }
 
     #[test]

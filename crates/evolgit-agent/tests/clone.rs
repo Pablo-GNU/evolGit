@@ -1,5 +1,5 @@
 //! End-to-end: the built agent clones inside its own environment and keeps its
-//! host-key trust store, over its stdio protocol (T8, protocol 4). Disposable
+//! host-key trust store, over its stdio protocol (T8). Disposable
 //! repositories, disposable destinations and a disposable HOME everywhere; real
 //! Git where a clone has to run and stand-in tools where a case must not.
 //!
@@ -508,10 +508,10 @@ fn core_ssh_command_conditional_on_the_clones_git_directory_is_preserved() {
 }
 
 #[test]
-fn hello_reports_protocol_4() {
+fn hello_reports_protocol_5() {
     let mut agent = Agent::spawn();
     let hello = agent.result("hello", json!({}));
-    assert_eq!(hello["protocolVersion"], 4);
+    assert_eq!(hello["protocolVersion"], 5);
     agent.finish();
 }
 

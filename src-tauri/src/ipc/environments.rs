@@ -980,7 +980,7 @@ struct AgentFacts {
 /// its timeout), because the client answers one thing at a time.
 ///
 /// The version is the one the ready agent reported, or else the one this app
-/// last installed there; it is unknown when the agent has to be installed again.
+/// last installed there; it is unknown when the agent is confirmed missing.
 fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
     let installed = state.environments.installed_version(name);
     let without_agent = |status| AgentFacts {
@@ -1010,13 +1010,10 @@ fn agent_facts(state: &AppState, name: &str) -> AgentFacts {
         },
         AgentState::Stopped => without_agent(AgentStatusDto::Starting),
         AgentState::Dead => match snapshot.last_error {
-            // The agent has to be installed again.
-            Some(error) if matches!(&*error.code, "agent_not_installed" | "protocol_mismatch") => {
-                if &*error.code == "agent_not_installed" {
-                    // Confirmed missing: what this app installed there is gone,
-                    // also once the distribution is disabled.
-                    state.environments.forget_install(name);
-                }
+            Some(error) if &*error.code == "agent_not_installed" => {
+                // Confirmed missing: what this app installed there is gone,
+                // also once the distribution is disabled.
+                state.environments.forget_install(name);
                 AgentFacts {
                     status: AgentStatusDto::InstallNeeded,
                     git: None,

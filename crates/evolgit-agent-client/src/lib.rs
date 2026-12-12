@@ -50,6 +50,7 @@ use evolgit_wire::{
         CommitContextDto, CommitEventDto, CommitFinalDto, CommitPlanDto, CommitPreviewDto,
         COMMIT_EVENT_METHOD,
     },
+    diff::{DiffSideDto, WorktreeDiffDto},
     dto::{GitDto, PathStateDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
 };
@@ -65,10 +66,8 @@ use session::{Fault, Registration, Session, Streamed};
 /// The protocol version this client speaks; `hello` must answer the same, so an
 /// agent built before a change of the wire types fails the handshake with
 /// `protocol_mismatch` (which asks for a reinstall) instead of failing every
-/// call. 2: `RepositoryDto` gained `environment`. 3: the commit methods and the
-/// `commit/event` notifications. 4: the clone methods (`clone`, `cancel_clone`,
-/// `accept_host_key`, `path_state`) and the `clone/event` notifications.
-pub const PROTOCOL_VERSION: u64 = 4;
+/// call.
+pub use evolgit_wire::AGENT_PROTOCOL_VERSION as PROTOCOL_VERSION;
 /// The longest request line the agent reads (`MAX_LINE_BYTES` in its framing).
 const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -361,6 +360,28 @@ impl AgentClient {
             Some(json!({ "repositoryId": repository.id, "worktreePathRaw": worktree_path_raw })),
         )
         .map(|(status, _)| status)
+    }
+
+    /// Reads the detail of a status entry. Both paths are base64 `PathDto::raw`
+    /// values returned by the agent, never the lossy display strings.
+    pub fn worktree_diff(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        side: DiffSideDto,
+        path_raw: &str,
+    ) -> Result<WorktreeDiffDto, IpcError> {
+        self.call(
+            Some(repository.session),
+            "worktree_diff",
+            Some(json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "side": side,
+                "pathRaw": path_raw,
+            })),
+        )
+        .map(|(diff, _)| diff)
     }
 
     pub fn close_repository(&self, repository: &RepositoryHandle) -> Result<(), IpcError> {

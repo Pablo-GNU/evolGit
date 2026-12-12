@@ -30,10 +30,18 @@ pub fn check_repository_path(path: &str) -> Result<(), IpcError> {
 }
 
 pub fn decode_worktree_path(raw: &str) -> Result<GitPath, IpcError> {
+    decode_raw_path(raw, "worktree")
+}
+
+pub fn decode_file_path(raw: &str) -> Result<GitPath, IpcError> {
+    decode_raw_path(raw, "file")
+}
+
+fn decode_raw_path(raw: &str, kind: &str) -> Result<GitPath, IpcError> {
     if raw.len() > MAX_RAW_BYTES {
         return Err(IpcError::new(
             "invalid_path",
-            "Encoded worktree path exceeds 16 KiB",
+            format!("Encoded {kind} path exceeds 16 KiB"),
         ));
     }
     base64::decode(raw)

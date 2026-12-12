@@ -351,12 +351,90 @@ fn path_str(path: &Path) -> &str {
 
 /// Where Git cannot run, `hello` still answers and simply has no `git`: nothing is guessed.
 #[test]
+fn agent_reads_diff_details_without_changing_the_index_or_checkout() {
+    let fixture = fixture();
+    let raw = b"new-\xff.txt";
+    let raw_path = fixture.topic.join(OsStr::from_bytes(raw));
+    fs::write(&raw_path, b"raw content\n").unwrap();
+    let binary = fixture.topic.join("binary");
+    fs::write(&binary, b"x\0y").unwrap();
+    git(&fixture.topic, &["add", "binary"]);
+    let git_dir = git_raw(
+        &fixture.topic,
+        &["rev-parse".as_ref(), "--absolute-git-dir".as_ref()],
+    )
+    .stdout;
+    let index = Path::new(OsStr::from_bytes(git_dir.strip_suffix(b"\n").unwrap())).join("index");
+    let before_index = fs::read(&index).unwrap();
+    let before = snapshot(&fixture.main);
+
+    let mut agent = Agent::spawn();
+    let opened = agent.result("open_repository", json!({"path": path_str(&fixture.topic)}));
+    let params = |side: &str, path: &[u8]| {
+        json!({
+            "repositoryId": opened["id"],
+            "worktreePathRaw": opened["root"]["raw"],
+            "side": side,
+            "pathRaw": base64::encode(path),
+        })
+    };
+    let staged = agent.result("worktree_diff", params("staged", b"renamed file.txt"));
+    assert_eq!(staged["side"], "staged");
+    assert_eq!(staged["path"]["raw"], base64::encode(b"renamed file.txt"));
+    assert_eq!(
+        staged["originalPath"]["raw"],
+        base64::encode(b"rename me.txt")
+    );
+    assert_eq!(staged["content"]["kind"], "patch");
+    assert_eq!(staged["content"]["hunks"], json!([]));
+    let unstaged = agent.result("worktree_diff", params("unstaged", b"renamed file.txt"));
+    assert!(unstaged.get("originalPath").is_none());
+    assert_eq!(
+        unstaged["content"]["hunks"],
+        json!([{
+            "oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1,
+            "text": "@@ -1 +1 @@\n-rename base\n+dirty\n",
+        }])
+    );
+    let untracked = agent.result("worktree_diff", params("untracked", raw));
+    assert_eq!(untracked["path"]["raw"], base64::encode(raw));
+    assert_eq!(
+        untracked["content"],
+        json!({"kind": "untracked", "text": "raw content\n"})
+    );
+    let unavailable = agent.result("worktree_diff", params("staged", b"binary"));
+    assert_eq!(
+        unavailable["content"],
+        json!({"kind": "unavailable", "reason": "binary"})
+    );
+    let error = agent.error(
+        "worktree_diff",
+        params("untracked", b"../main repo/tracked.txt"),
+    );
+    assert_eq!(error["data"]["code"], "invalid_path");
+    assert_eq!(
+        error["message"],
+        "Invalid path: Path is not a change on the requested side of this worktree"
+    );
+
+    assert_eq!(snapshot(&fixture.main), before);
+    assert_eq!(fs::read(index).unwrap(), before_index);
+    assert_eq!(fs::read(raw_path).unwrap(), b"raw content\n");
+    assert_eq!(fs::read(binary).unwrap(), b"x\0y");
+    assert_eq!(
+        fs::read(fixture.topic.join("renamed file.txt")).unwrap(),
+        b"dirty\n"
+    );
+    assert!(!fixture.topic.join("rename me.txt").exists());
+}
+
+#[test]
 fn hello_has_no_git_when_git_cannot_run() {
     let mut command = Command::new(AGENT);
     command.env("PATH", "");
     let mut agent = Agent::spawn_command(command);
     let hello = agent.result("hello", json!({}));
-    assert_eq!(hello["protocolVersion"], 4);
+    assert_eq!(hello["protocolVersion"], 5);
     assert!(hello.get("git").is_none(), "{hello}");
 }
 
@@ -368,7 +446,7 @@ fn agent_serves_the_read_only_methods_against_real_repositories() {
 
     let hello = agent.result("hello", json!({}));
     assert!(hello["agentVersion"].is_string());
-    assert_eq!(hello["protocolVersion"], 4);
+    assert_eq!(hello["protocolVersion"], 5);
 
     let main = agent.result("open_repository", json!({"path": path_str(&fixture.main)}));
     assert_shape(&main, "repository-main.json");

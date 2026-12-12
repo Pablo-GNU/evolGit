@@ -1,5 +1,5 @@
 //! The read-only repository methods served by the agent: `open_repository`,
-//! `list_worktrees`, `worktree_status` and `close_repository`. Parameters are
+//! `list_worktrees`, `worktree_status`, `worktree_diff` and `close_repository`. Parameters are
 //! named, with the camelCase keys of the desktop IPC commands; results use the
 //! shared wire types, so the IPC fixtures are their contract. The commit methods
 //! (`commit_context`, `commit_preview`, `commit`, `cancel_commit`) live in
@@ -11,9 +11,10 @@ use std::{collections::HashMap, sync::Arc};
 
 use evolgit_core::{Repository, RepositoryService};
 use evolgit_wire::{
+    diff::{DiffSideDto, WorktreeDiffDto},
     dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
-    input::{check_repository_path, decode_worktree_path},
+    input::{check_repository_path, decode_file_path, decode_worktree_path},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -37,6 +38,15 @@ struct RepositoryParams {
 struct StatusParams {
     repository_id: String,
     worktree_path_raw: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiffParams {
+    repository_id: String,
+    worktree_path_raw: String,
+    side: DiffSideDto,
+    path_raw: String,
 }
 
 pub(crate) mod clone;
@@ -106,6 +116,24 @@ impl RepositoryMethods {
             .worktree_status(repository, &path)
             .map_err(|error| RpcError::from_core(&error))?;
         to_value(WorktreeStatusDto::from(status))
+    }
+
+    pub fn worktree_diff(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let DiffParams {
+            repository_id,
+            worktree_path_raw,
+            side,
+            path_raw,
+        } = parse_params(params)?;
+        let worktree =
+            decode_worktree_path(&worktree_path_raw).map_err(|error| RpcError::from_ipc(&error))?;
+        let path = decode_file_path(&path_raw).map_err(|error| RpcError::from_ipc(&error))?;
+        let repository = self.repository(&repository_id)?;
+        let diff = self
+            .service
+            .worktree_diff(repository, &worktree, side.into(), &path)
+            .map_err(|error| RpcError::from_core(&error))?;
+        to_value(WorktreeDiffDto::from(diff))
     }
 
     pub fn close_repository(&mut self, params: Option<Value>) -> Result<Value, RpcError> {

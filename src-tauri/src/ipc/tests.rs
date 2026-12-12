@@ -1368,7 +1368,7 @@ pub(super) mod wsl {
         let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
         let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
         let body = format!(
-            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":4}}'\n\
+            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":5}}'\n\
              read -r line\nprintf '%s\\n' \"$line\" > '{log}'\n{reply} \"{id}\" \"$(cat '{result}')\"\n\
              read -r line\n",
             log = log.display(),
@@ -1446,7 +1446,7 @@ n=0
 while read -r line; do
   id="$(rid "$line")"
   case "$line" in
-    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":4}}' ;;
+    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":5}}' ;;
     *open_repository*)
       n=$((n + 1))
       if [ "$n" = 1 ]; then reply "$id" "$(tr -d '\n' < '{first}')"; else reply "$id" "$(tr -d '\n' < '{second}')"; fi ;;
@@ -1627,7 +1627,7 @@ done
             r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
 read -r line
-reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":4}}'
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":5}}'
 while read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in
@@ -1720,7 +1720,7 @@ done
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
 n=0
 read -r line
-reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":4}}'
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":5}}'
 while read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in
@@ -1782,7 +1782,7 @@ done
         let body = r#"rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 error() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"refused","data":{"code":%s}}}\n' "$1" "$2"; }
 read -r line
-printf '{"jsonrpc":"2.0","id":%s,"result":{"agentVersion":"0.0.0","protocolVersion":4}}\n' "$(rid "$line")"
+printf '{"jsonrpc":"2.0","id":%s,"result":{"agentVersion":"0.0.0","protocolVersion":5}}\n' "$(rid "$line")"
 while read -r line; do
   case "$line" in
     *open_repository*gone*) error "$(rid "$line")" '"invalid_path"' ;;
@@ -1838,7 +1838,7 @@ done
             r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
 read -r line
-reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":4}}'
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":5}}'
 while read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in

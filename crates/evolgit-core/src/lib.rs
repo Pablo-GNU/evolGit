@@ -18,8 +18,9 @@ pub use location::{
     warnings, Host, InputPath, LocationKind, LocationWarning, Route,
 };
 pub use repository::{
-    CommitEvent, CommitPreview, CommitReport, CommitResult, LocationCheck, Repository,
-    RepositoryKind, RepositoryService, WorktreeEntry, WorktreeStatus,
+    CommitEvent, CommitPreview, CommitReport, CommitResult, DiffContent, DiffSide, DiffUnavailable,
+    LocationCheck, PatchHunk, Repository, RepositoryKind, RepositoryService, WorktreeDiff,
+    WorktreeEntry, WorktreeStatus,
 };
 pub use write_guard::{
     wait_for_index_lock, wait_for_index_lock_with, HeadChange, HeadSnapshot, LockAttempt, LockWait,

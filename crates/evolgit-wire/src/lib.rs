@@ -6,12 +6,16 @@
 pub mod base64;
 pub mod clone;
 pub mod commit;
+pub mod diff;
 pub mod dto;
 pub mod environments;
 pub mod error;
 pub mod input;
 pub mod output;
 pub mod recent;
+
+/// Agent JSON-RPC version. 5 adds the read-only `worktree_diff` method.
+pub const AGENT_PROTOCOL_VERSION: u64 = 5;
 
 #[cfg(test)]
 mod tests;

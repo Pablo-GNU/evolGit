@@ -17,6 +17,7 @@
 //! Output remains byte-oriented.
 
 mod commit_context;
+pub mod diff;
 pub(crate) mod process;
 #[cfg(test)]
 mod tests;
@@ -351,6 +352,15 @@ impl GitRunner {
         args: &[&str],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
+        Self::execute_command(dir, &mut self.command(dir, args), timeout, self.max_output)
+    }
+
+    fn execute_command(
+        dir: &Path,
+        command: &mut Command,
+        timeout: Duration,
+        max_output: usize,
+    ) -> Result<GitOutput, GitError> {
         // Git treats an empty -C as a no-op, silently selecting the process cwd.
         if dir.as_os_str().is_empty() {
             return Err(
@@ -358,8 +368,7 @@ impl GitRunner {
             );
         }
 
-        let (status, output) =
-            process::run(&mut self.command(dir, args), timeout, self.max_output)?;
+        let (status, output) = process::run(command, timeout, max_output)?;
         if status.success() {
             return Ok(output);
         }

@@ -24,7 +24,9 @@ use crate::{
 };
 
 mod commit_write;
+mod diff;
 pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
+pub use diff::{DiffContent, DiffSide, DiffUnavailable, PatchHunk, WorktreeDiff};
 
 pub struct RepositoryService {
     runner: GitRunner,

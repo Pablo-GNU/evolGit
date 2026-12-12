@@ -57,7 +57,7 @@ rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 oid() { printf '%s' "$1" | sed 's/.*"operationId":"\([^"]*\)".*/\1/'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 event() { printf '{"jsonrpc":"2.0","method":"clone/event","params":{"operationId":"%s",%s}}\n' "$1" "$2"; }
-HELLO='{"agentVersion":"0.0.0","protocolVersion":4}'
+HELLO='{"agentVersion":"0.0.0","protocolVersion":5}'
 hello() { read -r line; reply "$(rid "$line")" "$HELLO"; }
 PLAN='"plan":{"parent":"/home/u/dev","folder":"repo","url":"https://git.example.invalid/owner/repo.git"}'
 DEST='"destination":{"display":"/home/u/dev/repo","raw":"L2hvbWUvdS9kZXYvcmVwbw=="}'
@@ -279,22 +279,21 @@ exit 1"#,
 }
 
 #[test]
-fn a_protocol_3_agent_is_a_mismatch_that_asks_for_a_reinstall() {
+fn a_protocol_4_agent_is_a_mismatch_that_asks_for_a_reinstall() {
     let dir = TempDir::new();
     let launcher = fake(
         &dir,
         r#"read -r line
-reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":3}'
+reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":4}'
 read -r _"#,
         &[],
     );
     let client = quick(launcher);
-    let error = client.start_clone(&plan(), "op1").err().unwrap();
+    let error = client.ensure_started().unwrap_err();
     assert_eq!(error.code, "protocol_mismatch");
-    assert!(
-        error.message.contains("protocol version 3") && error.message.contains("version 4"),
-        "{}",
-        error.message
+    assert_eq!(
+        error.message,
+        "The EvolGit agent speaks protocol version 4; this app needs version 5",
     );
 }
 
