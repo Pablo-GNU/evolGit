@@ -1,6 +1,6 @@
-//! Background index actions. A commit-context token binds HEAD/index and the
-//! status selection to the open repository and worktree. A hunk additionally
-//! carries the diff review key; no caller-supplied patch reaches Git.
+//! A commit-context token binds HEAD/index, status selection and working bytes
+//! to the open repository and worktree. A hunk additionally carries the diff
+//! review key; no caller-supplied patch reaches Git.
 
 use std::sync::Arc;
 
@@ -25,6 +25,7 @@ struct StageParams {
     worktree_path_raw: String,
     direction: StageDirectionDto,
     scope: StageScopeDto,
+    #[serde(alias = "stageReviewToken")]
     snapshot_token: String,
     operation_id: String,
 }

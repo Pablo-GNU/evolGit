@@ -237,6 +237,7 @@ export interface WorktreeDiffRequest {
   worktreePathRaw: string;
   side: DiffSideDto;
   pathRaw: string;
+  snapshotToken?: string;
 }
 
 export interface PatchHunkDto {
@@ -279,6 +280,7 @@ export interface WorktreeStageRequest {
 export type StageLockDto = { attempt: number; max: number; path: string };
 export type StageEventDto =
   | StageLockDto
+  | { event: "changed"; path: PathDto }
   // Git lost the race at write time; there is no further attempt.
   | { event: "writeLocked"; path: string };
 

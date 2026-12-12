@@ -25,7 +25,7 @@ export interface IpcClient {
   listWorktrees(repositoryId: string): Promise<IpcResult<WorktreeDto[]>>;
   worktreeStatus(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<WorktreeStatusDto>>;
   worktreeDiff(request: WorktreeDiffRequest): Promise<IpcResult<WorktreeDiffDto>>;
-  // Lock events arrive during the write; the invoke itself returns fresh status or the refusal.
+  // Lock and changed-path events arrive during the write; the invoke itself returns fresh status or the refusal.
   worktreeStage(
     request: WorktreeStageRequest, onEvent: (event: StageEventDto) => void,
   ): Promise<IpcResult<WorktreeStatusDto>>;

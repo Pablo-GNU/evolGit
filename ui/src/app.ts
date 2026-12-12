@@ -21,7 +21,7 @@ import { environmentLabel } from "./view/environments";
 import { changeSummary, changedPaths } from "./view/status";
 import { commitContextErrorBanner, commitsModel, isCommitShortcut, stagedLabel } from "./view/commits";
 import { createStaging, type Staging } from "./view/staging";
-import { bulkAction, createWorkingTree, type WorkingTree } from "./view/working-tree";
+import { createWorkingTree, type WorkingTree } from "./view/working-tree";
 import { createCommitSettings, draftDefaults } from "./view/commit-settings";
 import { createDraftStore } from "./view/drafts";
 import { closeCopy, closedMessage, hasDraft } from "./view/close-dialog";
@@ -322,7 +322,6 @@ export function startApp(root: HTMLElement) {
     const staging = createStaging({
       target, write: ipc.worktreeStage, cooldown: guard.cooldown,
       snapshot: () => selected() ? session.stageSnapshot : undefined,
-      bulk: () => bulkAction(tree.files()),
       refresh: async (status) => { if (selected()) await loadStatus(session, "", undefined, status ? { status } : {}); },
       changed: (announcement) => {
         if (!displayed()) return;
@@ -376,7 +375,7 @@ export function startApp(root: HTMLElement) {
       session.shownStatus = undefined;
       session.panel = { kind: "message", title: "Changes unavailable", detail: titleOf(session, key) };
     }
-    const diffs = status && entry.tree.update(status);
+    const diffs = status && entry.tree.update(status, session.stageSnapshot);
     if (session === sessionOf()) {
       if (!result.ok) showError(result.error, session.repository.root.display);
       else if (!context.ok) {

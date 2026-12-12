@@ -40,13 +40,14 @@ it("opens the first file by default, keeps the selected path and layout, and iso
   const a = createWorkingTree(target, read, vi.fn());
   const b = createWorkingTree({ ...target, repositoryId: "other-tab" }, read, vi.fn());
   const both = withStatus({ unstaged: [file, other] });
-  await a.update(both);
-  expect(read.mock.calls.map(([r]) => r)).toEqual([{ ...target, pathRaw: file.path.raw, side: "unstaged" }]);
+  await a.update(both, "original");
+  expect(read.mock.calls.map(([r]) => r)).toEqual([{ ...target, pathRaw: file.path.raw, side: "unstaged", snapshotToken: "original" }]);
   await b.update(both);
   expect(a.expanded(file.path.raw)).toBe(true);
   expect(a.expanded(other.path.raw)).toBe(false);
   a.setLayout("split");
   await a.expandAll(true);
+  expect(read.mock.calls.at(-1)?.[0]).toEqual({ ...target, pathRaw: other.path.raw, side: "unstaged", snapshotToken: "original" });
   expect(a.files().map(({ key }) => a.expanded(key))).toEqual([true, true]);
   await a.expandAll(false);
   await a.toggle(other.path.raw);
@@ -96,11 +97,9 @@ function staging() {
   const changed = vi.fn();
   const stageAll = bulkAction(workingFiles(withStatus({ unstaged: [file] })))!;
   const staged = withStatus({ staged: [file] });
-  let bulk = stageAll;
   const runner = createStaging({ target, write, refresh, changed, cooldown: createCooldown(() => now),
-    snapshot: () => token, bulk: () => bulk });
-  return { runner, write, refresh, changed, stageAll, staged, advance: (ms: number) => { now += ms; },
-    allStaged: () => { bulk = bulkAction(workingFiles(staged))!; } };
+    snapshot: () => token });
+  return { runner, write, refresh, changed, stageAll, staged, advance: (ms: number) => { now += ms; } };
 }
 
 it("counts lock waits, announces a terminal lock once without a counter, then retries the same scope through IPC", async () => {
@@ -133,7 +132,7 @@ it("counts lock waits, announces a terminal lock once without a counter, then re
   expect(changed.mock.calls.at(-1)?.[0]).toBe("Staged 1 file");
 });
 
-it("does not replay a stale hunk; refreshes before new attempts and only retries bulk after review", async () => {
+it("never substitutes a refreshed token for a stale hunk or bulk action", async () => {
   const { runner, write, refresh, changed, stageAll, advance } = staging();
   write.mockResolvedValue({ ok: false, error: { code: "stale_snapshot", message: "changed" } });
   const action = hunkAction(patch("unstaged", "old-patch"), 0, "a.txt")!;
@@ -149,10 +148,34 @@ it("does not replay a stale hunk; refreshes before new attempts and only retries
   expect(write).toHaveBeenCalledTimes(1);
   expect(refresh).toHaveBeenCalledTimes(1);
   await runner.run(stageAll);
-  expect(runner.notice()?.retry).toBe(true);
+  expect(runner.notice()?.retry).toBeUndefined();
   advance(600);
   await runner.retry();
+  expect(write).toHaveBeenCalledTimes(2);
+  await runner.run(stageAll);
   expect(write.mock.calls[2]?.[0]).toEqual({ ...target, direction: "stage", scope: { kind: "all" }, snapshotToken: "fresh" });
+});
+
+it.each(["file", "all"] as const)("keeps the original %s review on lock Retry and marks byte drift without replay", async (kind) => {
+  const { runner, write, refresh, stageAll, advance } = staging();
+  const action = kind === "all" ? stageAll : workingFiles(withStatus({ unstaged: [file] }))[0]!.action;
+  write.mockResolvedValueOnce({ ok: false, error: { code: "index_locked", message: "held" } })
+    .mockImplementationOnce(async (_, event) => {
+      if (kind === "all") event({ event: "changed", path: file.path });
+      return { ok: false, error: { code: "stale_snapshot", message: "changed" } };
+    });
+  await runner.run(action);
+  advance(600);
+  await runner.retry();
+  expect(write.mock.calls.map(([r]) => r.snapshotToken)).toEqual(["before", "before"]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(runner.notice()).toEqual({
+    text: "a.txt changed on disk after this diff was shown. The diff was refreshed. Review it, then stage again.",
+    changedPath: file.path.raw,
+  });
+  advance(600);
+  await runner.retry();
+  expect(write).toHaveBeenCalledTimes(2);
 });
 
 it("refuses an overlapping write, then sends a deliberate Retry through the original review", async () => {
@@ -168,10 +191,9 @@ it("refuses an overlapping write, then sends a deliberate Retry through the orig
   expect(write.mock.calls[0]?.[0]).toEqual(write.mock.calls[1]?.[0]);
 });
 
-it("does not make Retry reverse direction when another write already staged all the files", async () => {
-  const { runner, write, refresh, stageAll, advance, allStaged } = staging();
+it("shows a generic review notice when no changed path is available", async () => {
+  const { runner, write, refresh, stageAll, advance } = staging();
   write.mockResolvedValue({ ok: false, error: { code: "stale_snapshot", message: "changed" } });
-  allStaged();
   await runner.run(stageAll);
   expect(runner.notice()).toEqual({ text: "The working tree changed. Nothing was written. Review the refreshed changes." });
   advance(600);

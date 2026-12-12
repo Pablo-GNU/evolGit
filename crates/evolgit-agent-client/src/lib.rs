@@ -382,6 +382,7 @@ impl AgentClient {
         worktree_path_raw: &str,
         side: DiffSideDto,
         path_raw: &str,
+        snapshot_token: Option<&str>,
     ) -> Result<WorktreeDiffDto, IpcError> {
         self.call(
             Some(repository.session),
@@ -391,6 +392,7 @@ impl AgentClient {
                 "worktreePathRaw": worktree_path_raw,
                 "side": side,
                 "pathRaw": path_raw,
+                "snapshotToken": snapshot_token,
             })),
         )
         .map(|(diff, _)| diff)
@@ -416,14 +418,16 @@ impl AgentClient {
                 "worktreePathRaw": worktree_path_raw,
                 "direction": direction,
                 "scope": scope,
-                "snapshotToken": snapshot_token,
+                // Older development builds of protocol 5 deny unknown fields.
+                // They must refuse rather than stage with a status-only token.
+                "stageReviewToken": snapshot_token,
                 "operationId": operation_id,
             }),
         )?;
         Ok(RunningStage { pending })
     }
 
-    /// Reports lock waits and a terminal write-time collision before returning
+    /// Reports lock waits, write-time collisions or bulk drift before returning
     /// the selected worktree's refreshed status or the refusal.
     pub fn wait_stage(
         &self,

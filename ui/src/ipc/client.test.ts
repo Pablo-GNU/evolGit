@@ -58,16 +58,17 @@ it("sends the reviewed worktree requests and validates responses, refusals and l
   }
   for (const error of actions.refusals) {
     const onEvent = vi.fn();
+    const events = error.code === "index_locked" ? actions.events.slice(0, 2)
+      : error.code === "stale_snapshot" ? actions.events.slice(2) : [];
     vi.mocked(invoke).mockImplementationOnce(async () => {
-      if (error.code === "index_locked") {
-        for (const event of actions.events) channels.at(-1)?.onmessage(event);
-        channels.at(-1)?.onmessage({ ...actions.events[1], attempt: 2 });
-      }
+      for (const event of events) channels.at(-1)?.onmessage(event);
+      channels.at(-1)?.onmessage({ ...actions.events[1], attempt: 2 });
+      channels.at(-1)?.onmessage({ event: "changed", path: "not a path DTO" });
       throw error;
     });
     const request = actions.stageRequests[0] as Parameters<typeof client.worktreeStage>[0];
     expect(await client.worktreeStage(request, onEvent)).toEqual({ ok: false, error });
-    expect(onEvent.mock.calls).toEqual(error.code === "index_locked" ? actions.events.map((event) => [event]) : []);
+    expect(onEvent.mock.calls).toEqual(events.map((event) => [event]));
   }
 });
 

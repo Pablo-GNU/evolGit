@@ -36,6 +36,8 @@ pub enum StageEvent<'a> {
         attempt: LockAttempt,
         path: &'a Path,
     },
+    /// The first reviewed bulk target whose working bytes no longer match.
+    Changed { path: &'a GitPath },
     /// Git lost the lock race during the write; it will not be replayed.
     WriteLocked { path: &'a Path },
 }
@@ -95,7 +97,15 @@ impl RepositoryService {
         let groups = report.groups();
         if direction == StageDirection::Stage {
             let path = match scope {
-                StageScope::All => None,
+                StageScope::All => {
+                    // Report the affected path even when an edit also changed
+                    // status membership (for example a recreated deletion).
+                    if let Some(path) = snapshot.changed_stage_path(&dir, None, None) {
+                        on_event(StageEvent::Changed { path });
+                        return Err(CoreError::StaleStageReview);
+                    }
+                    None
+                }
                 StageScope::File(path) | StageScope::Hunk { path, .. } => Some(path),
             };
             if !snapshot.working_changes_match(&groups, path) {
@@ -108,9 +118,15 @@ impl RepositoryService {
             StageScope::All => self.runner.stage_paths(&dir, direction, None, None, unborn),
             StageScope::File(path) => {
                 let relative = relative_path(path)?;
-                let original = file_source(&groups, direction, path)?
-                    .map(relative_path)
-                    .transpose()?;
+                let source = file_source(&groups, direction, path)?;
+                if direction == StageDirection::Stage
+                    && snapshot
+                        .changed_stage_path(&dir, Some(path), source)
+                        .is_some()
+                {
+                    return Err(CoreError::StaleStageReview);
+                }
+                let original = source.map(relative_path).transpose()?;
                 self.runner.stage_paths(
                     &dir,
                     direction,

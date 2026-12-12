@@ -23,6 +23,139 @@ fn open(service: &RepositoryService, path: &Path) -> Repository {
     service.open_repository(path.to_str().unwrap()).unwrap()
 }
 
+fn stale_bytes(name: &str, scope: StageScope, wait: bool) {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let dir = linked(&main, "topic");
+    let service = RepositoryService::new();
+    let repo = open(&service, &main);
+    let tree = open(&service, &dir).root;
+    for file in ["tracked.txt", "new.txt"] {
+        fs::write(dir.join(file), b"reviewed\n").unwrap();
+    }
+    let before = index(&dir);
+    let snapshot = service.commit_context(&repo, &tree).unwrap().snapshot;
+    let side = if name == "tracked.txt" {
+        DiffSide::Unstaged
+    } else {
+        DiffSide::Untracked
+    };
+    service
+        .reviewed_worktree_diff(&repo, &tree, side, &GitPath::from(name), Some(&snapshot))
+        .unwrap();
+    let edit = || fs::write(dir.join(name), b"external\n").unwrap();
+    if wait {
+        let git_dir = String::from_utf8(git(&dir, &["rev-parse", "--absolute-git-dir"])).unwrap();
+        fs::write(Path::new(git_dir.trim()).join("index.lock"), b"held").unwrap();
+    } else {
+        edit();
+    }
+    let result = service.worktree_stage(
+        &repo,
+        &tree,
+        StageDirection::Stage,
+        &scope,
+        &snapshot,
+        |event| {
+            if let StageEvent::WaitingForLock { path, .. } = event {
+                assert!(wait);
+                edit();
+                fs::remove_file(path).unwrap();
+            }
+        },
+    );
+    assert_eq!(result.unwrap_err().code(), "stale_snapshot");
+    assert_eq!(index(&dir), before);
+    assert_eq!(fs::read(dir.join(name)).unwrap(), b"external\n");
+    assert_eq!(indexed_file(&main), b"base\n");
+}
+
+#[test]
+fn stale_file_bytes() {
+    stale_bytes(
+        "tracked.txt",
+        StageScope::File(GitPath::from("tracked.txt")),
+        false,
+    );
+}
+
+#[test]
+fn stale_all_bytes() {
+    stale_bytes("tracked.txt", StageScope::All, false);
+}
+
+#[test]
+fn stale_untracked_bytes_after_wait() {
+    stale_bytes("new.txt", StageScope::All, true);
+}
+
+#[test]
+fn a_reviewed_deletion_cannot_stage_a_replacement_or_pick_up_an_unrelated_edit() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let path = dir.join("tracked.txt");
+    fs::remove_file(&path).unwrap();
+    fs::write(dir.join("new.txt"), b"new\n").unwrap();
+    let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let before = index(&dir);
+    let scope = StageScope::File(GitPath::from("tracked.txt"));
+    let stage = |scope| {
+        service.worktree_stage(
+            &repo,
+            &repo.root,
+            StageDirection::Stage,
+            scope,
+            &snapshot,
+            |_| {},
+        )
+    };
+    fs::write(&path, b"external\n").unwrap();
+    for target in [&scope, &StageScope::All] {
+        assert_eq!(stage(target).unwrap_err().code(), "stale_snapshot");
+        assert_eq!(index(&dir), before);
+        assert_eq!(fs::read(&path).unwrap(), b"external\n");
+    }
+    fs::remove_file(&path).unwrap();
+    fs::write(dir.join("new.txt"), b"changed\n").unwrap();
+    let status = stage(&scope).unwrap();
+    assert_eq!(status.groups.staged[0].kind, ChangeKind::Deleted);
+    assert_eq!(status.groups.untracked, [GitPath::from("new.txt")]);
+    assert!(index(&dir).is_empty());
+}
+
+#[test]
+fn stale_file_retry_after_lock() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let name = "tracked.txt";
+    fs::write(dir.join(name), b"reviewed\n").unwrap();
+    let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let scope = StageScope::File(GitPath::from(name));
+    let before = index(&dir);
+    let stage = || {
+        service.worktree_stage(
+            &repo,
+            &repo.root,
+            StageDirection::Stage,
+            &scope,
+            &snapshot,
+            |_| {},
+        )
+    };
+    let lock = dir.join(".git/index.lock");
+    fs::write(&lock, b"held").unwrap();
+    assert_eq!(stage().unwrap_err().code(), "index_locked");
+    fs::remove_file(lock).unwrap();
+    fs::write(dir.join(name), b"external\n").unwrap();
+    assert_eq!(stage().unwrap_err().code(), "stale_snapshot");
+    assert_eq!(index(&dir), before);
+    assert_eq!(fs::read(dir.join(name)).unwrap(), b"external\n");
+}
+
 #[test]
 fn all_and_literal_file_actions_refresh_only_the_selected_index() {
     let temp = TempDir::new();
@@ -372,6 +505,7 @@ fn write_time_index_lock_is_reported_for_path_and_hunk_actions() {
                         attempts.push((attempt.attempt, attempt.max));
                         fs::remove_file(path).unwrap();
                     }
+                    StageEvent::Changed { .. } => panic!("unchanged working bytes"),
                     StageEvent::WriteLocked { path } => {
                         assert_eq!(path, lock);
                         assert_eq!(fs::read(path).unwrap(), b"late writer");
@@ -467,19 +601,25 @@ fn only_the_reviewed_hunk_moves_and_stale_review_refuses_without_writing() {
     assert_eq!(stage.groups.unstaged[0].path, path);
 
     git(&dir, &["add", "-A"]);
+    let staged_review = review(DiffSide::Staged, 0);
+    let staged_snapshot = snapshot();
+    fs::write(dir.join("tracked.txt"), &changed).unwrap();
     let unstage = service
         .worktree_stage(
             &repo,
             &repo.root,
             StageDirection::Unstage,
-            &review(DiffSide::Staged, 0),
-            &snapshot(),
+            &staged_review,
+            &staged_snapshot,
             |_| {},
         )
         .unwrap();
     assert_eq!(indexed_file(&dir), second.as_bytes());
     assert_eq!(unstage, stage);
-    assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), both.as_bytes());
+    assert_eq!(
+        fs::read(dir.join("tracked.txt")).unwrap(),
+        changed.as_bytes()
+    );
 }
 
 #[test]

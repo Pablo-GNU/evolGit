@@ -502,7 +502,13 @@ fn stage_actions_and_refusals_return_the_index_of_the_selected_worktree() {
         let mut args = params.clone();
         args["direction"] = json!(direction);
         args["scope"] = scope;
-        args["snapshotToken"] = token;
+        // Retain snapshotToken for existing hunk callers. The desktop uses
+        // stageReviewToken so a pre-fix protocol-5 agent rejects the request.
+        if args["scope"]["kind"] == "hunk" {
+            args["snapshotToken"] = token;
+        } else {
+            args["stageReviewToken"] = token;
+        }
         args["operationId"] = json!("action");
         args
     };
@@ -538,6 +544,38 @@ fn stage_actions_and_refusals_return_the_index_of_the_selected_worktree() {
 
     let changed = both.replace("first", "changed since review");
     fs::write(dir.join(name), &changed).unwrap();
+    let mut lazy_diff = params.clone();
+    lazy_diff["snapshotToken"] = token.clone();
+    lazy_diff["side"] = json!("unstaged");
+    lazy_diff["pathRaw"] = json!(base64::encode(name.as_bytes()));
+    let stale = agent.error("worktree_diff", lazy_diff.clone());
+    assert_eq!(stale["data"]["code"], "stale_snapshot", "{stale}");
+    for scope in [
+        json!({"kind":"file","pathRaw":base64::encode(name.as_bytes())}),
+        all.clone(),
+    ] {
+        let bulk = scope == all;
+        let (response, events) =
+            agent.call_with_events("worktree_stage", request("stage", scope, token.clone()));
+        if bulk {
+            assert_eq!(
+                events,
+                [
+                    json!({"jsonrpc":"2.0","method":"worktree_stage/event","params":{
+                        "operationId":"action","event":"changed","path":{"display":name,"raw":base64::encode(name.as_bytes())}
+                    }})
+                ]
+            );
+        } else {
+            assert!(events.is_empty());
+        }
+        assert_eq!(
+            response["error"]["data"]["code"], "stale_snapshot",
+            "{response}"
+        );
+        assert_eq!(fs::read(&index_file).unwrap(), before_bytes);
+        assert_eq!(fs::read(dir.join(name)).unwrap(), changed.as_bytes());
+    }
     let error = agent.error(
         "worktree_stage",
         request("stage", hunk.clone(), token.clone()),
@@ -548,6 +586,10 @@ fn stage_actions_and_refusals_return_the_index_of_the_selected_worktree() {
     assert_eq!(fs::read(&index_file).unwrap(), before_bytes);
     assert_eq!(fs::read(dir.join(name)).unwrap(), changed.as_bytes());
     fs::write(dir.join(name), &both).unwrap();
+    assert_eq!(
+        agent.result("worktree_diff", lazy_diff)["hunkReview"],
+        hunk["review"]
+    );
 
     let lock = git_dir.join("index.lock");
     fs::write(&lock, b"external writer").unwrap();

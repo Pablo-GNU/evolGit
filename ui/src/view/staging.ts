@@ -1,6 +1,6 @@
 import type { createCooldown } from "../guard";
 import type { IpcClient } from "../ipc/client";
-import type { WorktreeStatusDto } from "../ipc/types";
+import type { PathDto, WorktreeStatusDto } from "../ipc/types";
 import { errorMessage } from "./messages";
 import type { StageAction, TreeTarget } from "./working-tree";
 
@@ -17,14 +17,13 @@ export function createStaging(input: {
   target: TreeTarget;
   write: IpcClient["worktreeStage"];
   snapshot: () => string | undefined;
-  bulk: () => StageAction | undefined;
   refresh: (status?: WorktreeStatusDto) => Promise<void>;
   changed: (announcement?: string) => void;
   cooldown: ReturnType<typeof createCooldown>;
 }) {
   let running = false;
   let notice: StageNotice | undefined;
-  let retry: { action: StageAction; snapshotToken?: string } | undefined;
+  let retry: { action: StageAction; snapshotToken: string } | undefined;
   function show(next?: StageNotice) {
     const announcement = notice?.text === next?.text ? undefined : next?.text;
     notice = next;
@@ -41,9 +40,14 @@ export function createStaging(input: {
     retry = undefined;
     show();
     let lockPath: string | undefined;
+    let changed: PathDto | undefined;
     let receiving = true;
     const result = await input.write({ ...input.target, direction, scope, snapshotToken }, (event) => {
       if (!receiving) return;
+      if ("event" in event && event.event === "changed") {
+        changed = event.path;
+        return;
+      }
       lockPath = event.path;
       if ("event" in event) {
         receiving = false;
@@ -66,14 +70,12 @@ export function createStaging(input: {
     if (error.code === "stale_snapshot") {
       await input.refresh();
       running = false;
-      // Bulk Retry deliberately starts from the refreshed selection in the same direction. If that would now be
-      // the opposite operation, leave it to the toolbar. File/hunk actions are selected again in the refreshed diff.
-      const refreshed = scope.kind === "all" && input.snapshot() ? input.bulk() : undefined;
-      if (refreshed?.direction === direction) retry = { action: refreshed };
-      if (scope.kind === "all") show({ text: drift, ...(retry && { retry: true }) });
+      const path = scope.kind === "all" ? changed?.raw : scope.pathRaw;
+      const name = action.fileName ?? changed?.display.split("/").at(-1);
+      if (!path || !name) show({ text: drift });
       else show({
-        changedPath: scope.pathRaw,
-        text: `${action.fileName} changed on disk after this diff was shown. The diff was refreshed. Review it, then ${direction} again.`,
+        changedPath: path,
+        text: `${name} changed on disk after this diff was shown. The diff was refreshed. Review it, then ${direction} again.`,
       });
       return;
     }

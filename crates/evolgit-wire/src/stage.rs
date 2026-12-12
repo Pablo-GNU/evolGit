@@ -3,7 +3,7 @@
 use evolgit_core::{repository::StageEvent, StageDirection, StageScope};
 use serde::{Deserialize, Serialize};
 
-use crate::{error::IpcError, input::decode_file_path};
+use crate::{dto::PathDto, error::IpcError, input::decode_file_path};
 
 pub const STAGE_EVENT_METHOD: &str = "worktree_stage/event";
 
@@ -74,6 +74,9 @@ pub struct StageLockDto {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "event", rename_all = "camelCase", deny_unknown_fields)]
 pub enum StageEventDto {
+    Changed {
+        path: PathDto,
+    },
     WriteLocked {
         path: String,
     },
@@ -84,6 +87,9 @@ pub enum StageEventDto {
 impl From<StageEvent<'_>> for StageEventDto {
     fn from(event: StageEvent<'_>) -> Self {
         match event {
+            StageEvent::Changed { path } => Self::Changed {
+                path: path.clone().into(),
+            },
             StageEvent::WaitingForLock { attempt, path } => Self::WaitingForLock(StageLockDto {
                 attempt: attempt.attempt,
                 max: attempt.max,

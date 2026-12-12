@@ -38,6 +38,7 @@ mod stage;
 
 pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
 pub use diff::{DiffContent, DiffSide, DiffUnavailable, PatchHunk, WorktreeDiff};
+pub(crate) use discard::{working_file, Fingerprint};
 pub use discard::{
     DiscardAction, DiscardEffect, DiscardFailure, DiscardPreview, DiscardRequest, DiscardResult,
     DiscardScope, DiscardStep, DISCARD_UNAVAILABLE_REASON,
@@ -459,12 +460,13 @@ impl RepositoryService {
         let (report, entry) = self.read_status(repo, worktree_path)?;
         let groups = report.groups();
         let mut snapshot = WriteSnapshot::from_status(&report);
+        let dir = native_git_path(&entry.worktree.path)?;
         snapshot.bind_stage_review(
             repo.common_dir.clone(),
             entry.worktree.path.clone(),
             &groups,
+            &dir,
         );
-        let dir = native_git_path(&entry.worktree.path)?;
         let identity = self.git_identity(&dir)?;
         Ok(CommitContext {
             staged: StagedSummary::new(groups.staged),

@@ -88,6 +88,7 @@ export function splitRows(rows: readonly PatchRow[]): [PatchRow | undefined, Pat
 export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeDiff"], changed: (key?: string) => void) {
   type Diffs = Map<DiffSideDto, IpcResult<WorktreeDiffDto> | undefined>;
   let files: WorkingFile[] = [];
+  let snapshotToken: string | undefined;
   let cache = new Map<string, Diffs>();
   const opened = new Set<string>();
   let current: string | undefined;
@@ -100,13 +101,14 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
     const entries = diffs;
     return Promise.all(file.sides.filter((side) => !entries.has(side)).map(async (side) => {
       entries.set(side, undefined);
-      const value = await read({ ...target, pathRaw: file.key, side });
+      const value = await read({ ...target, pathRaw: file.key, side, ...(snapshotToken && { snapshotToken }) });
       if (cache.get(file.key) !== entries) return;
       entries.set(side, value);
       if (opened.has(file.key)) changed(file.key);
     }));
   }
-  function update(status: WorktreeStatusDto) {
+  function update(status: WorktreeStatusDto, token?: string) {
+    snapshotToken = token;
     const first = !files.length;
     const refreshed = workingFiles(status);
     const remaining = new Map(refreshed.map((file) => [file.key, file]));

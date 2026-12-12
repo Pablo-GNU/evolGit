@@ -56,7 +56,8 @@ export function createMockWorkingTree(worktree: PathDto, kind: Kind | "normal", 
   }
 
   function diff(request: WorktreeDiffRequest): IpcResult<WorktreeDiffDto> {
-    const { repositoryId, pathRaw, side } = request;
+    const { repositoryId, pathRaw, side, snapshotToken } = request;
+    if (snapshotToken && snapshotToken !== snapshot(repositoryId)) return { ok: false, error: stageRefusal("stale_snapshot") };
     const file = files.find(({ change }) => change.path.raw === pathRaw);
     const parts = file && onSide(file, side);
     if (!file || !parts?.length) return { ok: false, error: stageRefusal("stale_snapshot") };
@@ -88,6 +89,7 @@ export function createMockWorkingTree(worktree: PathDto, kind: Kind | "normal", 
       if (kind === "stale" && !linked) {
         files[0]!.parts[1] = edit(12, "old editor", "external edit");
         revision++;
+        if (scope.kind === "all") onEvent({ event: "changed", path: files[0]!.change.path });
         return stageRefusal("stale_snapshot");
       }
       if (kind === "busy") return stageRefusal("write_busy");

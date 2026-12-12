@@ -209,6 +209,7 @@ fn full_round_trip_against_the_real_agent() {
             &trees[0].path.raw,
             DiffSideDto::Untracked,
             &file.raw,
+            None,
         )
         .unwrap();
     assert_eq!(&detail.path, file);

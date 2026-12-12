@@ -5,7 +5,7 @@ import { createCooldown } from "../guard";
 import type { IpcClient } from "../ipc/client";
 import { parseWorktreeStatusDto } from "../ipc/guards";
 import { createStaging } from "./staging";
-import { bulkAction, createWorkingTree } from "./working-tree";
+import { createWorkingTree } from "./working-tree";
 
 // Keep the panel's real DOM builder and event listeners; Vitest runs without a browser DOM.
 class NodeStub extends EventTarget {
@@ -48,7 +48,7 @@ it("keeps the Slice 5 Discard controls visible, described and inert without a re
   const treeChanged = vi.fn();
   const tree = createWorkingTree(target, read, treeChanged);
   const staging = createStaging({ target, write, changed, refresh: vi.fn(async () => {}), cooldown: createCooldown(),
-    snapshot: () => "snapshot", bulk: () => bulkAction(tree.files()) });
+    snapshot: () => "snapshot" });
   await tree.update(working);
   await tree.expandAll(true);
   const panel = createWorkingTreePanel();

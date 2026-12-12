@@ -988,7 +988,7 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
     let main_index = fs::read(fixture.repo.join(".git/index")).unwrap();
     let linked_index = fixture.repo.join(".git/worktrees/linked/index");
     let before = fs::read(&linked_index).unwrap();
-    let diff = |side, path_raw| {
+    let diff = |side, path_raw, snapshot_token| {
         worktree_diff(
             &fixture.state,
             WorktreeDiffRequest {
@@ -996,6 +996,7 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
                 worktree_path_raw: raw.clone(),
                 side,
                 path_raw,
+                snapshot_token,
             },
         )
     };
@@ -1025,14 +1026,64 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
         assert_eq!(fs::read(linked.join("new[1].txt")).unwrap(), b"new\n");
     };
     assert_eq!(
-        diff(DiffSideDto::Untracked, new.raw.clone())
+        diff(DiffSideDto::Untracked, new.raw.clone(), None)
             .unwrap()
             .content,
         DiffContentDto::Untracked {
             text: "new\n".into()
         }
     );
-    let patch = diff(DiffSideDto::Unstaged, tracked.raw.clone()).unwrap();
+    let token = snapshot();
+    let patch = diff(
+        DiffSideDto::Unstaged,
+        tracked.raw.clone(),
+        Some(token.clone()),
+    )
+    .unwrap();
+    fs::write(linked.join("tracked.txt"), b"external\n").unwrap();
+    assert_eq!(
+        diff(
+            DiffSideDto::Unstaged,
+            tracked.raw.clone(),
+            Some(token.clone())
+        )
+        .unwrap_err()
+        .code,
+        "stale_snapshot"
+    );
+    for scope in [
+        StageScopeDto::File {
+            path_raw: tracked.raw.clone(),
+        },
+        StageScopeDto::All {},
+    ] {
+        let bulk = matches!(scope, StageScopeDto::All {});
+        let mut events = Vec::new();
+        let error = worktree_stage(
+            &fixture.state,
+            request(StageDirectionDto::Stage, scope, token.clone()),
+            |event| events.push(event),
+        )
+        .unwrap_err();
+        if bulk {
+            assert_eq!(
+                events,
+                [StageEventDto::Changed {
+                    path: tracked.clone()
+                }]
+            );
+        } else {
+            assert!(events.is_empty());
+        }
+        assert_eq!(error.code, "stale_snapshot");
+        assert_eq!(fs::read(&linked_index).unwrap(), before);
+        assert_eq!(fs::read(linked.join("tracked.txt")).unwrap(), b"external\n");
+        assert_eq!(
+            fs::read(fixture.repo.join(".git/index")).unwrap(),
+            main_index
+        );
+    }
+    fs::write(linked.join("tracked.txt"), b"dirty\n").unwrap();
     let DiffContentDto::Patch { ref hunks, .. } = patch.content else {
         panic!("expected tracked file patch");
     };
@@ -1073,7 +1124,10 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
         .unwrap_err(),
         3,
     );
-    expect_refusal(diff(DiffSideDto::Unstaged, "bad!".into()).unwrap_err(), 3);
+    expect_refusal(
+        diff(DiffSideDto::Unstaged, "bad!".into(), None).unwrap_err(),
+        3,
+    );
 
     let apply = |direction, scope| {
         let status = run(request(direction, scope, snapshot())).unwrap();
@@ -1096,7 +1150,7 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
     assert_eq!(staged.staged.len(), 1);
     assert_eq!(staged.staged[0].path, tracked);
     assert_eq!(staged.untracked, std::slice::from_ref(&new));
-    let staged_patch = diff(DiffSideDto::Staged, tracked.raw.clone()).unwrap();
+    let staged_patch = diff(DiffSideDto::Staged, tracked.raw.clone(), None).unwrap();
     assert!(apply(
         StageDirectionDto::Unstage,
         hunk(staged_patch.hunk_review.unwrap())
@@ -1315,6 +1369,7 @@ fn discard_ipc_previews_the_selected_worktree_but_refuses_confirmation(route: Ro
             repository_id: fixture.id.clone(),
             worktree_path_raw: tree.path.raw.clone(),
             side: DiffSideDto::Unstaged,
+            snapshot_token: None,
             path_raw: "dHJhY2tlZC50eHQ=".into(),
         },
     )
@@ -1685,6 +1740,7 @@ mod verifier_probes {
                 repository_id: fixture.id.clone(),
                 worktree_path_raw: fixture.root_raw.clone(),
                 side: DiffSideDto::Unstaged,
+                snapshot_token: None,
                 path_raw: tracked_raw.clone(),
             },
         )

@@ -47,6 +47,7 @@ struct DiffParams {
     worktree_path_raw: String,
     side: DiffSideDto,
     path_raw: String,
+    snapshot_token: Option<String>,
 }
 
 pub(crate) mod clone;
@@ -126,14 +127,24 @@ impl RepositoryMethods {
             worktree_path_raw,
             side,
             path_raw,
+            snapshot_token,
         } = parse_params(params)?;
         let worktree =
             decode_worktree_path(&worktree_path_raw).map_err(|error| RpcError::from_ipc(&error))?;
         let path = decode_file_path(&path_raw).map_err(|error| RpcError::from_ipc(&error))?;
         let repository = self.repository(&repository_id)?;
+        let snapshot = snapshot_token
+            .map(|token| {
+                self.commits
+                    .snapshot(&token, &repository_id, &worktree)
+                    .ok_or_else(|| {
+                        RpcError::from_ipc(&evolgit_wire::stage::unknown_stage_snapshot())
+                    })
+            })
+            .transpose()?;
         let diff = self
             .service
-            .worktree_diff(repository, &worktree, side.into(), &path)
+            .reviewed_worktree_diff(repository, &worktree, side.into(), &path, snapshot.as_ref())
             .map_err(|error| RpcError::from_core(&error))?;
         to_value(WorktreeDiffDto::from(diff))
     }

@@ -324,10 +324,13 @@ const isStageWait = object<StageLockDto>({
 const isStageWriteLocked = object<Extract<StageEventDto, { event: "writeLocked" }>>({
   event: oneOf("writeLocked"), path: string,
 });
+const isStageChanged = object<Extract<StageEventDto, { event: "changed" }>>({
+  event: oneOf("changed"), path: isPath,
+});
 const isStageLock: Guard<StageLockDto> = (value): value is StageLockDto =>
   isStageWait(value) && value.attempt >= 1 && value.attempt <= value.max;
 const isStageEvent: Guard<StageEventDto> = (value): value is StageEventDto =>
-  isStageWriteLocked(value) || isStageLock(value);
+  isStageChanged(value) || isStageWriteLocked(value) || isStageLock(value);
 
 export const parseWorktreeDiffDto = (value: unknown): WorktreeDiffDto =>
   parse(value, isWorktreeDiff, "WorktreeDiffDto");

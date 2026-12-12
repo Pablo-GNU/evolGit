@@ -127,6 +127,7 @@ fn worktree_action_fixtures() {
             "events": [
                 StageEventDto::WaitingForLock(StageLockDto { attempt: 1, max: 5, path: path.into() }),
                 StageEventDto::WriteLocked { path: path.into() },
+                StageEventDto::Changed { path: diffs[0].path.clone() },
             ],
             "refusals": [
                 IpcError::from(CoreError::IndexLocked { lock_path: path.into() }),

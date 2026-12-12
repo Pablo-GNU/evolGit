@@ -13,7 +13,6 @@ const page = resolve("ui/dist-mock/index.html");
 assert.ok(existsSync(page), "run `pnpm --dir ui build:mock` first");
 const draft = "Update the editor", body = "Keep the review notes.";
 const lock = "Another Git process is using this repository (index.lock).";
-const drift = "The working tree changed. Nothing was written. Review the refreshed changes.";
 const busy = "Another write is already running. Wait for it to finish, then review the changes again before retrying.";
 
 await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
@@ -212,12 +211,12 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
   assert.equal(await text('#unified-view[aria-pressed=true]'), "Unified");
   console.log("PASS: tab selection, diff state, linked index, commit and clean state are isolated");
 
-  for (const kind of ["locked", "write-locked", "busy", "stale"]) {
+  for (const kind of ["locked", "write-locked", "busy"]) {
     await start(`-${kind}`);
     await saveDraft();
     await clearLiveRegions(ev);
     const locked = kind.endsWith("locked");
-    const message = locked ? `${lock} Still busy` : kind === "busy" ? busy : drift;
+    const message = locked ? `${lock} Still busy` : busy;
     await atCooldownBoundary(ev, async (advance) => {
       await activate("#stage-all");
       if (kind === "locked") {
@@ -240,7 +239,6 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
         await activate("#show-lock-details");
         assert.match(await text("#lock-details"), /^\/repo\/\.git\/index.lock · EvolGit never deletes this file\./);
       }
-      if (kind === "stale") assert.ok((await texts("#diff .line-code")).includes("external edit"));
       await advance(599);
       await activate("#retry-write");
       await activate("#stage-all");
@@ -254,7 +252,7 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
     assert.equal(await text("#commit-draft"), draft);
     console.log(`PASS: ${kind} refusal, unchanged index, 600 ms cooldown and Retry`);
   }
-  for (const selector of ["#stage-file", "#stage-1"]) {
+  for (const selector of ["#stage-all", "#stage-file", "#stage-1"]) {
     await start("-stale");
     await activate(selector);
     await waitFor(ev, () => document.querySelector("#write-message")?.textContent.includes("Review"), "refreshed review");
@@ -269,5 +267,5 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
     await initial();
   }
   assert.deepEqual(errors, []);
-  console.log("PASS: stale file and hunk require fresh selection, no console errors or unhandled exceptions");
+  console.log("PASS: stale bulk, file and hunk require fresh selection, no console errors or unhandled exceptions");
 });

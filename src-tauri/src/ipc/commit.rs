@@ -174,7 +174,7 @@ impl CommitState {
     }
 
     /// The snapshot `token` names, only for the repository and worktree it was read for.
-    fn snapshot(
+    pub(super) fn snapshot(
         &self,
         token: &str,
         repository_id: &str,
@@ -471,7 +471,7 @@ pub fn commit(
 }
 
 /// Apply a reviewed index action. The invoke answers with refreshed status
-/// (or a refusal); only lock events travel over the channel.
+/// (or a refusal); lock and bulk drift events travel over the channel.
 pub fn worktree_stage(
     state: &Arc<AppState>,
     request: WorktreeStageRequest,

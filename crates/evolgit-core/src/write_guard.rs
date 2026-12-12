@@ -9,11 +9,12 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
+use crate::repository::{working_file, Fingerprint};
 use evolgit_git::{
     path::GitPath,
     status::{
@@ -43,15 +44,16 @@ struct StagedEntry {
 pub struct WriteSnapshot {
     head: HeadSnapshot,
     staged: BTreeMap<GitPath, StagedEntry>,
-    stage_review: Option<StageReview>,
+    stage_review: Option<Arc<StageReview>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StageReview {
     common_dir: GitPath,
     worktree: GitPath,
-    // Bulk and file actions operate on status entries. Hunk actions also
-    // revalidate the exact patch for the requested side of the file.
+    // None inside Ok means a reviewed deletion. An unreadable path cannot
+    // authorize staging, but must not prevent Commit or unrelated file actions.
+    contents: BTreeMap<GitPath, Result<Option<Fingerprint>, ()>>,
     unstaged: Vec<FileChange>,
     untracked: Vec<GitPath>,
     conflicted: Vec<Conflict>,
@@ -138,20 +140,66 @@ impl WriteSnapshot {
         common_dir: GitPath,
         worktree: GitPath,
         groups: &StatusGroups,
+        dir: &Path,
     ) {
-        self.stage_review = Some(StageReview {
+        let root = fs::canonicalize(dir).ok();
+        let paths = groups
+            .unstaged
+            .iter()
+            .flat_map(|change| {
+                let source = change
+                    .original_path
+                    .as_ref()
+                    .filter(|_| change.kind == ChangeKind::Renamed);
+                std::iter::once(&change.path).chain(source)
+            })
+            .chain(&groups.untracked)
+            .chain(groups.conflicted.iter().map(|entry| &entry.path));
+        let contents = paths
+            .map(|path| {
+                let review = root
+                    .as_ref()
+                    .and_then(|root| working_file(root, path).ok())
+                    .ok_or(());
+                (path.clone(), review)
+            })
+            .collect();
+        self.stage_review = Some(Arc::new(StageReview {
+            contents,
             common_dir,
             worktree,
             unstaged: groups.unstaged.clone(),
             untracked: groups.untracked.clone(),
             conflicted: groups.conflicted.clone(),
-        });
+        }));
     }
 
     pub(crate) fn matches_target(&self, common_dir: &GitPath, worktree: &GitPath) -> bool {
         self.stage_review
             .as_ref()
             .is_some_and(|review| review.common_dir == *common_dir && review.worktree == *worktree)
+    }
+
+    /// Called only after validating the target. For a rename, git add
+    /// receives both the destination and the original path.
+    pub(crate) fn changed_stage_path(
+        &self,
+        dir: &Path,
+        file: Option<&GitPath>,
+        original: Option<&GitPath>,
+    ) -> Option<&GitPath> {
+        let root = fs::canonicalize(dir).ok();
+        let review = self.stage_review.as_ref()?;
+        review.contents.iter().find_map(|(path, before)| {
+            if file.is_some() && file != Some(path) && original != Some(path) {
+                return None;
+            }
+            let Ok(expected) = before else {
+                return Some(path);
+            };
+            let now = root.as_ref().and_then(|root| working_file(root, path).ok());
+            (now.as_ref() != Some(expected)).then_some(path)
+        })
     }
 
     pub(crate) fn working_changes_match(

@@ -564,14 +564,14 @@ fn index_entries(bytes: &[u8]) -> Result<BTreeMap<&[u8], Vec<&[u8]>>, CoreError>
 
 static REVIEW_HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
-#[derive(Eq, Hash, PartialEq)]
-struct Fingerprint {
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Fingerprint {
     mode: u32,
     len: u64,
     digest: [u64; 2],
 }
 
-fn working_file(root: &Path, path: &GitPath) -> Result<Option<Fingerprint>, CoreError> {
+pub(crate) fn working_file(root: &Path, path: &GitPath) -> Result<Option<Fingerprint>, CoreError> {
     let relative = relative_path(path)?;
     fingerprint(&root.join(relative)).map_err(|error| unreadable(path, error))
 }

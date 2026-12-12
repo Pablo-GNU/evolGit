@@ -141,7 +141,7 @@ it.each([
   ["locked", locked, [1, 2, 3, 4, 5].map((attempt) => ({ attempt, max: 5, path: lockPath }))],
   ["write-locked", locked, [{ event: "writeLocked", path: lockPath }]],
   ["busy", refusal("write_busy", "Another write of this repository is still running"), []],
-  ["stale", stale, []],
+  ["stale", stale, [{ event: "changed", path: { display: editor, raw: btoa(editor) } }]],
 ])("refuses /demo/working-tree-%s without changing the index, then permits Retry", async (kind, result, events) => {
   const tree = (await open(`/demo/working-tree-${kind}`)).select();
   const before = await tree.status();

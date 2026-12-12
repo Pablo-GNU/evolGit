@@ -1,6 +1,6 @@
 {
   "diffRequests": [
-    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "unstaged", "pathRaw": "dHJhY2tlZC50eHQ=" },
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "unstaged", "snapshotToken": "snapshot", "pathRaw": "dHJhY2tlZC50eHQ=" },
     { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "untracked", "pathRaw": "Yg==" },
     { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "staged", "pathRaw": "Yw==" }
   ],
@@ -25,7 +25,8 @@
   ],
   "events": [
     { "attempt": 1, "max": 5, "path": "/repo/.git/index.lock" },
-    { "event": "writeLocked", "path": "/repo/.git/index.lock" }
+    { "event": "writeLocked", "path": "/repo/.git/index.lock" },
+    { "event": "changed", "path": { "display": "tracked.txt", "raw": "dHJhY2tlZC50eHQ=" } }
   ],
   "refusals": [
     { "code": "index_locked", "message": "Another Git process holds the index lock /repo/.git/index.lock. EvolGit does not remove it; wait for that process to finish, then retry" },
