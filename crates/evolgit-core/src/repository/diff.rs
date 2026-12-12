@@ -19,7 +19,7 @@ pub use evolgit_git::runner::diff::{DiffContent, DiffUnavailable, PatchHunk};
 use super::{native_git_path, Repository, RepositoryService};
 use crate::CoreError;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DiffSide {
     Staged,
     Unstaged,

@@ -16,8 +16,10 @@ pub use location::{
 };
 pub use repository::{
     CommitEvent, CommitPreview, CommitReport, CommitResult, DiffContent, DiffSide, DiffUnavailable,
-    LocationCheck, PatchHunk, Repository, RepositoryKind, RepositoryService, StageDirection,
-    StageScope, WorktreeDiff, WorktreeEntry, WorktreeStatus,
+    DiscardAction, DiscardEffect, DiscardFailure, DiscardPreview, DiscardRequest, DiscardResult,
+    DiscardScope, DiscardStep, LocationCheck, PatchHunk, Repository, RepositoryKind,
+    RepositoryService, StageDirection, StageScope, WorktreeDiff, WorktreeEntry, WorktreeStatus,
+    DISCARD_UNAVAILABLE_REASON,
 };
 pub use write_guard::{
     wait_for_index_lock, wait_for_index_lock_with, HeadChange, HeadSnapshot, LockAttempt, LockWait,

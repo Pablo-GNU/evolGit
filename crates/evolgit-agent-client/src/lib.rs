@@ -12,7 +12,7 @@
 //! `unknown_repository` and never reaches the new process. Any output the agent
 //! sends without being asked ends the session (`agent_failed`).
 //!
-//! Background calls (commit, clone and staging) do not hold the client while
+//! Background calls (commit, clone, staging and Discard) do not hold the client while
 //! they are waited for. Their `<method>/event` notifications and their
 //! response go to a queue of their own, routed by the notification method, the
 //! operation id and the request id the caller registered; every other call,
@@ -49,6 +49,7 @@ use evolgit_wire::{
         COMMIT_EVENT_METHOD,
     },
     diff::{DiffSideDto, WorktreeDiffDto},
+    discard::{DiscardPreviewDto, DiscardResultDto, DiscardSelectionDto, DISCARD_EVENT_METHOD},
     dto::{GitDto, PathStateDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
     stage::{StageDirectionDto, StageLockDto, StageScopeDto, STAGE_EVENT_METHOD},
@@ -214,6 +215,12 @@ pub struct RunningCommit {
 /// An index action sent to the agent; give it to [`AgentClient::wait_stage`].
 /// Dropping it does not cancel the action.
 pub struct RunningStage {
+    pending: Pending,
+}
+
+/// A Discard sent to the agent; give it to [`AgentClient::wait_discard`].
+/// Dropping it does not cancel the action.
+pub struct RunningDiscard {
     pending: Pending,
 }
 
@@ -429,6 +436,63 @@ impl AgentClient {
             None,
             "index action",
             "refresh the worktree status before trying again",
+        )
+    }
+
+    /// Read the exact scope. This internal contract is not a D7 recovery capability.
+    pub fn worktree_discard_preview(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        selection: &DiscardSelectionDto,
+    ) -> Result<DiscardPreviewDto, IpcError> {
+        self.call(
+            Some(repository.session),
+            "worktree_discard_preview",
+            Some(json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "selection": selection,
+            })),
+        )
+        .map(|(preview, _)| preview)
+    }
+
+    /// Confirm only a previously reviewed selection. No command or patch is sent.
+    pub fn start_discard(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        selection: &DiscardSelectionDto,
+        review: &str,
+        operation_id: &str,
+    ) -> Result<RunningDiscard, IpcError> {
+        let pending = self.start_pending(
+            Some(repository.session),
+            "worktree_discard",
+            operation_id,
+            json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "selection": selection,
+                "review": review,
+                "operationId": operation_id,
+            }),
+        )?;
+        Ok(RunningDiscard { pending })
+    }
+
+    pub fn wait_discard(
+        &self,
+        running: RunningDiscard,
+        on_lock: impl FnMut(StageLockDto),
+    ) -> Result<DiscardResultDto, IpcError> {
+        self.wait_operation(
+            running.pending,
+            on_lock,
+            None,
+            "discard action",
+            "refresh the worktree and review what changed before trying again",
         )
     }
 
@@ -656,6 +720,7 @@ impl AgentClient {
             "commit" => COMMIT_EVENT_METHOD,
             "clone" => CLONE_EVENT_METHOD,
             "worktree_stage" => STAGE_EVENT_METHOD,
+            "worktree_discard" => DISCARD_EVENT_METHOD,
             other => {
                 return Err(IpcError::new(
                     "internal_error",
@@ -1113,6 +1178,12 @@ trait FinalAnswer {
 impl FinalAnswer for WorktreeStatusDto {
     fn mark_output_truncated(&mut self) {
         // Staging emits only lock events; there is no output to truncate.
+    }
+}
+
+impl FinalAnswer for DiscardResultDto {
+    fn mark_output_truncated(&mut self) {
+        // Discard emits only lock events; there is no output to truncate.
     }
 }
 

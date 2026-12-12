@@ -22,7 +22,7 @@ pub struct BranchInfo {
     pub ahead_behind: Option<AheadBehind>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub enum BranchHead {
     Named(String),
     Detached,

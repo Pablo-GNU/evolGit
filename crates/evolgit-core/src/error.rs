@@ -56,6 +56,8 @@ pub enum CoreError {
     },
     /// The staging target or patch differs from what was reviewed.
     StaleStageReview,
+    /// Discard no longer matches the reviewed target, scope or bytes.
+    StaleDiscardReview,
     /// A commit or index operation already owns this repository's write slot.
     WriteBusy,
     /// The index write succeeded but the following status read failed.
@@ -86,7 +88,9 @@ impl CoreError {
             Self::OutputTooLarge { .. } => "output_too_large",
             Self::IdentityUnset { .. } => "identity_unset",
             Self::InvalidCommitPlan(_) => "invalid_commit_plan",
-            Self::StaleSnapshot { .. } | Self::StaleStageReview => "stale_snapshot",
+            Self::StaleSnapshot { .. } | Self::StaleStageReview | Self::StaleDiscardReview => {
+                "stale_snapshot"
+            }
             Self::WriteBusy => "write_busy",
             Self::IndexRefreshFailed(_) => "index_refresh_failed",
             Self::IndexLocked { .. } => "index_locked",
@@ -165,6 +169,9 @@ impl fmt::Display for CoreError {
             ),
             Self::StaleStageReview => f.write_str(
                 "The selected changes no longer match; refresh and review them again before staging or unstaging",
+            ),
+            Self::StaleDiscardReview => f.write_str(
+                "The selected changes no longer match; refresh and review them again before discarding",
             ),
             Self::WriteBusy => f.write_str("Another write of this repository is still running"),
             Self::IndexRefreshFailed(cause) => write!(f, "The index was updated, but its status could not be refreshed: {cause}"),

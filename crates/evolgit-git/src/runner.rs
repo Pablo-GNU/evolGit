@@ -18,12 +18,14 @@
 
 mod commit_context;
 pub mod diff;
+mod discard;
 pub(crate) mod process;
 mod stage;
 #[cfg(test)]
 mod tests;
 
 pub use commit_context::{GitIdentity, GpgFormat, Ident, SigningConfig, TipCommit};
+pub use discard::DiscardAction;
 pub use stage::StageDirection;
 
 use std::{

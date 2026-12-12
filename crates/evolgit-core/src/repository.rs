@@ -24,9 +24,14 @@ use crate::{
 
 mod commit_write;
 mod diff;
+mod discard;
 mod stage;
 pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
 pub use diff::{DiffContent, DiffSide, DiffUnavailable, PatchHunk, WorktreeDiff};
+pub use discard::{
+    DiscardAction, DiscardEffect, DiscardFailure, DiscardPreview, DiscardRequest, DiscardResult,
+    DiscardScope, DiscardStep, DISCARD_UNAVAILABLE_REASON,
+};
 pub use stage::{StageDirection, StageScope};
 
 pub struct RepositoryService {

@@ -7,6 +7,7 @@ pub mod base64;
 pub mod clone;
 pub mod commit;
 pub mod diff;
+pub mod discard;
 pub mod dto;
 pub mod environments;
 pub mod error;
@@ -15,7 +16,7 @@ pub mod output;
 pub mod recent;
 pub mod stage;
 
-/// Agent JSON-RPC version. 5 covers worktree diffs and guarded staging.
+/// Agent JSON-RPC version. 5 covers worktree diffs, guarded staging and Discard core methods.
 pub const AGENT_PROTOCOL_VERSION: u64 = 5;
 
 #[cfg(test)]

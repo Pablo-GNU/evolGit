@@ -611,6 +611,63 @@ fn stage_actions_and_refusals_return_the_index_of_the_selected_worktree() {
 }
 
 #[test]
+fn discard_protocol_5_requires_the_preview_for_this_selection_and_reports_actual_effects() {
+    let fixture = fixture();
+    let dir = &fixture.main;
+    let filename = "-new";
+    fs::write(dir.join(filename), b"new file\n").unwrap();
+    let mut agent = Agent::spawn();
+    assert_eq!(agent.result("hello", json!({}))["protocolVersion"], 5);
+    let opened = agent.result("open_repository", json!({"path": path_str(dir)}));
+    let mut params = json!({
+        "repositoryId": opened["id"],
+        "worktreePathRaw": opened["root"]["raw"],
+        "selection": {"scope": {"kind": "file", "pathRaw": base64::encode(filename.as_bytes())}}
+    });
+    let before = fs::read(dir.join(".git/index")).unwrap();
+    let preview = agent.result("worktree_discard_preview", params.clone());
+    assert_eq!(preview["steps"], json!([]));
+    assert_eq!(preview["excludedNewFiles"][0]["display"], filename);
+    assert_eq!(
+        preview["recoveryUnavailableReason"],
+        "Discard is unavailable because exact Undo has not been proven on Windows and WSL."
+    );
+    params["selection"]["deleteNewFiles"] = json!(true);
+    let execute = |params: &Value, review: &Value| {
+        let mut params = params.clone();
+        params["review"] = review.clone();
+        params["operationId"] = json!("discard-action");
+        params
+    };
+    let (response, events) =
+        agent.call_with_events("worktree_discard", execute(&params, &preview["review"]));
+    assert_eq!(response["error"]["data"]["code"], "stale_snapshot");
+    assert!(events.is_empty());
+    assert_eq!(fs::read(dir.join(filename)).unwrap(), b"new file\n");
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
+
+    let preview = agent.result("worktree_discard_preview", params.clone());
+    assert_eq!(
+        preview["steps"],
+        json!([{
+            "action": "deleteUntracked", "args": ["--literal-pathspecs", "clean", "-f", "--"],
+            "paths": [{"raw": base64::encode(filename.as_bytes()), "display": filename}],
+        }])
+    );
+    let result = agent.result("worktree_discard", execute(&params, &preview["review"]));
+    assert_eq!(
+        result,
+        json!({"effects": [{
+            "path": {"raw": base64::encode(filename.as_bytes()), "display": filename},
+            "indexChanged": false, "worktreeChanged": true,
+        }]})
+    );
+    assert!(!dir.join(filename).exists());
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
+    assert_eq!(agent.finish().code(), Some(0));
+}
+
+#[test]
 fn control_bytes_at_the_raw_diff_limit_fit_the_agent_response() {
     const RAW_LIMIT: usize = 1024 * 1024;
     let fixture = fixture();

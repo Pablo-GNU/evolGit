@@ -164,7 +164,7 @@ impl RepositoryService {
 // Git can lose the race for the index lock after our wait. Match its C-locale
 // diagnostic for this index, not just "File exists" or the lock's presence
 // (the other writer can release it before we handle the result).
-fn index_lock_collision(error: &GitError, lock_path: &Path) -> bool {
+pub(super) fn index_lock_collision(error: &GitError, lock_path: &Path) -> bool {
     let GitError::CommandFailed { stderr, .. } = error else {
         return false;
     };

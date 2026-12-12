@@ -23,6 +23,7 @@ use std::{
 use evolgit_agent_client::{AgentClient, AgentState, Launcher, RepositoryHandle};
 use evolgit_wire::{
     diff::{DiffContentDto, DiffSideDto},
+    discard::{DiscardActionDto, DiscardScopeDto, DiscardSelectionDto},
     dto::{BranchHeadDto, GitDto},
     stage::{StageDirectionDto, StageScopeDto},
 };
@@ -250,13 +251,58 @@ fn full_round_trip_against_the_real_agent() {
     assert_eq!(attempts, vec![(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]);
     assert_eq!(fs::read(&lock).unwrap(), b"other Git operation");
     assert_eq!(fs::read(repo.join(".git/index")).unwrap(), before);
-    fs::remove_file(lock).unwrap();
+    fs::remove_file(&lock).unwrap();
     let refreshed = client
         .wait_stage(stage(), |_| panic!("the lock is free"))
         .unwrap();
     assert_eq!(refreshed.groups.staged[0].path, *file);
     assert!(refreshed.groups.untracked.is_empty());
     assert_eq!(fs::read(repo.join("new.txt")).unwrap(), b"new\n");
+
+    let selection = DiscardSelectionDto {
+        scope: DiscardScopeDto::File {
+            path_raw: file.raw.clone(),
+        },
+        delete_new_files: true,
+    };
+    let preview = client
+        .worktree_discard_preview(&opened.handle, raw, &selection)
+        .unwrap();
+    assert_eq!(preview.steps[0].action, DiscardActionDto::DeleteStagedNew);
+    let start = || {
+        client
+            .start_discard(
+                &opened.handle,
+                raw,
+                &selection,
+                &preview.review,
+                "discard-file",
+            )
+            .unwrap()
+    };
+    fs::write(&lock, b"other Git operation").unwrap();
+    let before = fs::read(repo.join(".git/index")).unwrap();
+    attempts.clear();
+    let error = client
+        .wait_discard(start(), |event| {
+            assert_eq!(event.path, lock.to_str().unwrap());
+            attempts.push((event.attempt, event.max));
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "index_locked");
+    assert_eq!(attempts, [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]);
+    assert_eq!(fs::read(&lock).unwrap(), b"other Git operation");
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), before);
+    assert_eq!(fs::read(repo.join("new.txt")).unwrap(), b"new\n");
+    fs::remove_file(lock).unwrap();
+    let result = client
+        .wait_discard(start(), |_| panic!("the lock is free"))
+        .unwrap();
+    assert!(result.failure.is_none());
+    assert_eq!(&result.effects[0].path, file);
+    assert_eq!(result.effects[0].index_changed, Some(true));
+    assert_eq!(result.effects[0].worktree_changed, Some(true));
+    assert!(!repo.join("new.txt").exists());
 
     client.close_repository(&opened.handle).unwrap();
     // Core errors keep the slice 1 codes and do not take the process down.

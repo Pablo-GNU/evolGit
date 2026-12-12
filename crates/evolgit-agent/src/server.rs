@@ -76,6 +76,7 @@ impl Handler for AgentHandler {
             "list_worktrees" => self.repositories.list_worktrees(params),
             "worktree_status" => self.repositories.worktree_status(params),
             "worktree_diff" => self.repositories.worktree_diff(params),
+            "worktree_discard_preview" => self.repositories.discard_preview(params),
             "close_repository" => self.repositories.close_repository(params),
             "commit_context" => self.repositories.commit_context(params),
             "commit_preview" => self.repositories.commit_preview(params),
@@ -91,6 +92,7 @@ impl Handler for AgentHandler {
         match method {
             "commit" => Some(self.repositories.start_commit(params.clone())),
             "worktree_stage" => Some(self.repositories.start_stage(params.clone())),
+            "worktree_discard" => Some(self.repositories.start_discard(params.clone())),
             "clone" => Some(self.clones.start_clone(params.clone())),
             _ => None,
         }
