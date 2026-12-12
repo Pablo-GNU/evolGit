@@ -21,16 +21,67 @@ const until = async (ev, predicate, ...args) => {
   throw new Error(`timed out waiting for ${predicate}`);
 };
 const click = (ev, selector) => ev((s) => document.querySelector(s).click(), selector);
-const open = async (ev, path) => {
+// Open is a dialog from slice 4 on: its Path field is checked while typing and its button waits for a ready answer.
+const openDialog = async (ev) => {
+  await click(ev, "#open-repository");
+  await until(ev, () => document.querySelector("#open-repository-dialog")?.open);
+};
+const openPath = async (ev, path) => {
+  await openDialog(ev);
   await ev((p) => {
-    document.querySelector("#repo-path").value = p;
-    document.querySelector(".path-form").requestSubmit();
+    const field = document.querySelector("#open-path");
+    field.value = p;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   }, path);
+  await until(ev, () => !document.querySelector("#open-submit").disabled);
+  await click(ev, "#open-submit");
+};
+const open = async (ev, path) => {
+  await openPath(ev, path);
   // "Opened" is announced with the status; the commit trigger arrives after the commit context. It is replaced by the
   // error banner, or silently by the location note when that note already explains why a WSL path cannot commit.
   await until(ev, () => (document.querySelector("#status")?.textContent.startsWith("Opened")
     && (!document.querySelector("#commit-trigger")?.hidden || document.querySelector("[data-banner]")))
     || document.querySelector(".banner.error"));
+};
+// Open dialog with a path entered (or none): the validation line has answered once it shows anything.
+const openState = async (ev, path) => {
+  await openDialog(ev);
+  if (path !== undefined) {
+    await ev((p) => {
+      const field = document.querySelector("#open-path");
+      field.value = p;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, path);
+  }
+  await until(ev, () => document.querySelector("#open-validation").textContent.trim() !== "");
+};
+// A Recent row opens its repository without a check, so a row that is no longer a repository ends in the error banner.
+const openRecent = async (ev, name) => {
+  await openDialog(ev);
+  await ev((n) => [...document.querySelectorAll("#recent-repositories button")]
+    .find((button) => button.querySelector("strong").textContent === n).click(), name);
+  await until(ev, () => document.querySelector(".banner.error"));
+};
+// Clone is its own dialog (slice 4 T10): its URL and its destination are checked while they are typed.
+const cloneDialog = async (ev) => {
+  await click(ev, "#clone-repository");
+  await until(ev, () => document.querySelector("#clone-repository-dialog")?.open);
+};
+const cloneField = async (ev, selector, text) => {
+  await ev((s, t) => {
+    const field = document.querySelector(s);
+    field.value = t;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }, selector, text);
+  await until(ev, () => document.querySelector("#clone-validation").textContent.trim() !== "");
+};
+// A source and a destination the dialog accepts, ready to clone.
+const cloneReady = async (ev, source, destination) => {
+  await cloneDialog(ev);
+  await cloneField(ev, "#clone-url", source);
+  await cloneField(ev, "#clone-path", destination);
+  await until(ev, () => !document.querySelector("#clone-submit").disabled);
 };
 // Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
 const environments = async (ev) => {
@@ -74,16 +125,152 @@ const scenarios = [
   ["repository /demo/main (Linux)", "", async (ev) => { await open(ev, "/demo/main"); }],
   ["repository C:\\demo\\main (Windows)", "", async (ev) => { await open(ev, "C:\\demo\\main"); }],
   ["repository conflicts", "", async (ev) => { await open(ev, "/demo/conflict"); }],
-  ["error banner", "", async (ev) => { await open(ev, "/demo/errors/agent_failed"); }],
+  ["error banner from a Recent row that is no longer a repository", "", async (ev) => { await openRecent(ev, "evolgit"); }],
   ["repository served by the Debian agent (WSL · Debian)", "", async (ev) => { await open(ev, "/demo/wsl"); }],
-  ["WSL note with Enable in Settings", "", async (ev) => { await open(ev, "/demo/wsl-unc"); }],
-  ["Settings opened from the note", "", async (ev) => {
-    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+  ["repository strip with several open repositories and their close buttons", "", async (ev) => {
+    // `open()` returns as soon as a repository reads; each tab is awaited until it is read, so the next Open is not
+    // refused while the previous repository is still opening (S13).
+    for (const [path, name] of [["/demo/main", "main"], ["/demo/clean", "clean"], ["/demo/conflict", "conflict"], ["/demo/wsl", "repo"]]) {
+      const before = await ev(() => document.querySelectorAll("#repo-tabs [role=tab]").length);
+      await open(ev, path);
+      await until(ev, (n, wanted) => document.querySelectorAll("#repo-tabs [role=tab]").length === n
+        && document.querySelector("#status")?.textContent.startsWith(`Opened ${wanted}.`), before + 1, name);
+    }
+  }],
+  ["close confirmation with the changed files and paused merge lines", "", async (ev) => {
+    await open(ev, "/demo/main");
+    await click(ev, "#repo-close-0");
+    await until(ev, () => document.querySelector("#close-repository-dialog")?.open
+      && !document.querySelector("#close-repository-files").hidden
+      && !document.querySelector("#close-repository-merge").hidden);
+  }],
+  ["close confirmation with the unsaved commit message line", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-cancel");
+    await until(ev, () => document.querySelector("#commit-composer").open === false);
+    await click(ev, "#repo-close-0");
+    await until(ev, () => document.querySelector("#close-repository-dialog")?.open
+      && !document.querySelector("#close-repository-draft").hidden);
+  }],
+  ["close confirmation of a tab with no changes", "", async (ev) => {
+    await open(ev, "/demo/clean");
+    await click(ev, "#repo-close-0");
+    await until(ev, () => document.querySelector("#close-repository-dialog")?.open);
+  }],
+  ["Open dialog, the Recent list with a distribution that is not enabled", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Debian");
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));
+    await click(ev, "#close-settings"); await until(ev, () => !document.querySelector("#settings").open);
+    await openDialog(ev);
+    await until(ev, () => document.querySelector("#open-repository-dialog").open && document.querySelector("#recent-repositories li"));
+  }],
+  ["Open dialog, Enable in Settings from a distribution that is not enabled", "", async (ev) => {
+    // Ubuntu-24.04 is off in the mock, as a distribution the user has not enabled is.
+    await openDialog(ev);
+    await ev(() => {
+      const field = document.querySelector("#open-path");
+      field.value = "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until(ev, () => document.querySelector("#open-validation .acquire-link"));
+  }],
+  ["Settings opened from the Open dialog's Enable in Settings", "", async (ev) => {
+    await openDialog(ev);
+    await ev(() => {
+      const field = document.querySelector("#open-path");
+      field.value = "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until(ev, () => document.querySelector("#open-validation .acquire-link"));
+    await click(ev, "#open-validation .acquire-link");
     await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li"));
   }],
   ["Settings, WSL distributions listed (Windows host)", "", async (ev) => { await environments(ev); }],
-  ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {
-    await environments(ev); await click(ev, "#wsl-show-tool");
+  // Every state of the Open dialog's Location, as the board draws them (slice 4 T9).
+  ["Open dialog, nothing entered", "", async (ev) => { await openState(ev); }],
+  ["Open dialog, ready to open", "", async (ev) => { await openState(ev, "/demo/main"); }],
+  ["Open dialog, already open (Go to tab)", "", async (ev) => {
+    await open(ev, "/demo/main"); await openState(ev, "/demo/main");
+  }],
+  ["Open dialog, subfolder of a repository", "", async (ev) => { await openState(ev, "/demo/main/src"); }],
+  ["Open dialog, a linked worktree's folder", "", async (ev) => { await openState(ev, "/demo/worktree"); }],
+  ["Open dialog, not a Git repository", "", async (ev) => { await openState(ev, "/demo/errors/agent_failed"); }],
+  ["Open dialog, a folder that is not there", "", async (ev) => { await openState(ev, "/demo/missing"); }],
+  ["Open dialog, the slow Windows mount note", "", async (ev) => { await openState(ev, "/mnt/c/Users/user/evolgit"); }],
+  // Every state of the Clone dialog, as the board draws them (slice 4 T10).
+  ["Clone dialog, nothing entered", "", async (ev) => { await cloneDialog(ev); }],
+  ["Clone dialog, a source URL and a destination it can use", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/ok/sample.git", "C:\\dev\\clone-target");
+  }],
+  ["Clone dialog, an unencrypted HTTP source", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "http://git.example.test/ok/sample.git");
+    await cloneField(ev, "#clone-path", "C:\\dev\\clone-target");
+  }],
+  ["Clone dialog, a source URL it cannot read", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "not a repository URL");
+  }],
+  ["Clone dialog, a destination that already has a repository", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "https://git.example.test/ok/sample.git");
+    await cloneField(ev, "#clone-path", "C:\\demo\\main");
+  }],
+  ["Clone dialog, Already cloned here (the destination holds that clone)", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/owner/cloned.git", "/demo/cloned");
+    await until(ev, () => document.querySelector("#clone-validation").textContent.includes("Already cloned here")
+      && document.querySelector("#clone-submit").textContent === "Open");
+  }],
+  ["Clone dialog, a destination in a distribution that is not enabled", "", async (ev) => {
+    await cloneDialog(ev);
+    await cloneField(ev, "#clone-url", "https://git.example.test/ok/sample.git");
+    await cloneField(ev, "#clone-path", "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\sample");
+  }],
+  ["Clone dialog, cloning with Stop", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/slow/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => !document.querySelector("#clone-stop").hidden && document.querySelector("#clone-milestone").textContent !== "");
+  }],
+  ["Clone dialog, a failed clone with Try again", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/notfound/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-submit").textContent === "Try again"
+      && document.querySelector("#clone-result").textContent.trim() !== "");
+  }],
+  ["Clone dialog, a network failure with Try again", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/network/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-submit").textContent === "Try again"
+      && document.querySelector("#clone-result").textContent.includes("Network unreachable"));
+  }],
+  ["Clone dialog, a stopped clone", "", async (ev) => {
+    await cloneReady(ev, "https://git.example.test/slow/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => !document.querySelector("#clone-stop").hidden);
+    await click(ev, "#clone-stop");
+    await until(ev, () => document.querySelector("#clone-result").textContent.trim() !== "" && document.querySelector("#clone-stop").hidden);
+  }],
+  ["Clone dialog, a host key the environment does not know", "", async (ev) => {
+    await cloneReady(ev, "ssh://git@git.example.test:2222/hostkey/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-host-key-dialog")?.matches(":modal"));
+  }],
+  ["Clone dialog, a changed host key that cannot be accepted", "", async (ev) => {
+    await cloneReady(ev, "ssh://git@git.example.test:2222/changedkey/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-host-key-dialog")?.matches(":modal"));
+  }],
+  ["Clone dialog, a host key whose known_hosts cannot be written", "", async (ev) => {
+    await cloneReady(ev, "ssh://git@readonly.example.invalid:2222/keywrite/sample.git", "/demo/axe-clone");
+    await click(ev, "#clone-submit");
+    await until(ev, () => document.querySelector("#clone-host-key-dialog")?.matches(":modal"));
+    // The pointer guard opens with the dialog; a keyboard activation after the guard writes and fails.
+    await new Promise((r) => setTimeout(r, 700));
+    await ev(() => document.querySelector("#clone-host-key-accept").click());
+    await until(ev, () => document.querySelector("#clone-result").textContent.includes("could not be saved"));
+  }],
+  ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {    await environments(ev); await click(ev, "#wsl-show-tool");
     await rowHas(ev, "docker-desktop", "Managed by Docker Desktop");
   }],
   ["rescanning", "", async (ev) => {
@@ -149,13 +336,23 @@ const scenarios = [
     await environments(ev); await toggle(ev, "Debian");
     await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));
   }],
-  ["note after enabling from the note", "", async (ev) => {
-    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+  ["Open dialog after its Enable in Settings link enabled the distribution", "", async (ev) => {
+    await openDialog(ev);
+    await ev(() => {
+      const field = document.querySelector("#open-path");
+      field.value = "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until(ev, () => document.querySelector("#open-validation .acquire-link"));
+    await click(ev, "#open-validation .acquire-link");
     await until(ev, () => document.querySelector("#wsl-list li"));
     await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev); await settled(ev);
     await rowHas(ev, "Ubuntu-24.04", "Git: Found");
     await click(ev, "#close-settings");
-    await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
+    await until(ev, () => !document.querySelector("#settings").open);
+    await openDialog(ev);
+    await until(ev, () => [...document.querySelectorAll("#open-environment option")]
+      .find((option) => option.value === "Ubuntu-24.04" && !option.disabled && option.textContent === "WSL · Ubuntu-24.04"));
   }],
   ["commit composer open, nothing typed (blocked on the subject)", "", async (ev) => { await composer(ev, "/demo/main"); }],
   ["commit composer, a refused commit shows its banner (empty subject)", "", async (ev) => {
@@ -172,7 +369,7 @@ const scenarios = [
     await composer(ev, "/demo/main");
     await typeInto(ev, "#commit-message", "fix: round course progress");
     await typeInto(ev, "#commit-body", "Keep fractional values until rendering.");
-    await typeInto(ev, "#commit-coauthor", "Example User <user@example.invalid>");
+    await typeInto(ev, "#commit-coauthor", "Example User <user@example.test>");
     await click(ev, "#commit-add-coauthor");
     await typeInto(ev, "#commit-message", "x".repeat(80));
     await click(ev, "#commit-command-details summary");

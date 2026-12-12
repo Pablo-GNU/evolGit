@@ -7,8 +7,8 @@ it("starts empty, with every option at the board's default, and keeps one draft 
     subject: "", body: "", coAuthors: [], coAuthorInput: "", amend: null, reword: false, resetAuthor: false, skip: false,
     skipConfirmed: false, confirming: "", signOff: false, signing: "follow", allowEmpty: false, advanced: false,
   });
-  drafts.set("repo-1", { ...emptyDraft(), subject: "Fix the parser", body: "Why.", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Bo", signOff: true });
-  expect(drafts.get("repo-1")).toMatchObject({ subject: "Fix the parser", body: "Why.", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Bo", signOff: true });
+  drafts.set("repo-1", { ...emptyDraft(), subject: "Fix the parser", body: "Why.", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Other", signOff: true });
+  expect(drafts.get("repo-1")).toMatchObject({ subject: "Fix the parser", body: "Why.", coAuthors: ["Example User <a@b.c>"], coAuthorInput: "Other", signOff: true });
   expect(drafts.get("repo-2")).toEqual(emptyDraft());
   expect(createDraftStore().get("repo-1")).toEqual(emptyDraft());
 });

@@ -1,6 +1,9 @@
-import { expect, it } from "vitest";
-import { mockIpcClient as mock } from "./mock";
+import { beforeEach, expect, it } from "vitest";
+import { mockIpcClient as mock, resetMockIpc } from "./mock";
 import type { CommitEventDto, CommitPlanDto } from "./types";
+
+// Each test opens its own tabs: a repository keeps the tab and the state of the first open.
+beforeEach(resetMockIpc);
 
 async function opened(path: string) {
   const repository = await mock.openRepository(path);

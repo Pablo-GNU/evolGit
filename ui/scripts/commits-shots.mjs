@@ -63,7 +63,7 @@ const draftIn = () => {
   const set = (selector, value) => { const f = document.querySelector(selector); f.value = value; f.dispatchEvent(new Event("input", { bubbles: true })); };
   set("#commit-message", "fix: round course progress");
   set("#commit-body", "Keep fractional values until rendering.");
-  set("#commit-coauthor", "Example User <user@example.invalid>");
+  set("#commit-coauthor", "Example User <user@example.test>");
   document.querySelector("#commit-add-coauthor").click();
 };
 
@@ -218,7 +218,16 @@ await inChrome(async ({ open, size, ev, call }) => {
           async load({ path, tab, demo = [], settings }) {
             if (app) {
               await open(resolve("ui/dist-mock/index.html"), `?theme=${theme}`);
-              await ev((p) => { document.querySelector("#repo-path").value = p; document.querySelector(".path-form").requestSubmit(); }, path);
+              // Open is a dialog from slice 4 on: its Path field is checked while typing, then its button opens.
+              await click("#open-repository");
+              await until(() => document.querySelector("#open-repository-dialog")?.open);
+              await ev((p) => {
+                const field = document.querySelector("#open-path");
+                field.value = p;
+                field.dispatchEvent(new Event("input", { bubbles: true }));
+              }, path);
+              await until(() => !document.querySelector("#open-submit").disabled);
+              await click("#open-submit");
               await until(() => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, 6000);
               await wait(200);
               if (settings) {

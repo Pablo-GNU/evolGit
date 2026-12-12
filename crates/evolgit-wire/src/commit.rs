@@ -10,8 +10,7 @@ use evolgit_core::{
 use evolgit_git::{
     path::GitPath,
     runner::{GpgFormat, SigningConfig, TipCommit},
-    CoAuthor, CommitMode, CommitPlan, OutputChunk, OutputStream, PlanError, RetainedOutput,
-    Signing,
+    CoAuthor, CommitMode, CommitPlan, OutputChunk, PlanError, RetainedOutput, Signing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +18,10 @@ use crate::{
     dto::{BranchDto, BranchHeadDto, FileChangeDto, PathDto},
     error::IpcError,
     input::{MAX_COMMIT_MESSAGE_BYTES, MAX_CO_AUTHORS, MAX_CO_AUTHOR_BYTES},
+    output::StreamedOutputDto,
 };
+
+pub use crate::output::{OutputStreamDto, MAX_STREAMED_OUTPUT_BYTES};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -289,13 +291,6 @@ pub struct CommitStartedDto {
     pub operation_id: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OutputStreamDto {
-    Stdout,
-    Stderr,
-}
-
 /// One message of a running commit, in order. `Finished` is always the last.
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -543,21 +538,10 @@ impl From<&SnapshotDrift> for SnapshotDriftDto {
     }
 }
 
-/// Most bytes of output text streamed per commit (as sent, not as read); the rest is dropped (the retained
-/// tail of a failed commit still has the end).
-pub const MAX_STREAMED_OUTPUT_BYTES: usize = 1024 * 1024;
-
-/// Turns the runner's chunks into events: whole characters only (a character
-/// split between two reads is held until its end arrives), numbered in order,
+/// The commit's view of the shared streamed-output relay
+/// ([`crate::output::OutputRelay`]): whole characters only, numbered in order,
 /// and capped.
-pub struct OutputRelay {
-    cap: usize,
-    sent: usize,
-    seq: u64,
-    capped: bool,
-    /// An incomplete character at the end of each stream so far.
-    pending: [Vec<u8>; 2],
-}
+pub struct OutputRelay(crate::output::OutputRelay);
 
 impl Default for OutputRelay {
     fn default() -> Self {
@@ -567,17 +551,11 @@ impl Default for OutputRelay {
 
 impl OutputRelay {
     pub fn new() -> Self {
-        Self::with_cap(MAX_STREAMED_OUTPUT_BYTES)
+        Self(crate::output::OutputRelay::new())
     }
 
     pub fn with_cap(cap: usize) -> Self {
-        Self {
-            cap,
-            sent: 0,
-            seq: 0,
-            capped: false,
-            pending: [Vec::new(), Vec::new()],
-        }
+        Self(crate::output::OutputRelay::with_cap(cap))
     }
 
     /// The events one [`CommitEvent`] of the core stands for.
@@ -595,95 +573,20 @@ impl OutputRelay {
     }
 
     pub fn push(&mut self, chunk: OutputChunk) -> Vec<CommitEventDto> {
-        if self.capped {
-            return Vec::new();
-        }
-        let slot = Self::slot(chunk.stream);
-        let mut bytes = std::mem::take(&mut self.pending[slot]);
-        bytes.extend_from_slice(&chunk.bytes);
-        let (text, rest) = split_text(&bytes);
-        self.pending[slot] = rest;
-        let mut events = Vec::new();
-        self.output(&mut events, chunk.stream, text);
-        events
+        self.0.push(chunk).into_iter().map(Into::into).collect()
     }
 
     /// The characters still held when the process ended, which will never be completed.
     pub fn finish(&mut self) -> Vec<CommitEventDto> {
-        let mut events = Vec::new();
-        for stream in [OutputStream::Stdout, OutputStream::Stderr] {
-            let bytes = std::mem::take(&mut self.pending[Self::slot(stream)]);
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            self.output(&mut events, stream, text);
-        }
-        events
-    }
-
-    fn slot(stream: OutputStream) -> usize {
-        match stream {
-            OutputStream::Stdout => 0,
-            OutputStream::Stderr => 1,
-        }
-    }
-
-    /// Sends `text` as far as the cap allows. The cap counts the bytes of the text sent (a
-    /// replacement character is 3), cut at a character boundary.
-    fn output(&mut self, events: &mut Vec<CommitEventDto>, stream: OutputStream, mut text: String) {
-        if self.capped || text.is_empty() {
-            return;
-        }
-        let room = self.cap - self.sent;
-        if text.len() > room {
-            let mut end = room;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.truncate(end);
-            self.capped = true;
-            self.pending = [Vec::new(), Vec::new()];
-        }
-        self.sent += text.len();
-        if !text.is_empty() {
-            events.push(CommitEventDto::Output {
-                seq: self.seq,
-                stream: match stream {
-                    OutputStream::Stdout => OutputStreamDto::Stdout,
-                    OutputStream::Stderr => OutputStreamDto::Stderr,
-                },
-                text,
-            });
-            self.seq += 1;
-        }
-        if self.capped {
-            events.push(CommitEventDto::OutputCapped {
-                limit_bytes: self.cap,
-            });
-        }
+        self.0.finish().into_iter().map(Into::into).collect()
     }
 }
 
-/// The text of `bytes` (invalid sequences become U+FFFD) and an incomplete
-/// character at its end, if any.
-fn split_text(bytes: &[u8]) -> (String, Vec<u8>) {
-    let mut text = String::new();
-    let mut rest = bytes;
-    loop {
-        match std::str::from_utf8(rest) {
-            Ok(valid) => {
-                text.push_str(valid);
-                return (text, Vec::new());
-            }
-            Err(error) => {
-                let (valid, after) = rest.split_at(error.valid_up_to());
-                text.push_str(&String::from_utf8_lossy(valid));
-                match error.error_len() {
-                    Some(length) => {
-                        text.push('\u{fffd}');
-                        rest = &after[length..];
-                    }
-                    None => return (text, after.to_vec()),
-                }
-            }
+impl From<StreamedOutputDto> for CommitEventDto {
+    fn from(event: StreamedOutputDto) -> Self {
+        match event {
+            StreamedOutputDto::Output { seq, stream, text } => Self::Output { seq, stream, text },
+            StreamedOutputDto::OutputCapped { limit_bytes } => Self::OutputCapped { limit_bytes },
         }
     }
 }

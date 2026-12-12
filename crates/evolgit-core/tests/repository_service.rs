@@ -1,7 +1,7 @@
 mod common;
 
 use common::{git, git_output, linked, TempDir};
-use evolgit_core::{CoreError, RepositoryKind, RepositoryService};
+use evolgit_core::{CoreError, LocationCheck, RepositoryKind, RepositoryService};
 use evolgit_git::{
     path::GitPath,
     status::{AheadBehind, BranchHead, ChangeKind, ConflictKind},
@@ -209,6 +209,101 @@ fn rejects_an_unrelated_checkout_created_at_a_deleted_worktree_path() {
         }
     );
     assert_eq!(file_snapshot(&topic), before);
+}
+
+#[test]
+fn a_location_check_answers_what_open_would_do_and_writes_nothing() {
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    let nested = main.join("nested dir");
+    fs::create_dir(&nested).unwrap();
+    let topic = linked(&main, "topic");
+    let topic_nested = topic.join("nested dir");
+    fs::create_dir(&topic_nested).unwrap();
+    git(temp.path(), &["init", "--template=", "--bare", "bare.git"]);
+    let bare = temp.path().join("bare.git");
+    let service = RepositoryService::new();
+    let before = file_snapshot(temp.path());
+
+    // The repository's own folder: Open registers it.
+    let LocationCheck::Repository(root) = service.check_location(text(&main)).unwrap() else {
+        panic!("the main checkout is a repository folder")
+    };
+    assert!(!root.is_linked_worktree);
+    assert_git_path(&root.root, &main);
+    assert_git_path(&root.common_dir, &main.join(".git"));
+
+    // A folder below it resolves to the toplevel, and a trailing separator
+    // still names the folder itself.
+    let LocationCheck::Subfolder(from_subfolder) = service.check_location(text(&nested)).unwrap()
+    else {
+        panic!("a folder below the main checkout is a subfolder")
+    };
+    assert_git_path(&from_subfolder.root, &main);
+    assert!(matches!(
+        service.check_location(text(&main.join(""))).unwrap(),
+        LocationCheck::Repository(_)
+    ));
+
+    // A linked worktree's own folder is its root, not the main checkout's.
+    let LocationCheck::Repository(worktree) = service.check_location(text(&topic)).unwrap() else {
+        panic!("a linked worktree folder is a repository folder")
+    };
+    assert!(worktree.is_linked_worktree);
+    assert_git_path(&worktree.root, &topic);
+    assert_git_path(&worktree.common_dir, &main.join(".git"));
+    let LocationCheck::Subfolder(inside) = service.check_location(text(&topic_nested)).unwrap()
+    else {
+        panic!("a folder inside a linked worktree is a subfolder")
+    };
+    assert_git_path(&inside.root, &topic);
+
+    // A bare repository is its own root.
+    let LocationCheck::Repository(bare_repo) = service.check_location(text(&bare)).unwrap() else {
+        panic!("a bare repository is a repository folder")
+    };
+    assert_eq!(bare_repo.kind, RepositoryKind::Bare);
+    assert_eq!(bare_repo.root, bare_repo.common_dir);
+    assert_git_path(&bare_repo.root, &bare);
+
+    // A folder that is not a repository, a file, and a folder that is not there.
+    assert_eq!(
+        service.check_location(text(temp.path())).unwrap(),
+        LocationCheck::NotARepository
+    );
+    assert_eq!(
+        service
+            .check_location(text(&main.join("tracked.txt")))
+            .unwrap(),
+        LocationCheck::NotARepository
+    );
+    assert_eq!(
+        service
+            .check_location(text(&main.join("not there")))
+            .unwrap(),
+        LocationCheck::Missing
+    );
+
+    // A malformed path is the same error `open_repository` reports, and Git's own
+    // failures (a missing executable here) are not turned into a state.
+    assert!(matches!(
+        service.check_location("relative/path"),
+        Err(CoreError::InvalidPath { .. })
+    ));
+    let program = temp.path().join("not-a-git-executable");
+    let missing_git =
+        RepositoryService::with_runner(GitRunner::new().with_program(program.clone()));
+    assert_eq!(
+        missing_git.check_location(text(&main)).unwrap_err(),
+        CoreError::GitMissing { program }
+    );
+
+    // Checking is read-only, and it registers nothing: the same answer twice.
+    assert!(matches!(
+        service.check_location(text(&topic)).unwrap(),
+        LocationCheck::Repository(_)
+    ));
+    assert_eq!(file_snapshot(temp.path()), before);
 }
 
 #[cfg(unix)]

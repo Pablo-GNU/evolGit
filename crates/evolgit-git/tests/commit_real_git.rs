@@ -120,7 +120,7 @@ fn git_text(cwd: &Path, args: &[&str]) -> String {
         .to_owned()
 }
 
-/// A repository with one commit by Example User. The configuration is local so that
+/// A repository with one commit by the example user. The configuration is local so that
 /// the developer's global Git configuration cannot change the outcome.
 fn committed_repo(root: &Path) -> PathBuf {
     git(root, &["init", "--template=", "-b", "main", "main repo"]);
@@ -262,8 +262,8 @@ fn co_authors_and_sign_off_become_trailers() {
         message: "subject\n\nbody".into(),
         sign_off: true,
         co_authors: vec![
-            co_author("Example User", "user@example.invalid"),
-            co_author("Other User: QA", "other@example.invalid"),
+            co_author("Co-author User", "coauthor@example.invalid"),
+            co_author("Other Usér: QA", "othér@example.invalid"),
         ],
         ..CommitPlan::default()
     };
@@ -282,8 +282,8 @@ fn co_authors_and_sign_off_become_trailers() {
     assert_eq!(
         lines,
         [
-            "Co-authored-by: Example User <user@example.invalid>",
-            "Co-authored-by: Other User: QA <other@example.invalid>",
+            "Co-authored-by: Co-author User <coauthor@example.invalid>",
+            "Co-authored-by: Other Usér: QA <othér@example.invalid>",
             "Signed-off-by: Example User <user@example.invalid>",
         ]
     );
@@ -296,7 +296,7 @@ fn co_authors_are_trailers_even_when_the_message_starts_with_blank_lines() {
     stage(&repo, "one.txt", "1\n");
     let plan = CommitPlan {
         message: "\n\nFix: crash".into(),
-        co_authors: vec![co_author("Example User", "user@example.invalid")],
+        co_authors: vec![co_author("Co-author User", "coauthor@example.invalid")],
         ..CommitPlan::default()
     };
     assert_eq!(run(&repo, &plan).status, CommitStatus::Committed);
@@ -310,14 +310,14 @@ fn co_authors_are_trailers_even_when_the_message_starts_with_blank_lines() {
                 "--format=%(trailers:key=Co-authored-by,valueonly)"
             ]
         ),
-        "Example User <user@example.invalid>"
+        "Co-author User <coauthor@example.invalid>"
     );
 }
 
 #[test]
 fn co_authors_are_stored_once_whatever_the_trailer_configuration() {
-    let example = "Co-authored-by: Example User <user@example.invalid>";
-    let grace = "Co-authored-by: Other User <other@example.invalid>";
+    let example_trailer = "Co-authored-by: Co-author User <coauthor@example.invalid>";
+    let other_trailer = "Co-authored-by: Review User <reviewer@example.invalid>";
     let configurations: [&[(&str, &str)]; 4] = [
         &[
             ("trailer.cab.key", "Co-authored-by"),
@@ -344,20 +344,20 @@ fn co_authors_are_stored_once_whatever_the_trailer_configuration() {
         let plan = CommitPlan {
             sign_off: true,
             co_authors: vec![
-                co_author("Example User", "user@example.invalid"),
-                co_author("Other User", "other@example.invalid"),
+                co_author("Co-author User", "coauthor@example.invalid"),
+                co_author("Review User", "reviewer@example.invalid"),
             ],
             ..plan("subject\n\nbody")
         };
         assert_eq!(run(&repo, &plan).status, CommitStatus::Committed);
         let message = stored_message(&repo);
         assert_eq!(
-            message.matches(example).count(),
+            message.matches(example_trailer).count(),
             1,
             "{configuration:?}: {message}"
         );
         assert_eq!(
-            message.matches(grace).count(),
+            message.matches(other_trailer).count(),
             1,
             "{configuration:?}: {message}"
         );

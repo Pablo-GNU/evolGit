@@ -1,0 +1,79 @@
+[
+  {
+    "event": "output",
+    "seq": 0,
+    "stream": "stdout",
+    "text": "Cloning into 'parser'...\n"
+  },
+  {
+    "done": 120,
+    "event": "phase",
+    "percent": 100,
+    "phase": "counting",
+    "total": 120
+  },
+  {
+    "done": 42,
+    "event": "phase",
+    "percent": 42,
+    "phase": "receiving",
+    "total": 100
+  },
+  {
+    "event": "phase",
+    "percent": 0,
+    "phase": "resolvingDeltas"
+  },
+  {
+    "done": 9,
+    "event": "phase",
+    "percent": 100,
+    "phase": "updatingFiles",
+    "total": 9
+  },
+  {
+    "event": "output",
+    "seq": 1,
+    "stream": "stderr",
+    "text": "remote: Enumerating objects: more than the cap "
+  },
+  {
+    "event": "outputCapped",
+    "limitBytes": 72
+  },
+  {
+    "event": "finished",
+    "result": {
+      "destination": {
+        "display": "/home/user/dev/parser",
+        "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2Vy"
+      },
+      "outcome": "cloned",
+      "repository": {
+        "commonDir": {
+          "display": "/home/user/dev/parser/.git",
+          "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2VyLy5naXQ="
+        },
+        "environment": {
+          "kind": "native"
+        },
+        "git": {
+          "supportsPathFormatAbsolute": true,
+          "supportsWorktreeListZ": true,
+          "version": "git version 2.53.0"
+        },
+        "id": "r4",
+        "isLinkedWorktree": false,
+        "kind": "normal",
+        "location": {
+          "kind": "native"
+        },
+        "root": {
+          "display": "/home/user/dev/parser",
+          "raw": "L2hvbWUvdXNlci9kZXYvcGFyc2Vy"
+        },
+        "warnings": []
+      }
+    }
+  }
+]

@@ -1,23 +1,33 @@
 import {
+  cloneFailureCodes,
   conflictKinds,
   fileChangeKinds,
   ipcErrorCodes,
+  type AcceptHostKeyDto,
   type AgentStatusDto,
   type AheadBehindDto,
   type BranchDto,
   type BranchHeadDto,
+  type CloneEventDto,
+  type CloneFinalDto,
+  type CloneInputsDto,
+  type ClonePlanDto,
+  type CloneStartedDto,
   type CommitContextDto,
   type CommitEventDto,
   type CommitFinalDto,
   type CommitPreviewDto,
   type CommitStartedDto,
+  type DestinationAfterDto,
   type GpgFormatDto,
   type HeadDto,
   type HeadSnapshotDto,
+  type HostKeyReportDto,
   type IdentityDto,
   type OutputTailDto,
   type SigningConfigDto,
   type SnapshotDriftDto,
+  type SshKeyDto,
   type StagedCountsDto,
   type StagedSummaryDto,
   type TipCommitDto,
@@ -30,9 +40,12 @@ import {
   type GroupsDto,
   type InstallAgentDto,
   type IpcError,
+  type LocationCheckDto,
   type LocationDto,
+  type OpenRepositoryDto,
   type PathDto,
   type ReasonDto,
+  type RecentRepositoryDto,
   type RepositoryDto,
   type WarningDto,
   type WorktreeDto,
@@ -122,7 +135,7 @@ const isGit = object<GitDto>({
   supportsWorktreeListZ: boolean,
 });
 
-const isRepository = object<RepositoryDto>({
+const repositoryShape = {
   id: string,
   root: isPath,
   commonDir: isPath,
@@ -132,7 +145,38 @@ const isRepository = object<RepositoryDto>({
   environment: isEnvironment,
   warnings: arrayOf(isWarning),
   git: isGit,
+} satisfies Shape<RepositoryDto>;
+
+const isRepository = object<RepositoryDto>(repositoryShape);
+// The answer of open_repository: the repository's own fields with `outcome` beside them.
+const isOpenRepository = object<OpenRepositoryDto>({
+  ...repositoryShape,
+  outcome: oneOf("opened", "alreadyOpen"),
 });
+
+const isLocationCheckShape = object<LocationCheckDto>({
+  state: oneOf(
+    "ready", "alreadyOpen", "worktree", "subfolder", "notARepository", "missingFolder", "distributionNotEnabled",
+    "alreadyCloned",
+  ),
+  environment: isEnvironment,
+  root: { optional: isPath },
+  repositoryId: { optional: string },
+  worktreeRepositoryRoot: { optional: isPath },
+  destinationNotEmpty: { optional: boolean },
+  warnings: { optional: arrayOf(isWarning) },
+});
+// The state decides what comes with it: a payload cannot claim a root, a tab or a distribution it does not have.
+const findsRepository = (state: LocationCheckDto["state"]): boolean =>
+  state === "ready" || state === "alreadyOpen" || state === "worktree" || state === "subfolder"
+  || state === "alreadyCloned";
+const isLocationCheck: Guard<LocationCheckDto> = (value): value is LocationCheckDto =>
+  isLocationCheckShape(value) &&
+  (value.root !== undefined) === findsRepository(value.state) &&
+  (value.repositoryId !== undefined) === (value.state === "alreadyOpen") &&
+  (value.worktreeRepositoryRoot === undefined || value.state === "worktree") &&
+  (value.destinationNotEmpty === undefined || (value.state === "notARepository" && value.environment.kind === "native")) &&
+  (value.state !== "distributionNotEnabled" || value.environment.kind === "wsl");
 
 const isFailedAgent = object<Extract<AgentStatusDto, { status: "failed" }>>({
   status: oneOf("failed"), code: string, message: string,
@@ -248,6 +292,10 @@ const i32: Guard<number> = (value): value is number =>
 const count: Guard<number> = (value): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+const isRecentRepository = object<RecentRepositoryDto>({
+  name: string, environment: isEnvironment, path: isPath, lastOpenedAt: count,
+});
+
 const isStagedCounts = object<StagedCountsDto>({
   total: count, added: count, modified: count, deleted: count, renamed: count, copied: count, typeChanged: count,
 });
@@ -331,12 +379,107 @@ export const parseCommitEventDto = (value: unknown): CommitEventDto =>
   parse(value, isCommitEvent, "CommitEventDto");
 export const parseRepositoryDto = (value: unknown): RepositoryDto =>
   parse(value, isRepository, "RepositoryDto");
+export const parseOpenRepositoryDto = (value: unknown): OpenRepositoryDto =>
+  parse(value, isOpenRepository, "OpenRepositoryDto");
+export const parseLocationCheckDto = (value: unknown): LocationCheckDto =>
+  parse(value, isLocationCheck, "LocationCheckDto");
+export const parseRecentRepositoryDto = (value: unknown): RecentRepositoryDto =>
+  parse(value, isRecentRepository, "RecentRepositoryDto");
+export const parseRecentRepositoryList = (value: unknown): RecentRepositoryDto[] => {
+  if (!Array.isArray(value)) throw new TypeError("Invalid IPC recent repository list");
+  return Array.from(value, parseRecentRepositoryDto);
+};
 export const parseWorktreeDto = (value: unknown): WorktreeDto =>
   parse(value, isWorktree, "WorktreeDto");
 export const parseWorktreeStatusDto = (value: unknown): WorktreeStatusDto =>
   parse(value, isStatus, "WorktreeStatusDto");
 export const parseIpcError = (value: unknown): IpcError =>
   parse(value, isError, "IpcError");
+
+const isClonePlan = object<ClonePlanDto>({ parent: string, folder: string, url: string });
+const isCloneStarted = object<CloneStartedDto>({ operationId: string });
+
+const isPartialDestination = object<Extract<DestinationAfterDto, { state: "partial" }>>({
+  state: oneOf("partial"), entries: count, cleanupError: string,
+});
+const isOtherDestination = object<Exclude<DestinationAfterDto, { state: "partial" }>>({
+  state: oneOf("nothing", "emptyDirectory", "cloned"),
+});
+const isDestination: Guard<DestinationAfterDto> = (value): value is DestinationAfterDto =>
+  isPartialDestination(value) || isOtherDestination(value);
+
+const isSshKey = object<SshKeyDto>({ keyType: string, fingerprintSha256: string });
+// A port as the URL named it: 1 to 65535, never 0.
+const port: Guard<number> = (value): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffff;
+
+const isHostKeyReport = object<HostKeyReportDto>({
+  host: string,
+  port,
+  user: { optional: string },
+  state: oneOf("known", "unknown", "changed"),
+  keys: arrayOf(isSshKey),
+  environment: isEnvironment,
+  knownHosts: { optional: isPath },
+});
+
+const cloneInputsShape = { plan: isClonePlan, destination: isPath, disk: isDestination } satisfies Shape<CloneInputsDto>;
+
+// The state decides what comes with it: only a finished clone has a repository, and a failure keeps
+// every input of the retry.
+const isCloneFinal: Guard<CloneFinalDto> = (value): value is CloneFinalDto =>
+  object<Extract<CloneFinalDto, { outcome: "cloned" }>>({
+    outcome: oneOf("cloned"), repository: isRepository, destination: isPath,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "hostKeyRequired" | "hostKeyChanged" }>>({
+    outcome: oneOf("hostKeyRequired", "hostKeyChanged"), report: isHostKeyReport,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "failed" }>>({
+    outcome: oneOf("failed"),
+    code: oneOf(...cloneFailureCodes),
+    exitCode: { optional: i32 },
+    output: isOutputTail,
+    ...cloneInputsShape,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "cancelled" | "cancelIncomplete" }>>({
+    outcome: oneOf("cancelled", "cancelIncomplete"),
+    ...cloneInputsShape,
+  })(value) ||
+  object<Extract<CloneFinalDto, { outcome: "error" }>>({
+    outcome: oneOf("error"), code: oneOf(...ipcErrorCodes), message: string,
+  })(value);
+
+const isCloneEvent: Guard<CloneEventDto> = (value): value is CloneEventDto =>
+  object<Extract<CloneEventDto, { event: "output" }>>({
+    event: oneOf("output"), seq: count, stream: oneOf("stdout", "stderr"), text: string,
+  })(value) ||
+  object<Extract<CloneEventDto, { event: "outputCapped" }>>({ event: oneOf("outputCapped"), limitBytes: count })(value) ||
+  object<Extract<CloneEventDto, { event: "phase" }>>({
+    event: oneOf("phase"),
+    phase: oneOf("counting", "compressing", "receiving", "resolvingDeltas", "updatingFiles"),
+    percent: u8,
+    done: { optional: count },
+    total: { optional: count },
+  })(value) ||
+  object<Extract<CloneEventDto, { event: "finished" }>>({ event: oneOf("finished"), result: isCloneFinal })(value);
+
+const isAcceptHostKey: Guard<AcceptHostKeyDto> = (value): value is AcceptHostKeyDto =>
+  object<Extract<AcceptHostKeyDto, { outcome: "written" }>>({ outcome: oneOf("written"), path: isPath })(value) ||
+  object<Extract<AcceptHostKeyDto, { outcome: "alreadyKnown" }>>({ outcome: oneOf("alreadyKnown") })(value) ||
+  object<Extract<AcceptHostKeyDto, { outcome: "refused" }>>({
+    outcome: oneOf("refused"), code: oneOf(...ipcErrorCodes), message: string,
+  })(value);
+
+export const parseClonePlanDto = (value: unknown): ClonePlanDto =>
+  parse(value, isClonePlan, "ClonePlanDto");
+export const parseCloneStartedDto = (value: unknown): CloneStartedDto =>
+  parse(value, isCloneStarted, "CloneStartedDto");
+export const parseCloneEventDto = (value: unknown): CloneEventDto =>
+  parse(value, isCloneEvent, "CloneEventDto");
+export const parseHostKeyReportDto = (value: unknown): HostKeyReportDto =>
+  parse(value, isHostKeyReport, "HostKeyReportDto");
+export const parseAcceptHostKeyDto = (value: unknown): AcceptHostKeyDto =>
+  parse(value, isAcceptHostKey, "AcceptHostKeyDto");
 export const parseEnvironmentEntryDto = (value: unknown): EnvironmentEntryDto =>
   parse(value, isEnvironmentEntry, "EnvironmentEntryDto");
 export const parseEnableEnvironmentDto = (value: unknown): EnableEnvironmentDto =>

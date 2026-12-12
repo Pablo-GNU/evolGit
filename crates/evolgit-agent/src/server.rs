@@ -12,13 +12,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::framing::{self, Frame, MAX_LINE_BYTES, MAX_RESPONSE_BYTES};
-use crate::methods::RepositoryMethods;
+use crate::methods::{clone::CloneMethods, RepositoryMethods};
 use crate::protocol::{Notification, Request, Response, RpcError};
 
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 3: the commit methods (`commit_context`, `commit_preview`, `commit`,
 /// `cancel_commit`) and the `commit/event` notifications.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// 4: the clone methods (`clone`, `cancel_clone`, `accept_host_key`, `path_state`)
+/// and the `clone/event` notifications (`T8`, `D14`).
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A set of pluggable methods. Return [`RpcError::method_not_found`] for a
 /// method the handler does not know.
@@ -52,10 +54,12 @@ struct Hello {
     git: Option<GitDto>,
 }
 
-/// The agent's methods: `hello` and the read-only repository methods.
+/// The agent's methods: `hello`, the read-only repository methods, the commit
+/// operations and the clone methods of `T8`.
 #[derive(Default)]
 pub struct AgentHandler {
     repositories: RepositoryMethods,
+    clones: CloneMethods,
 }
 
 impl Handler for AgentHandler {
@@ -80,16 +84,24 @@ impl Handler for AgentHandler {
             "commit_context" => self.repositories.commit_context(params),
             "commit_preview" => self.repositories.commit_preview(params),
             "cancel_commit" => self.repositories.cancel_commit(params),
+            "cancel_clone" => self.clones.cancel_clone(params),
+            "accept_host_key" => self.clones.accept_host_key(params),
+            "path_state" => self.clones.path_state(params),
             other => Err(RpcError::method_not_found(other)),
         }
     }
 
     fn start(&mut self, method: &str, params: &Option<Value>) -> Option<Result<Job, RpcError>> {
-        (method == "commit").then(|| self.repositories.start_commit(params.clone()))
+        match method {
+            "commit" => Some(self.repositories.start_commit(params.clone())),
+            "clone" => Some(self.clones.start_clone(params.clone())),
+            _ => None,
+        }
     }
 
     fn shutdown(&mut self) {
         self.repositories.cancel_commits();
+        self.clones.cancel_clones();
     }
 }
 
@@ -281,7 +293,7 @@ mod tests {
     }
 
     fn hello_result() -> Value {
-        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 3})
+        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 4})
     }
 
     #[test]

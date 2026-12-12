@@ -4,7 +4,7 @@
 //! fresh worktree listing before passing a worktree path to Git.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -12,7 +12,7 @@ use evolgit_git::{
     path::GitPath,
     status::{parse_status, BranchInfo, StatusGroups, StatusReport},
     worktree::{parse_worktree_list, Worktree, WorktreeKind},
-    CommitRunner, GitCapabilities, GitRunner, RevParseQuery,
+    CommitRunner, GitCapabilities, GitError, GitRunner, RevParseQuery,
 };
 
 use crate::{
@@ -48,6 +48,20 @@ pub struct Repository {
 pub enum RepositoryKind {
     Normal,
     Bare,
+}
+
+/// What a typed path is for Open, without opening it (`D4`): the answer of
+/// [`RepositoryService::check_location`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocationCheck {
+    /// The path is a repository's own folder.
+    Repository(Repository),
+    /// The path is a folder inside the worktree of this repository.
+    Subfolder(Repository),
+    /// The folder exists and is not a Git repository or worktree.
+    NotARepository,
+    /// The folder is not there.
+    Missing,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,6 +157,79 @@ impl RepositoryService {
         })
     }
 
+    /// Answers what Open would do with `raw_path` without opening it: the same
+    /// probes as [`Self::open_repository`] (which resolves a subfolder or a
+    /// linked worktree folder to its toplevel), plus whether the folder is the
+    /// repository's own root or one below it. Registers nothing and writes
+    /// nothing (`D4`); Git's own failures (a missing Git, an untrusted
+    /// repository...) stay errors instead of becoming a state.
+    pub fn check_location(&self, raw_path: &str) -> Result<LocationCheck, CoreError> {
+        let input = parse_input_path(raw_path)?;
+        let dir = Path::new(input.as_str());
+        if !dir.is_absolute() {
+            return Err(CoreError::InvalidPath {
+                reason: "path is not absolute in the native environment".into(),
+            });
+        }
+        match fs::metadata(dir) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Ok(LocationCheck::NotARepository),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(LocationCheck::Missing)
+            }
+            Err(error) => {
+                return Err(CoreError::InvalidPath {
+                    reason: format!("{}: {error}", dir.display()),
+                })
+            }
+        }
+        let repository = match self.open_repository(input.as_str()) {
+            Ok(repository) => repository,
+            Err(CoreError::NotARepository) => return Ok(LocationCheck::NotARepository),
+            Err(error) => return Err(error),
+        };
+        // Both sides exist, so canonicalizing settles a trailing separator, a
+        // `.`/`..` component and a symlink to the repository's own folder.
+        let root = fs::canonicalize(dir).ok();
+        Ok(if root.is_some() && root == canonical(&repository.root) {
+            LocationCheck::Repository(repository)
+        } else {
+            LocationCheck::Subfolder(repository)
+        })
+    }
+
+    /// Whether the repository's `origin` remote is the clone `url` names, read-only
+    /// (`D4`, `T14`).
+    ///
+    /// The URLs are compared exactly as written after trimming surrounding
+    /// whitespace, every trailing `/` and one trailing `.git`. So
+    /// `https://host/owner/repo`, `https://host/owner/repo/` and
+    /// `https://host/owner/repo.git` are the same clone, while nothing else is
+    /// normalised: an scp-like `git@host:owner/repo` and the `ssh://host/owner/repo`
+    /// spelling of it do not match, nor do the `https://` and `ssh://` forms of one
+    /// repository, nor two names that differ in case. A repository without an
+    /// `origin` remote names no clone.
+    pub fn is_clone_of(&self, repository: &Repository, url: &str) -> Result<bool, CoreError> {
+        Ok(self
+            .origin_remote(repository)?
+            .is_some_and(|origin| same_clone_url(&origin, url)))
+    }
+
+    /// The URL of the repository's `origin` remote: one read-only Git call, or `None`
+    /// when it names none.
+    fn origin_remote(&self, repository: &Repository) -> Result<Option<String>, CoreError> {
+        let dir = native_git_path(&repository.root)?;
+        match self.runner.remote_origin_url(dir) {
+            Ok(output) => {
+                let url = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                Ok((!url.is_empty()).then_some(url))
+            }
+            // `git config --get` exits 1, with no output, when the key is unset.
+            Err(GitError::CommandFailed { code: Some(1), .. }) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn rev_parse_bool(&self, dir: &Path, query: RevParseQuery) -> Result<bool, CoreError> {
         let output = self.runner.rev_parse(dir, query)?;
         match without_line_ending(&output.stdout) {
@@ -162,11 +249,24 @@ impl RepositoryService {
         Ok(path)
     }
 
+    fn read_worktrees(&self, repo: &Repository) -> Result<Vec<Worktree>, CoreError> {
+        let output = self.runner.worktree_list(native_git_path(&repo.root)?)?;
+        parse_worktree_list(&output.stdout).map_err(CoreError::ParseWorktrees)
+    }
+
+    /// The owning repository's primary checkout (or bare directory). Git lists
+    /// it first, even when the path we opened is a linked worktree.
+    pub fn primary_worktree_path(&self, repo: &Repository) -> Result<Option<GitPath>, CoreError> {
+        Ok(self
+            .read_worktrees(repo)?
+            .first()
+            .map(|worktree| normalize_git_path(worktree.path.as_bytes())))
+    }
+
     /// Lists Git's worktree records and checks whether each directory exists.
     pub fn list_worktrees(&self, repo: &Repository) -> Result<Vec<WorktreeEntry>, CoreError> {
-        let output = self.runner.worktree_list(native_git_path(&repo.root)?)?;
-        let worktrees = parse_worktree_list(&output.stdout).map_err(CoreError::ParseWorktrees)?;
-        Ok(worktrees
+        Ok(self
+            .read_worktrees(repo)?
             .into_iter()
             .map(|mut worktree| {
                 worktree.path = normalize_git_path(worktree.path.as_bytes());
@@ -352,6 +452,20 @@ fn without_line_ending(bytes: &[u8]) -> &[u8] {
     line
 }
 
+/// Whether two clone URLs name the same clone (`T14`): exact equality after
+/// trimming surrounding whitespace, every trailing `/` and one trailing `.git`. The
+/// rule in full, and what it deliberately does not normalise, is documented on
+/// [`RepositoryService::is_clone_of`].
+fn same_clone_url(left: &str, right: &str) -> bool {
+    trimmed_clone_url(left) == trimmed_clone_url(right)
+}
+
+/// [`same_clone_url`]'s rule applied to one URL.
+fn trimmed_clone_url(url: &str) -> &str {
+    let url = url.trim().trim_end_matches('/');
+    url.strip_suffix(".git").unwrap_or(url)
+}
+
 // Keep byte identity on Unix; on Windows, use Git's forward slash spelling.
 // Never resolve symlinks or collapse dot components in a supplied status path.
 fn normalize_git_path(bytes: &[u8]) -> GitPath {
@@ -369,4 +483,64 @@ fn normalize_git_path(bytes: &[u8]) -> GitPath {
         }
     }
     GitPath::from(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_clone_url;
+
+    #[test]
+    fn clone_urls_match_after_trimming_whitespace_trailing_slashes_and_one_dot_git() {
+        for (left, right) in [
+            (
+                "https://git.example.test/owner/repo",
+                "https://git.example.test/owner/repo",
+            ),
+            (
+                "https://git.example.test/owner/repo.git",
+                "https://git.example.test/owner/repo",
+            ),
+            (
+                "https://git.example.test/owner/repo/",
+                "https://git.example.test/owner/repo",
+            ),
+            (
+                "https://git.example.test/owner/repo.git/",
+                "https://git.example.test/owner/repo",
+            ),
+            (
+                "  https://git.example.test/owner/repo  ",
+                "https://git.example.test/owner/repo",
+            ),
+            (
+                "git@git.example.test:owner/repo.git",
+                "git@git.example.test:owner/repo",
+            ),
+        ] {
+            assert!(same_clone_url(left, right), "{left} vs {right}");
+            assert!(same_clone_url(right, left), "{right} vs {left}");
+        }
+        // Nothing else is normalised: another path, another transport or another case is another clone.
+        for (left, right) in [
+            (
+                "https://git.example.test/owner/repo",
+                "https://git.example.test/owner/other",
+            ),
+            (
+                "git@git.example.test:owner/repo",
+                "ssh://git.example.test/owner/repo",
+            ),
+            (
+                "https://git.example.test/owner/repo",
+                "ssh://git.example.test/owner/repo",
+            ),
+            (
+                "https://git.example.test/owner/repo",
+                "https://git.example.test/OWNER/repo",
+            ),
+            ("https://git.example.test/owner/repo", ""),
+        ] {
+            assert!(!same_clone_url(left, right), "{left} vs {right}");
+        }
+    }
 }

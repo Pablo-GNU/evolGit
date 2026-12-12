@@ -159,12 +159,37 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     [...row.querySelectorAll(".refresh-state")].find((state) => state.getClientRects().length)?.innerText.trim(),
   ]));
 
-  const scenario = async (label, test, { path = "/demo/main", width = 1440, height = 900, noTrigger = false } = {}) => {
+  // Open is a dialog from slice 4 on: its Path field is checked while typing and its button waits for a ready answer.
+  const openPath = async (path) => {
+    await click("#open-repository");
+    await waitFor(ev, () => document.querySelector("#open-repository-dialog")?.open, "the Open dialog");
+    await ev((p) => {
+      const field = document.querySelector("#open-path");
+      field.value = p;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, path);
+    await waitFor(ev, () => !document.querySelector("#open-submit").disabled, "a ready path");
+    await click("#open-submit");
+  };
+  // A Recent row opens without a check, so a row that is no longer a repository ends in the error banner.
+  const openRecentRow = async (name) => {
+    await click("#open-repository");
+    await waitFor(ev, () => document.querySelector("#open-repository-dialog")?.open && document.querySelector("#recent-repositories button"), "the Open dialog's Recent list");
+    await ev((n) => [...document.querySelectorAll("#recent-repositories button")]
+      .find((button) => button.querySelector("strong").textContent === n).click(), name);
+  };
+
+  const scenario = async (label, test, {
+    path = "/demo/main", width = 1440, height = 900, noTrigger = false, recent, bare = false,
+  } = {}) => {
     await size(width, height);
     await open(page, "?theme=evolgit");
     await installLiveRegions(ev);
     try {
-      await ev((path) => { document.querySelector("#repo-path").value = path; document.querySelector(".path-form").requestSubmit(); }, path);
+      if (bare) await waitFor(ev, () => document.querySelector("#open-repository") !== null, "the app");
+      else if (recent) await openRecentRow(recent);
+      else await openPath(path);
+      if (bare) { await wait(ev, 100); await test(); console.log(`PASS: ${label}`); return; }
       if (noTrigger) await waitFor(ev, () => /^Opened|unavailable/i.test(document.querySelector("#status")?.textContent) || document.querySelector(".banner"), "the repository to open");
       else await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "the Commit trigger");
       await wait(ev, 100);
@@ -400,7 +425,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await text("#commit-coauthors"), "");
     await announcements("invalid co-author", ["Enter a name and email: Name <email>."], [modalAnnouncement]);
     await noHidden("invalid co-author");
-    const coauthor = "Example User <user@example.invalid>";
+    const coauthor = "Example User <user@example.test>";
     await set("#commit-coauthor", coauthor);
     await click("#commit-add-coauthor");
     assert.equal(await active(), "#commit-coauthor");
@@ -408,9 +433,9 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(await value("#commit-coauthor"), "");
     assert.equal(await text("#commit-coauthors button"), coauthor);
     assert.equal(await ev(() => document.querySelector("#commit-coauthors button").getAttribute("aria-label")), `Remove co-author ${coauthor}`);
-    assert.equal(await ev(() => document.querySelector("#commit-coauthors .profile-avatar").dataset.initials), "TL");
+    assert.equal(await ev(() => document.querySelector("#commit-coauthors .profile-avatar").dataset.initials), "EU");
     await noHidden("valid co-author");
-    await set("#commit-coauthor", "Other User <other@example.invalid>");
+    await set("#commit-coauthor", "Other User <other@example.test>");
     await focus("#commit-coauthor");
     await key("Enter");
     assert.equal(await modalOpen(), true, "Enter in the co-author field adds it and never commits");
@@ -1085,7 +1110,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await key("Escape");
     await closedEditor();
     // Another repository starts from the defaults.
-    await ev(() => { document.querySelector("#repo-path").value = "/demo/clean"; document.querySelector(".path-form").requestSubmit(); });
+    await openPath("/demo/clean");
     await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened clean"), "the other repository");
     await wait(ev, 200);
     await openEditor();
@@ -1381,7 +1406,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     assert.equal(stored2.includes(draft), false, "no message text is stored");
     await key("Escape");
     await open(page, "?theme=evolgit");
-    await ev(() => { document.querySelector("#repo-path").value = "/demo/main"; document.querySelector(".path-form").requestSubmit(); });
+    await openPath("/demo/main");
     await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "the Commit trigger");
     await click("#settings-link");
     await waitFor(ev, () => document.querySelector("#settings")?.open === true, "Settings to open");
@@ -1539,7 +1564,7 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await key("Escape");
     await closedEditor();
     await chooseSetting("sign-commits", "Never");
-    await ev(() => { document.querySelector("#repo-path").value = "/demo/clean"; document.querySelector(".path-form").requestSubmit(); });
+    await openPath("/demo/clean");
     await waitFor(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened clean"), "the second repository");
     await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "its Commit trigger");
     await openEditor();
@@ -1618,19 +1643,23 @@ await inChrome(async ({ open, size, ev, key, call, errors }) => {
     await commitEnabled("");
     await noHidden("preview unavailable");
   }, { path: "/demo/commit/nopreview" });
-  await scenario("a WSL repository whose distribution is not enabled has no trigger, and Ctrl+Enter opens nothing", async () => {
-    await waitFor(ev, () => document.querySelector("[data-banner]") !== null, "the location note");
-    assert.equal(await visible("#commit-trigger"), false);
-    await key("Enter", 2);
-    assert.equal(await modalOpen(), false);
-    assert.equal(await visible("#commit-open"), false);
-  }, { path: "/demo/wsl-unc", noTrigger: true });
+  await scenario("a path of a distribution that is not enabled cannot be opened from the dialog, so nothing has a trigger", async () => {
+    await openPath("/demo/main");
+    await waitFor(ev, () => document.querySelector("#commit-trigger") && !document.querySelector("#commit-trigger").hidden, "the Commit trigger");
+    await click("#open-repository");
+    await waitFor(ev, () => document.querySelector("#open-repository-dialog")?.open, "the Open dialog");
+    await enter(ev, "#open-path", "\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\repo");
+    await waitFor(ev, () => document.querySelector("#open-validation").textContent.includes("is not enabled"), "the refusal");
+    assert.equal(await ev(() => document.querySelector("#open-submit").disabled), true);
+    await key("Escape");
+    await waitFor(ev, () => !document.querySelector("#open-repository-dialog").open, "the dialog to close");
+  }, { bare: true });
   await scenario("a repository that fails to open has no composer either", async () => {
     await waitFor(ev, () => document.querySelector(".banner.error") !== null, "the error banner");
     assert.equal(await visible("#commit-trigger"), false);
     await key("Enter", 2);
     assert.equal(await modalOpen(), false);
-  }, { path: "/demo/errors/agent_failed", noTrigger: true });
+  }, { recent: "evolgit", noTrigger: true });
 
   const modalStates = ["open", "local amend", "published amend", "skip confirmation", "hook running", "hook refusal", "recovery question", "Advanced open", "Command open"];
   for (const [width, height, minBody] of [[1440, 900, 200], [1024, 640, 100]]) {

@@ -27,11 +27,8 @@ use evolgit_wire::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{parse_params, to_value, RepositoryMethods};
+use super::{parse_params, to_value, RepositoryMethods, MAX_OPERATION_ID_BYTES};
 use crate::{protocol::RpcError, server::Job};
-
-/// Longest operation id the agent accepts, in bytes.
-const MAX_OPERATION_ID_BYTES: usize = 128;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

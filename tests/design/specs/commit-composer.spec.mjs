@@ -574,7 +574,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.match(await text('#commit-coauthor-error'),/Enter a name and email: Name <email>\./);
     assert.equal(await text('#commit-coauthors'),'');await preview(`${optionsPreview} -F -`);
     await noHidden('invalid co-author');
-    const coauthor='Example User <user@example.invalid>';
+    const coauthor='Example User <user@example.test>';
     await enter(ev,'#commit-coauthor',coauthor);await click(ev,'#commit-add-coauthor');
     assert.equal(await active(),'#commit-coauthor');
     assert.equal(await text('#commit-coauthor-error'),'');

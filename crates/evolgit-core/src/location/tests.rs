@@ -41,6 +41,38 @@ fn rejects_empty_relative_and_nul_paths() {
     }
 }
 
+/// A plain UNC share keeps the strict rule of slice 1: a repeated separator before
+/// the share's name is not the path it spells, and the refusal says the same words
+/// as before. Only the WSL hosts tolerate it
+/// (`a_doubled_separator_after_a_wsl_host_is_still_a_wsl_unc_path`, `T7`, `T8`).
+#[test]
+fn a_plain_unc_share_does_not_tolerate_a_doubled_separator() {
+    for path in [
+        r"\\server\\share\repo",
+        r"\\server\\share",
+        r"\\server\\\share\repo",
+        r"\\server/\share\repo",
+    ] {
+        let error = parse_input_path(path).expect_err(path);
+        assert!(
+            error
+                .to_string()
+                .contains("expected an absolute Unix, drive, or UNC path"),
+            "{path:?}: {error}"
+        );
+        // What it is has not changed: still a plain UNC path, never a distribution's.
+        assert_eq!(
+            classify_location_on(Host::Windows, path),
+            LocationKind::OtherUnc,
+            "{path:?}"
+        );
+    }
+    // The share itself is still accepted in every spelling that has one.
+    for path in [r"\\server\share\repo", r"\\server\share"] {
+        assert_eq!(parse_input_path(path).unwrap().as_str(), path);
+    }
+}
+
 #[test]
 fn classifies_native_unc_wsl_and_windows_mounts() {
     for path in [
@@ -103,6 +135,105 @@ fn classifies_native_unc_wsl_and_windows_mounts() {
     }
 }
 
+/// A server that only looks like the WSL ones, and a path with no distribution
+/// name, stay plain UNC paths: the two exact host names and a following component
+/// decide, never a prefix (`T7`, `T8`).
+#[test]
+fn a_host_that_only_looks_like_wsl_is_not_a_distribution() {
+    for host in [Host::Windows, Host::Linux] {
+        for path in [
+            r"\\wsl.localhostX\Debian\home",
+            r"\\server\wsl.localhost\Debian\home",
+            r"\\wsl.localhost\",
+            r"\\wsl.localhost",
+            r"\\wsl$",
+        ] {
+            assert!(
+                !matches!(
+                    classify_location_on(host, path),
+                    LocationKind::WslUnc { .. }
+                ),
+                "{host:?} {path:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_doubled_separator_after_a_wsl_host_is_still_a_wsl_unc_path() {
+    // Spellings a hand-typed path or a copied one can produce: a doubled separator
+    // after the host, repeated ones after the distribution's name and mixed `/` and
+    // `\` below it. One path, one distribution, routed to that distribution's agent.
+    for (path, distro, linux_path) in [
+        (
+            r"\\wsl.localhost\\Debian\home\u\dev",
+            "Debian",
+            "/home/u/dev",
+        ),
+        (r"\\wsl$\\Debian\home\u\dev", "Debian", "/home/u/dev"),
+        (
+            r"\\WSL.LocalHost\\debian\\home\\u\\dev",
+            "debian",
+            "/home/u/dev",
+        ),
+        (
+            r"\\wsl.localhost\/Debian\home/u/dev",
+            "Debian",
+            "/home/u/dev",
+        ),
+        (
+            r"\\wsl.localhost\Debian\\\home\u\dev",
+            "Debian",
+            "/home/u/dev",
+        ),
+        (r"\\\\wsl.localhost\Debian\home", "Debian", "/home"),
+    ] {
+        for host in [Host::Windows, Host::Linux] {
+            assert_eq!(
+                classify_location_on(host, path),
+                LocationKind::WslUnc {
+                    distro: distro.into()
+                },
+                "{host:?}: {path:?}"
+            );
+            // The enabled spelling of the distribution's name wins.
+            assert_eq!(
+                on(host, path, &["Debian", "Ubuntu"]).unwrap(),
+                wsl("Debian", linux_path),
+                "{host:?}: {path:?}"
+            );
+            // A distribution that is not enabled stays Windows Git's path.
+            assert_eq!(on(host, path, &[]).unwrap(), native(path), "{host:?}");
+        }
+    }
+    // `//host/share` is a UNC path only on Windows, where the doubled separator is
+    // the same share.
+    for (path, distro) in [
+        ("//wsl.localhost//Debian/home/u/dev", "Debian"),
+        ("//wsl$//debian/home/u/dev", "debian"),
+        ("//wsl.localhost/\\Debian/home/u/dev", "Debian"),
+    ] {
+        assert_eq!(
+            classify_location_on(Host::Windows, path),
+            LocationKind::WslUnc {
+                distro: distro.into()
+            },
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Windows, path, &["Debian"]).unwrap(),
+            wsl("Debian", "/home/u/dev"),
+            "{path:?}"
+        );
+        assert_eq!(
+            classify_location_on(Host::Linux, path),
+            LocationKind::Native,
+            "{path:?}"
+        );
+        assert_eq!(on(Host::Linux, path, &["Debian"]).unwrap(), native(path));
+    }
+}
+
 #[test]
 fn derives_location_warnings() {
     for (kind, expected) in [
@@ -152,6 +283,12 @@ fn routes_enabled_wsl_unc_paths_to_the_distro() {
         (r"\\WSL.LocalHost\Debian\a\b", wsl("Debian", "/a/b")),
         (r"\\WSL$\Debian\a", wsl("Debian", "/a")),
         (r"\\wsl$\Debian\home\u\", wsl("Debian", "/home/u")),
+        // A doubled separator after the host names the same distribution and path.
+        (
+            r"\\wsl.localhost\\Debian\home\u\repo",
+            wsl("Debian", "/home/u/repo"),
+        ),
+        (r"\\wsl$\\Debian\home", wsl("Debian", "/home")),
         (r"\\wsl$\Debian\", wsl("Debian", "/")),
         (r"\\wsl$\Debian", wsl("Debian", "/")),
         (
@@ -230,7 +367,6 @@ fn a_windows_host_refuses_bare_linux_paths_whatever_is_enabled() {
         "/",
         "/Debian/home",
         "/tmp",
-        "//home",
     ] {
         for names in [&[][..], &["Debian"][..]] {
             assert!(
@@ -241,6 +377,59 @@ fn a_windows_host_refuses_bare_linux_paths_whatever_is_enabled() {
                 "{path:?}"
             );
         }
+    }
+}
+
+/// A Windows host reads a leading `//` as a UNC path's forward-slash spelling, never
+/// as a Unix root: the share refused in its `\\` spelling is refused here too, in the
+/// same words, instead of being advised to be written as a WSL path (`T7`, `T8`).
+#[test]
+fn a_windows_host_refuses_a_forward_slash_unc_that_names_no_share() {
+    for path in [
+        "//server//share/repo",
+        "//server//share",
+        "//server///share/repo",
+        "//server/\\share/repo",
+        // No share at all, like `\\home`: it is not an absolute path on Windows.
+        "//home",
+        "//wsl.localhost",
+        // Nothing after the leading `//`: a doubled or tripled separator names no
+        // host, and a WSL host without a distribution names no share either.
+        "//",
+        "///",
+        "//wsl.localhost/",
+    ] {
+        let error = on(Host::Windows, path, &["Debian"]).expect_err(path);
+        assert!(
+            matches!(error, CoreError::InvalidPath { .. }),
+            "{path:?}: {error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "Invalid path: expected an absolute Unix, drive, or UNC path",
+            "{path:?}"
+        );
+    }
+    // A share, canonical or with a doubled separator after a WSL host, keeps its answer.
+    for path in ["//server/share/repo", "//wsl.localhost//Debian/home/u"] {
+        assert!(on(Host::Windows, path, &["Debian"]).is_ok(), "{path:?}");
+    }
+    // The other side of the boundary: a forward-slash share keeps its native answer,
+    // a trailing doubled separator included, because it still names a share.
+    for path in ["//home/user/repo", "//server/share//"] {
+        assert_eq!(
+            on(Host::Windows, path, &["Debian"]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
+    }
+    // A Linux host keeps every `//` path a local one, as slice 1 did.
+    for path in ["//server//share/repo", "//home", "//wsl.localhost"] {
+        assert_eq!(
+            on(Host::Linux, path, &[]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
     }
 }
 

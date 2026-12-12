@@ -6,7 +6,6 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{mpsc, Arc},
@@ -20,11 +19,13 @@ use super::{
     commit::{cancel_commit, commit, commit_context, commit_preview},
     dto::{
         CommitContextDto, CommitEventDto, CommitFinalDto, CommitModeDto, CommitPlanDto,
-        CommitStartedDto, HeadDto, IdentityDto, OutputStreamDto, SigningDto, WorktreeDto,
+        CommitStartedDto, HeadDto, IdentityDto, OpenOutcomeDto, OutputStreamDto, SigningDto,
+        WorktreeDto,
     },
     handlers::{close_repository, list_worktrees, open_repository, AppState},
     tests::{
         assert_code, git, git_output, path_string,
+        scripts::write_executable,
         wsl::{debian, isolated_agent, unc},
         TempDir,
     },
@@ -67,35 +68,6 @@ macro_rules! on_both_routes {
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Writes an executable `/bin/sh` script that is safe to run at once while other
-/// tests fork. A script written in place can be inherited, still open for
-/// writing, by a child another thread forks, and exec then fails with ETXTBSY
-/// until that child execs. So: write `<name>.staging`, chmod, close, rename it
-/// into place, then run it with `EVOLGIT_WARMUP` set (the script exits at once
-/// then) until the exec succeeds, which proves no writer is left. Nothing opens
-/// it for writing afterwards; a rewrite goes through a new staging file.
-fn write_executable(path: &Path, body: &str) {
-    let mut staging = path.as_os_str().to_owned();
-    staging.push(".staging");
-    let staging = PathBuf::from(staging);
-    let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
-    fs::write(&staging, script).unwrap();
-    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::rename(&staging, path).unwrap();
-    for _ in 0..400 {
-        let mut command = Command::new(path);
-        Command::env(&mut command, "EVOLGIT_WARMUP", "1");
-        match command.status() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Ok(_) => return,
-            Err(error) => panic!("run {path:?}: {error}"),
-        }
-    }
-    panic!("{path:?} is still busy for writing after 10 s");
-}
-
 struct Fixture {
     temp: TempDir,
     repo: PathBuf,
@@ -109,7 +81,10 @@ impl Fixture {
     fn new(route: Route) -> Self {
         let fixture = Self::without_identity(route);
         git(&fixture.repo, &["config", "user.name", "Example User"]);
-        git(&fixture.repo, &["config", "user.email", "user@example.invalid"]);
+        git(
+            &fixture.repo,
+            &["config", "user.email", "user@example.invalid"],
+        );
         fixture
     }
 
@@ -130,7 +105,9 @@ impl Fixture {
             Route::Wsl => debian(isolated_agent(&temp)),
         };
         let state = Arc::new(state);
-        let opened = open_repository(&state, route.location(&repo)).unwrap();
+        let opened = open_repository(&state, route.location(&repo))
+            .unwrap()
+            .repository;
         let fixture = Self {
             temp,
             repo,
@@ -258,7 +235,10 @@ fn a_commit_starts_at_once_and_finishes_with_the_new_head(route: Route) {
     };
     assert_eq!(oid, fixture.head());
     assert_ne!(oid, before);
-    assert_eq!(fixture.log("%an <%ae>"), "Example User <user@example.invalid>\n");
+    assert_eq!(
+        fixture.log("%an <%ae>"),
+        "Example User <user@example.invalid>\n"
+    );
     let body = fixture.log("%B");
     assert!(body.starts_with("Add staged\n\nA body with é.\n"), "{body}");
     assert!(body.contains("Co-authored-by: Other User <other@example.invalid>"));
@@ -425,17 +405,21 @@ fn a_second_commit_of_the_same_repository_is_busy(route: Route) {
     receiver.recv_timeout(TIMEOUT).unwrap();
     assert_code(fixture.start(plan("Second"), &token), "commit_busy");
 
-    // The same repository opened again is the same repository: still busy.
+    // The same repository opened again is the same tab (T4), so the open registers
+    // nothing; the guard is the repository's, not the handle's: still busy.
     let again = open_repository(&fixture.state, route.location(&fixture.repo)).unwrap();
-    assert_ne!(again.id, fixture.id);
+    assert_eq!(again.outcome, OpenOutcomeDto::AlreadyOpen);
+    assert_eq!(again.repository.id, fixture.id);
+    // The review of the same worktree is the same one: it replaced the first token,
+    // which is the token the "Third" commit below reads again.
     let again_token =
-        commit_context(&fixture.state, again.id.clone(), again.root.raw.clone()).unwrap();
+        commit_context(&fixture.state, fixture.id.clone(), fixture.root_raw.clone()).unwrap();
     let busy = commit(
         &fixture.state,
-        again.id,
-        again.root.raw,
+        fixture.id.clone(),
+        fixture.root_raw.clone(),
         plan("Again"),
-        again_token.snapshot_token,
+        again_token.snapshot_token.clone(),
         |_| {},
     );
     assert_code(busy, "commit_busy");
@@ -444,10 +428,15 @@ fn a_second_commit_of_the_same_repository_is_busy(route: Route) {
     let elsewhere = TempDir::new();
     let other_repo = elsewhere.committed_repo();
     git(&other_repo, &["config", "user.name", "Other User"]);
-    git(&other_repo, &["config", "user.email", "other@example.invalid"]);
+    git(
+        &other_repo,
+        &["config", "user.email", "other@example.invalid"],
+    );
     fs::write(other_repo.join("other.txt"), "other\n").unwrap();
     git(&other_repo, &["add", "other.txt"]);
-    let other = open_repository(&fixture.state, route.location(&other_repo)).unwrap();
+    let other = open_repository(&fixture.state, route.location(&other_repo))
+        .unwrap()
+        .repository;
     let other_token =
         commit_context(&fixture.state, other.id.clone(), other.root.raw.clone()).unwrap();
     let (sender, other_receiver) = mpsc::channel();
@@ -474,10 +463,71 @@ fn a_second_commit_of_the_same_repository_is_busy(route: Route) {
     ));
     // Once the final event is out the repository is free again.
     fixture.hook("pre-commit", "exit 0");
-    let (_, receiver) = fixture.start(plan("Third"), &token).unwrap();
+    let (_, receiver) = fixture
+        .start(plan("Third"), &again_token.snapshot_token)
+        .unwrap();
     assert!(matches!(
         finish(&receiver).1,
         CommitFinalDto::Committed { .. }
+    ));
+}
+
+/// Closing a tab closes the app's handle only (`D3`): a commit that is already running
+/// keeps running, keeps the repository busy until it ends, and the closed tab's review is
+/// gone with it. Nothing on disk is touched.
+fn closing_a_tab_keeps_its_running_commit_and_forgets_only_its_own_state(route: Route) {
+    let fixture = Fixture::new(route);
+    fixture.hook("pre-commit", "echo ready; sleep 60");
+    let token = fixture.context().snapshot_token;
+    let (started, receiver) = fixture.start(plan("First"), &token).unwrap();
+    receiver.recv_timeout(TIMEOUT).unwrap();
+
+    close_repository(&fixture.state, fixture.id.clone()).unwrap();
+    assert_code(
+        list_worktrees(&fixture.state, fixture.id.clone()),
+        "unknown_repository",
+    );
+    assert!(fixture.repo.join(".git").is_dir());
+
+    // The repository opens again as a new handle, and the closed tab's token names nothing.
+    let reopened = open_repository(&fixture.state, route.location(&fixture.repo)).unwrap();
+    assert_eq!(reopened.outcome, OpenOutcomeDto::Opened);
+    assert_ne!(reopened.repository.id, fixture.id);
+    assert_code(
+        commit(
+            &fixture.state,
+            reopened.repository.id.clone(),
+            reopened.repository.root.raw.clone(),
+            plan("Second"),
+            token,
+            |_| {},
+        ),
+        "stale_snapshot",
+    );
+
+    // The guard is the repository's identity, not the handle: the running commit still holds it.
+    let context = commit_context(
+        &fixture.state,
+        reopened.repository.id.clone(),
+        reopened.repository.root.raw.clone(),
+    )
+    .unwrap();
+    assert_code(
+        commit(
+            &fixture.state,
+            reopened.repository.id,
+            reopened.repository.root.raw,
+            plan("Second"),
+            context.snapshot_token,
+            |_| {},
+        ),
+        "commit_busy",
+    );
+
+    cancel_commit(&fixture.state, started.operation_id).unwrap();
+    assert!(matches!(
+        finish(&receiver).1,
+        CommitFinalDto::Cancelled { .. }
     ));
 }
 
@@ -587,8 +637,13 @@ fn unknown_forged_foreign_and_replaced_tokens_are_refused_before_a_process_start
     assert_ne!(first, second);
     assert_code(fixture.start(plan("x"), &first), "stale_snapshot");
 
-    // A token of another repository id.
-    let other = open_repository(&fixture.state, route.location(&fixture.repo)).unwrap();
+    // A token of another repository: a tab of its own (opening this one again would
+    // answer this tab, T4), so its review is not this one's.
+    let elsewhere = TempDir::new();
+    let other_repo = elsewhere.committed_repo();
+    let other = open_repository(&fixture.state, route.location(&other_repo))
+        .unwrap()
+        .repository;
     let foreign = commit_context(&fixture.state, other.id.clone(), other.root.raw.clone()).unwrap();
     assert_code(
         fixture.start(plan("x"), &foreign.snapshot_token),
@@ -664,7 +719,9 @@ fn a_wsl_path_served_natively_is_refused_and_nothing_runs() {
     let temp = TempDir::new();
     let repo = temp.committed_repo();
     let state = Arc::new(AppState::default());
-    let opened = open_repository(&state, path_string(&repo)).unwrap();
+    let opened = open_repository(&state, path_string(&repo))
+        .unwrap()
+        .repository;
     // The path now stands for one that Windows would reach through `\\wsl.localhost`.
     state.insert_unc_for_test(&opened.id, "Debian");
     let raw = opened.root.raw.clone();
@@ -800,7 +857,9 @@ fn a_repository_closed_during_a_context_read_leaves_no_usable_token() {
     let state = Arc::new(AppState::with_service(RepositoryService::with_runner(
         GitRunner::new().with_program(wrapper),
     )));
-    let opened = open_repository(&state, path_string(&repo)).unwrap();
+    let opened = open_repository(&state, path_string(&repo))
+        .unwrap()
+        .repository;
     fs::write(gates.join("gate"), "").unwrap();
 
     let reader = {
@@ -839,6 +898,7 @@ on_both_routes!(
     hook_output_is_streamed_in_order_and_a_refusal_keeps_its_tail,
     cancel_stops_a_running_hook_and_reports_head,
     a_second_commit_of_the_same_repository_is_busy,
+    closing_a_tab_keeps_its_running_commit_and_forgets_only_its_own_state,
     a_changed_staged_set_is_stale_and_nothing_is_written,
     a_held_index_lock_is_reported_and_never_removed,
     an_unset_identity_is_explained_in_the_context_and_refuses_the_commit,

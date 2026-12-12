@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use evolgit_wire::commit::COMMIT_EVENT_METHOD;
+use evolgit_wire::{clone::CLONE_EVENT_METHOD, commit::COMMIT_EVENT_METHOD};
 use serde::Deserialize;
 
 use crate::{
@@ -74,16 +74,16 @@ impl fmt::Display for Fault {
     }
 }
 
-/// What a running commit is told, in the order the agent wrote it.
+/// What a running operation (a commit, a clone) is told, in the order the agent wrote it.
 pub enum Streamed {
-    /// One `commit/event` notification line; whether it counts in the backlog
+    /// One event notification line; whether it counts in the backlog
     /// (an output event), decided once, where it was read.
     Event(Vec<u8>, bool),
-    /// The response to the `commit` request, or why there will be none.
+    /// The response to the request, or why there will be none.
     Final(Result<Vec<u8>, Fault>),
 }
 
-/// Output events queued for a commit that its caller has not taken yet. Past it
+/// Output events queued for an operation that its caller has not taken yet. Past it
 /// the reader drops further output (and counts it) instead of waiting, so the
 /// replies behind it, a cancellation's among them, stay readable.
 const EVENT_QUEUE: usize = 256;
@@ -91,8 +91,8 @@ const EVENT_QUEUE: usize = 256;
 /// A notification is a small line; a longer one is not routed.
 const MAX_NOTIFICATION_BYTES: usize = 1024 * 1024;
 
-/// How the agent's serializer starts every `commit/event` line.
-const NOTIFICATION_PREFIX: &[u8] = br#"{"jsonrpc":"2.0","method":"commit/event""#;
+/// How the agent's serializer starts every notification line.
+const NOTIFICATION_PREFIX: &[u8] = br#"{"jsonrpc":"2.0","method":"#;
 
 struct Operation {
     request_id: u64,
@@ -103,16 +103,32 @@ struct Operation {
 /// Output events sent and not yet taken, and output events dropped.
 pub type Backlog = Arc<(AtomicUsize, AtomicUsize)>;
 
-/// The commits in flight, by the operation id the caller chose.
+/// The background operations in flight, by the notification method they stream
+/// and the operation id their caller chose: a commit and a clone may both be
+/// `op1` and never learn each other's events.
 type Operations = Arc<Mutex<HashMap<String, Operation>>>;
+
+/// The key of one operation: its notification method and its id. One string, so
+/// that a lookup allocates once and the method can never be confused with the id.
+fn operation_key(notification: &str, operation_id: &str) -> String {
+    format!("{notification}\u{0}{operation_id}")
+}
+
+/// The notification method of each background operation the client routes.
+fn notification_method(method: &str) -> Option<&'static str> {
+    [COMMIT_EVENT_METHOD, CLONE_EVENT_METHOD]
+        .into_iter()
+        .find(|known| *known == method)
+}
 
 fn operations_of(operations: &Operations) -> MutexGuard<'_, HashMap<String, Operation>> {
     operations.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Forgets the commit when dropped, whatever way the wait ended.
+/// Forgets the operation when dropped, whatever way the wait ended.
 pub struct Registration {
     operations: Operations,
+    key: String,
     pub operation_id: String,
     request_id: u64,
     pub backlog: Backlog,
@@ -122,10 +138,10 @@ impl Drop for Registration {
     fn drop(&mut self) {
         let mut operations = operations_of(&self.operations);
         if operations
-            .get(&self.operation_id)
+            .get(&self.key)
             .is_some_and(|known| known.request_id == self.request_id)
         {
-            operations.remove(&self.operation_id);
+            operations.remove(&self.key);
         }
     }
 }
@@ -149,9 +165,10 @@ struct ResponseId {
     id: Option<u64>,
 }
 
-/// Gives a line that belongs to a commit in flight to that commit. Anything else
-/// (and every line while no commit is in flight) is an ordinary response, which
-/// keeps the one-slot rules: output nobody asked for is still a violation.
+/// Gives a line that belongs to an operation in flight (a commit, a clone) to
+/// that operation. Anything else (and every line while none is in flight) is an
+/// ordinary response, which keeps the one-slot rules: output nobody asked for is
+/// still a violation.
 fn route(operations: &Operations, line: &[u8]) -> bool {
     let target = {
         let mut map = operations_of(operations);
@@ -162,12 +179,16 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
             let Some(envelope) = Some(line)
                 .filter(|line| line.len() <= MAX_NOTIFICATION_BYTES)
                 .and_then(|line| serde_json::from_slice::<Envelope>(line).ok())
-                .filter(|envelope| envelope.method == COMMIT_EVENT_METHOD && envelope.id.is_none())
+                .filter(|envelope| envelope.id.is_none())
             else {
                 return false;
             };
-            let operation = map.get(&envelope.params.operation_id);
-            // Lock attempts and the cap notice are never dropped.
+            let Some(method) = notification_method(&envelope.method) else {
+                return false;
+            };
+            let key = operation_key(method, &envelope.params.operation_id);
+            let operation = map.get(&key);
+            // Lock attempts, phases and the cap notice are never dropped.
             let output = envelope.params.event.as_deref() == Some("output");
             if let Some(operation) = operation.filter(|_| output) {
                 let (queued, dropped) = &*operation.backlog;
@@ -204,13 +225,13 @@ fn route(operations: &Operations, line: &[u8]) -> bool {
     }
 }
 
-/// Commits are waiting and `line` is not the response to request `awaiting`.
+/// Operations are waiting and `line` is not the response to request `awaiting`.
 fn answers_nothing(operations: &Operations, awaiting: u64, line: &[u8]) -> bool {
     let id = serde_json::from_slice::<ResponseId>(line).ok();
     !operations_of(operations).is_empty() && id.and_then(|response| response.id) != Some(awaiting)
 }
 
-/// The session ended: every commit still waiting learns why.
+/// The session ended: every operation still waiting learns why.
 fn end_operations(operations: &Operations, fault: &Fault) {
     for (_, operation) in operations_of(operations).drain() {
         let _ = operation.tx.send(Streamed::Final(Err(fault.copy())));
@@ -397,11 +418,13 @@ impl Session {
         Ok(())
     }
 
-    /// Sends the `commit` request line and registers the commit, so that its
-    /// notifications and its response go to the returned queue instead of the
-    /// one-slot reply. `None`: a commit with this operation id is in flight.
+    /// Sends the request line of a background operation (a commit, a clone) and
+    /// registers it, so that its notifications and its response go to the returned
+    /// queue instead of the one-slot reply. `notification` is the method the agent
+    /// streams it with. `None`: an operation with this id and method is in flight.
     pub fn start_operation(
         &self,
+        notification: &'static str,
         operation_id: &str,
         request_id: u64,
         line: Vec<u8>,
@@ -409,9 +432,10 @@ impl Session {
         self.check_nothing_unasked()?;
         let (tx, events) = mpsc::channel();
         let backlog = Backlog::default();
+        let key = operation_key(notification, operation_id);
         {
             let mut operations = operations_of(&self.operations);
-            if operations.contains_key(operation_id) {
+            if operations.contains_key(&key) {
                 return Ok(None);
             }
             let backlog = Arc::clone(&backlog);
@@ -420,16 +444,17 @@ impl Session {
                 tx,
                 backlog,
             };
-            operations.insert(operation_id.to_owned(), operation);
+            operations.insert(key.clone(), operation);
         }
         let registration = Registration {
             operations: Arc::clone(&self.operations),
+            key,
             operation_id: operation_id.to_owned(),
             request_id,
             backlog,
         };
-        // The reader marks the end before it tells the commits: past this point a
-        // session that ended either told this commit or is seen here.
+        // The reader marks the end before it tells the operations: past this point a
+        // session that ended either told this one or is seen here.
         if self.ended.load(Ordering::SeqCst) {
             return Err(Fault::Closed);
         }

@@ -118,5 +118,73 @@
   {
     "code": "unknown_operation",
     "message": "No commit with this id is running"
+  },
+  {
+    "code": "invalid_clone_plan",
+    "message": "The source URL is empty"
+  },
+  {
+    "code": "clone_busy",
+    "message": "Another clone into this destination is still running"
+  },
+  {
+    "code": "clone_in_distribution_unavailable",
+    "message": "Cloning inside a WSL distribution needs it enabled for EvolGit; enable the distribution in Settings and try again"
+  },
+  {
+    "code": "clone_authentication_failed",
+    "message": "Git could not authenticate to the source. Nothing was cloned."
+  },
+  {
+    "code": "clone_network_unreachable",
+    "message": "The source could not be reached. Nothing was cloned."
+  },
+  {
+    "code": "clone_repository_not_found",
+    "message": "The source has no such repository. Nothing was cloned."
+  },
+  {
+    "code": "clone_destination_not_empty",
+    "message": "/home/user/dev/parser already exists and is not an empty directory; nothing was overwritten"
+  },
+  {
+    "code": "clone_failed",
+    "message": "Cannot use the destination /home/user/dev/parser: Permission denied"
+  },
+  {
+    "code": "clone_cancelled",
+    "message": "The clone was stopped and the destination was left as it was."
+  },
+  {
+    "code": "clone_host_key_unknown",
+    "message": "Git does not trust this host's key. Nothing was cloned."
+  },
+  {
+    "code": "clone_host_key_changed",
+    "message": "The host key for git.example.invalid:2222 (ssh-ed25519) is different from the one known; it is never replaced from here"
+  },
+  {
+    "code": "clone_host_key_check_failed",
+    "message": "OpenSSH tool not found: ssh-keyscan"
+  },
+  {
+    "code": "clone_host_key_external_trust_required",
+    "message": "EvolGit cannot determine Git's SSH trust store. Verify and trust this host outside EvolGit, then retry the clone."
+  },
+  {
+    "code": "clone_host_key_git_config_unreadable",
+    "message": "Could not read Git's SSH configuration. Check that Git runs and its configuration files are readable and valid, then accept the host key again."
+  },
+  {
+    "code": "clone_host_key_review_stale",
+    "message": "The host-key review no longer identifies one SSH trust store. Retry the clone to review the key again."
+  },
+  {
+    "code": "clone_host_key_fingerprint_mismatch",
+    "message": "The key presented now does not match the accepted fingerprint SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n (presented: [\"SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x\"])"
+  },
+  {
+    "code": "clone_host_key_write_failed",
+    "message": "Cannot write /home/user/.ssh/known_hosts (PermissionDenied): Permission denied"
   }
 ]

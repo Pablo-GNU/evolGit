@@ -2,14 +2,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, expect, it, vi } from "vitest";
 import repository from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import openAnswers from "../../../src-tauri/tests/fixtures/ipc/open-repository.json";
 import commitContexts from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
 import commitEvents from "../../../src-tauri/tests/fixtures/ipc/commit-events.json";
 import commitPlans from "../../../src-tauri/tests/fixtures/ipc/commit-plan.json";
 import commitPreview from "../../../src-tauri/tests/fixtures/ipc/commit-preview.json";
 import commitStarted from "../../../src-tauri/tests/fixtures/ipc/commit-started.json";
+import acceptHostKey from "../../../src-tauri/tests/fixtures/ipc/accept-host-key.json";
+import cloneEvents from "../../../src-tauri/tests/fixtures/ipc/clone-events.json";
+import clonePlans from "../../../src-tauri/tests/fixtures/ipc/clone-plan.json";
+import cloneStarted from "../../../src-tauri/tests/fixtures/ipc/clone-started.json";
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
+import locationChecks from "../../../src-tauri/tests/fixtures/ipc/location-check.json";
+import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import { tauriIpcClient as client } from "./client";
@@ -34,17 +41,22 @@ beforeEach(() => {
 it("validates all command results and forwards Tauri's camelCase arguments", async () => {
   const repositoryId = repository.id;
   const worktreePathRaw = status.worktree.path.raw;
+  const [opened, alreadyOpen] = openAnswers;
   vi.mocked(invoke)
-    .mockResolvedValueOnce(repository)
+    .mockResolvedValueOnce(opened)
+    .mockResolvedValueOnce(alreadyOpen)
     .mockResolvedValueOnce(worktrees)
     .mockResolvedValueOnce(status)
     .mockResolvedValueOnce(null);
 
-  expect(await client.openRepository(repository.root.display)).toEqual({ ok: true, value: repository });
+  expect(await client.openRepository(repository.root.display)).toEqual({ ok: true, value: opened });
+  // Opening a repository that is already open answers its tab instead of a second handle.
+  expect(await client.openRepository(repository.root.display)).toEqual({ ok: true, value: alreadyOpen });
   expect(await client.listWorktrees(repositoryId)).toEqual({ ok: true, value: worktrees });
   expect(await client.worktreeStatus(repositoryId, worktreePathRaw)).toEqual({ ok: true, value: status });
   expect(await client.closeRepository(repositoryId)).toEqual({ ok: true, value: undefined });
   expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["open_repository", { path: repository.root.display }],
     ["open_repository", { path: repository.root.display }],
     ["list_worktrees", { repositoryId }],
     ["worktree_status", { repositoryId, worktreePathRaw }],
@@ -52,10 +64,56 @@ it("validates all command results and forwards Tauri's camelCase arguments", asy
   ]);
 });
 
+it("checks a location without opening it and validates the answer", async () => {
+  const [ready, alreadyOpen] = locationChecks;
+  const error = { code: "invalid_path", message: "Expected an absolute Unix, drive, or UNC path" };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(ready)
+    .mockResolvedValueOnce(alreadyOpen)
+    .mockResolvedValueOnce({ state: "ready" })
+    .mockRejectedValueOnce(error);
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toEqual({ ok: true, value: ready });
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toEqual({ ok: true, value: alreadyOpen });
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.checkLocation("relative/path")).toEqual({ ok: false, error });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "relative/path" }],
+  ]);
+});
+
+it("asks the check about a clone destination with the source URL, and Open without one", async () => {
+  const [ready] = locationChecks;
+  vi.mocked(invoke).mockResolvedValue(ready);
+  const url = "https://git.example.test/owner/evolgit.git";
+  // Open's call keeps exactly the arguments it always sent; only the Clone dialog names its source URL (T14).
+  expect(await client.checkLocation("/home/user/dev/evolgit")).toEqual({ ok: true, value: ready });
+  expect(await client.checkLocation("/home/user/dev/evolgit", url)).toEqual({ ok: true, value: ready });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["check_location", { path: "/home/user/dev/evolgit" }],
+    ["check_location", { path: "/home/user/dev/evolgit", url }],
+  ]);
+});
+
 it("returns a stable IPC error when Tauri rejects with one", async () => {
   const error = { code: "unknown_repository", message: "Repository is not open" };
   vi.mocked(invoke).mockRejectedValueOnce(error);
   expect(await client.closeRepository("closed")).toEqual({ ok: false, error });
+});
+
+it("reads the recent list without arguments and parses it", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(recents);
+  expect(await client.recentRepositories()).toEqual({ ok: true, value: recents });
+  expect(vi.mocked(invoke).mock.calls).toEqual([["recent_repositories", {}]]);
+});
+
+it("normalizes a recent list that does not parse to internal_error", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({ recents: [] }).mockResolvedValueOnce([{}, ...recents]);
+  for (const request of [client.recentRepositories(), client.recentRepositories()]) {
+    expect(await request).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  }
 });
 
 it("normalizes malformed responses and rejections to internal_error", async () => {
@@ -298,4 +356,134 @@ it("keeps stable commit errors and normalizes malformed commit answers", async (
     .toMatchObject({ ok: false, error: { code: "internal_error" } });
   expect(await client.commitPreview("r1", "L2E=", plan)).toMatchObject({ ok: false, error: { code: "internal_error" } });
   expect(await client.cancelCommit("op1")).toMatchObject({ ok: false, error: { code: "internal_error" } });
+});
+
+const clonePlan = clonePlans[0];
+if (!clonePlan) throw new Error("clone plan fixture is missing");
+const cloneOutput = cloneEvents.find((event) => event.event === "output");
+const cloneFinished = cloneEvents.find((event) => event.event === "finished");
+const written = acceptHostKey.find((answer) => answer.outcome === "written");
+const alreadyKnown = acceptHostKey.find((answer) => answer.outcome === "alreadyKnown");
+if (!cloneOutput || !cloneFinished || !written || !alreadyKnown) throw new Error("clone fixtures are short");
+
+it("sends the clone's commands with Tauri's camelCase arguments and validates the answers", async () => {
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(cloneStarted)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(written)
+    .mockResolvedValueOnce(alreadyKnown);
+  expect(await client.clone(clonePlan, () => undefined)).toEqual({ ok: true, value: cloneStarted });
+  expect(await client.cancelClone("op1")).toEqual({ ok: true, value: undefined });
+  expect(await client.acceptHostKey({
+    environment: { kind: "native" }, host: "git.example.invalid", port: 2222,
+    keyType: "ssh-ed25519", fingerprintSha256: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+  })).toEqual({ ok: true, value: written });
+  expect(await client.acceptHostKey({
+    environment: { kind: "native" }, host: "git.example.invalid", port: 2222,
+    keyType: "ssh-ed25519", fingerprintSha256: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+  })).toEqual({ ok: true, value: alreadyKnown });
+  expect(vi.mocked(invoke).mock.calls[0]).toEqual(["clone", { plan: clonePlan, onEvent: channels[0] }]);
+  expect(vi.mocked(invoke).mock.calls.slice(1)).toEqual([
+    ["cancel_clone", { operationId: "op1" }],
+    ["accept_host_key", {
+      environment: { kind: "native" }, host: "git.example.invalid", port: 2222,
+      keyType: "ssh-ed25519", fingerprintSha256: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+    }],
+    ["accept_host_key", {
+      environment: { kind: "native" }, host: "git.example.invalid", port: 2222,
+      keyType: "ssh-ed25519", fingerprintSha256: "SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n",
+    }],
+  ]);
+});
+
+it("hands a clone's events over parsed and in order, the terminal one last", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(cloneStarted);
+  const received: unknown[] = [];
+  expect(await client.clone(clonePlan, (event) => received.push(event))).toEqual({ ok: true, value: cloneStarted });
+  await afterAnswer();
+  for (const event of cloneEvents) channels[0]?.onmessage(event);
+  expect(received).toEqual(cloneEvents);
+});
+
+it("turns a clone event it cannot read into an internal_error final, so a clone never hangs", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(cloneStarted);
+  const received: unknown[] = [];
+  await client.clone(clonePlan, (event) => received.push(event));
+  await afterAnswer();
+  channels[0]?.onmessage({ event: "phase", phase: "counting", percent: "5" });
+  expect(received).toEqual([{
+    event: "finished",
+    result: { outcome: "error", code: "internal_error", message: "Unexpected IPC event" },
+  }]);
+});
+
+it("delivers at most one terminal event of a clone and ignores everything after it", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(cloneStarted);
+  const received: { event: string }[] = [];
+  await client.clone(clonePlan, (event) => received.push(event));
+  await afterAnswer();
+  channels[0]?.onmessage(cloneOutput);
+  channels[0]?.onmessage({ event: "finished", result: { outcome: "squashed" } });
+  channels[0]?.onmessage(cloneFinished);
+  channels[0]?.onmessage(cloneOutput);
+  expect(received.map((event) => event.event)).toEqual(["output", "finished"]);
+  expect(received[1]).toMatchObject({ result: { outcome: "error", code: "internal_error" } });
+});
+
+it("holds a clone's events until the command resolves, so the caller never sees one without the id", async () => {
+  let resolve: (value: unknown) => void = () => undefined;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  const order: string[] = [];
+  const pending = client.clone(clonePlan, (event) => order.push(event.event));
+  channels[0]?.onmessage(cloneOutput);
+  channels[0]?.onmessage(cloneFinished);
+  expect(order).toEqual([]);
+  resolve(cloneStarted);
+  const started = await pending.then((result) => { order.push("resolved"); return result; });
+  expect(started).toEqual({ ok: true, value: cloneStarted });
+  expect(order).toEqual(["resolved"]);
+  await afterAnswer();
+  expect(order).toEqual(["resolved", "output", "finished"]);
+});
+
+it("drops a clone's held events when the command itself was refused", async () => {
+  vi.mocked(invoke).mockImplementationOnce(() => {
+    channels[0]?.onmessage(cloneOutput);
+    return Promise.reject({ code: "clone_busy", message: "busy" });
+  });
+  const seen: string[] = [];
+  const result = await client.clone(clonePlan, (event) => seen.push(event.event));
+  expect(result).toMatchObject({ ok: false, error: { code: "clone_busy" } });
+  expect(seen).toEqual([]);
+});
+
+it("lets an exception of the caller's clone callback through and keeps the terminal", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(cloneStarted);
+  const seen: string[] = [];
+  await client.clone(clonePlan, (event) => {
+    seen.push(event.event);
+    throw new Error("caller bug");
+  });
+  await afterAnswer();
+  expect(() => channels[0]?.onmessage(cloneOutput)).toThrow("caller bug");
+  expect(seen).toEqual(["output"]);
+  expect(() => channels[0]?.onmessage(cloneFinished)).toThrow("caller bug");
+  expect(seen).toEqual(["output", "finished"]);
+});
+
+it("keeps stable clone errors and normalizes malformed clone answers", async () => {
+  const busy = { code: "clone_busy", message: "Another clone into this destination is still running" };
+  vi.mocked(invoke)
+    .mockRejectedValueOnce(busy)
+    .mockResolvedValueOnce({ operationId: 1 })
+    .mockResolvedValueOnce({ outcome: "written" })
+    .mockResolvedValueOnce(true);
+  expect(await client.clone(clonePlan, () => undefined)).toEqual({ ok: false, error: busy });
+  vi.mocked(invoke).mockResolvedValueOnce({});
+  expect(await client.clone(clonePlan, () => undefined)).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.acceptHostKey({
+    environment: { kind: "native" }, host: "git.example.invalid", port: 2222,
+    keyType: "ssh-ed25519", fingerprintSha256: "SHA256:presented",
+  })).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.cancelClone("op1")).toMatchObject({ ok: false, error: { code: "internal_error" } });
 });

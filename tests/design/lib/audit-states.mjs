@@ -30,6 +30,13 @@ const start=async(ev,outcome)=>{
   await click(ev,'#clone-submit');
 };
 
+const startHostKey=async(ev,outcome)=>{
+  await openURL(ev);
+  await enter(ev,'#clone-outcome',outcome,'change');
+  await click(ev,'#clone-submit');
+  await waitFor(ev,()=>document.querySelector('#clone-host-key-dialog').matches(':modal'),'host key confirmation');
+};
+
 export const emptyWorkbench=ev=>ev(()=>{
   for(const b of document.querySelectorAll('#repo-tabs [data-action="close-repo"]')){
     document.querySelector(`#${b.id}`).click();
@@ -50,11 +57,12 @@ export const workbenchStates=[
     if(!await ev(()=>document.querySelector('#open-validation').textContent.includes('Not a Git repository')))throw Error('expected Open validation error');
   }],
   ['Clone from URL',openURL],
-  ['Clone from accounts',async ev=>{
+  ['Clone accounts source disabled',async ev=>{
     await open(ev,'clone');
-    await click(ev,'#clone-accounts-tab');
-    await click(ev,'#account-repositories button');
+    assert.ok(await visible(ev,'#clone-accounts-reason'),'the disabled accounts source explains itself');
   }],
+  ['Clone host key confirmation',ev=>startHostKey(ev,'hostkey')],
+  ['Clone host key changed',ev=>startHostKey(ev,'hostkey-changed')],
   ['Clone with invalid folder',async ev=>{
     await openURL(ev);
     await enter(ev,'#clone-path','C:\\src\\invalid<name');

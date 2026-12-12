@@ -43,7 +43,7 @@ export HOME="$state/home"
 [ -e "$state/fail-$1" ] && { echo "$1: it failed" >&2; exit 1; }
 # Starting the installed agent fails; the installer's own probe of the staged file does not.
 case "$1" in */evolgit-agent)
-  [ -e "$state/fail-launch" ] && { echo "launch: it failed" >&2; exit 1; }
+  [ -e "$state/fail-launch" ] && { read -r _; echo "launch: it failed" >&2; exit 1; }
   # Launches fail once this many have succeeded (the installer's own probe is one).
   [ -e "$state/fail-launch-after" ] && { n=$(cat "$state/launches" 2>/dev/null || echo 0); echo $((n + 1)) > "$state/launches"; [ "$n" -ge "$(cat "$state/fail-launch-after")" ] && { echo "launch: it failed" >&2; exit 1; }; }
   [ -e "$state/gate-launch" ] && { touch "$state/reached-launch"; while [ ! -e "$state/release-launch" ]; do sleep 0.01; done; } ;;
@@ -230,8 +230,8 @@ fn windows_lists_itself_and_the_distributions_hiding_tool_owned_ones() {
 fn a_ready_agent_reports_its_git_and_version_and_an_older_one_has_an_update_available() {
     let fake = Fake::new(LISTING);
     let current =
-        format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":3,"git":{GIT_2_47}}}"#);
-    let older = format!(r#"{{"agentVersion":"0.0.0-older","protocolVersion":3,"git":{GIT_2_47}}}"#);
+        format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":4,"git":{GIT_2_47}}}"#);
+    let older = format!(r#"{{"agentVersion":"0.0.0-older","protocolVersion":4,"git":{GIT_2_47}}}"#);
     let agents = WslAgents::default();
     agents.enable(
         "Debian",
@@ -289,7 +289,7 @@ fn enabling_with_the_real_agent_reports_its_git_and_the_installed_version() {
 #[test]
 fn an_agent_that_is_not_ready_has_no_git_and_a_hello_without_git_has_none() {
     let fake = Fake::new(LISTING);
-    let no_git = format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":3}}"#);
+    let no_git = format!(r#"{{"agentVersion":"{AGENT_VERSION}","protocolVersion":4}}"#);
     let agents = WslAgents::default();
     agents.enable(
         "Debian",
@@ -706,7 +706,9 @@ fn confirming_installs_the_agent_starts_it_and_serves_the_distribution() {
         Some(AgentStatusDto::NotChecked)
     );
 
-    let opened = open_repository(&state, unc("Debian", &main)).unwrap();
+    let opened = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     assert_eq!(
         opened.environment,
         EnvironmentDto::Wsl {
@@ -768,8 +770,12 @@ fn disabling_revokes_open_repositories_and_leaves_the_agent_installed() {
     let state = fake.app();
     enable(&state, "Debian");
     enable(&state, "Ubuntu-24.04");
-    let via_agent = open_repository(&state, unc("Debian", &main)).unwrap();
-    let elsewhere = open_repository(&state, unc("Ubuntu-24.04", &main)).unwrap();
+    let via_agent = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+    let elsewhere = open_repository(&state, unc("Ubuntu-24.04", &main))
+        .unwrap()
+        .repository;
     assert!(list_worktrees(&state, via_agent.id.clone()).is_ok());
 
     disable_environment(&state, "DEBIAN".into()).unwrap();
@@ -813,13 +819,17 @@ fn enabling_again_replaces_the_client_and_revokes_the_handles_of_the_old_one() {
     let main = temp.committed_repo();
     let state = fake.app();
     enable(&state, "Debian");
-    let old = open_repository(&state, unc("Debian", &main)).unwrap();
+    let old = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
 
     let again = enable(&state, "Debian");
 
     assert_eq!(again.agent, Some(AgentStatusDto::Ready));
     assert_code(list_worktrees(&state, old.id), "unknown_repository");
-    let fresh = open_repository(&state, unc("Debian", &main)).unwrap();
+    let fresh = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     assert!(list_worktrees(&state, fresh.id).is_ok());
 }
 
@@ -1083,7 +1093,8 @@ fn an_installed_agent_of_the_previous_protocol_needs_to_be_installed_again() {
     let fake = Fake::new(LISTING);
     let temp = TempDir::new();
     let path = temp.0.join("old-agent.sh");
-    fs::write(&path, old_agent(2)).unwrap();
+    // Protocol 3 is the one this slice retires: its agents need Reinstall agent.
+    fs::write(&path, old_agent(3)).unwrap();
     let agents = WslAgents::default();
     agents.enable(
         "Debian",
@@ -1120,7 +1131,7 @@ fn a_repository_that_finishes_opening_after_its_distribution_was_disabled_is_ref
     let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
     let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
     let body = format!(
-        "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":3}}'\n\
+        "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":4}}'\n\
          read -r line\ntouch '{reached}'\nwhile [ ! -e '{release}' ]; do sleep 0.01; done\n\
          {reply} \"{id}\" \"$(cat '{result}')\"\n\
          read -r line\nprintf '%s\\n' \"$line\" > '{closed}'\n{reply} \"{id}\" null\nread -r line\n",
@@ -1198,10 +1209,14 @@ fn replacing_a_client_revokes_only_the_handles_of_the_retired_one() {
     let main = temp.committed_repo();
     let state = fake.app();
     enable(&state, "Debian");
-    let old = open_repository(&state, unc("Debian", &main)).unwrap();
+    let old = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     let new_client = AgentClient::new(Launcher::new(agent_binary(), ["--stdio"]));
     state.wsl.enable("Debian", new_client);
-    let new = open_repository(&state, unc("Debian", &main)).unwrap();
+    let new = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     state.revoke("Debian").unwrap();
     assert_code(list_worktrees(&state, old.id), "unknown_repository");
     assert!(list_worktrees(&state, new.id).is_ok());
@@ -1414,18 +1429,157 @@ fn confirming_installs_the_agent_and_does_not_enable_the_distribution() {
 }
 
 #[test]
+fn a_same_version_rebuild_is_offered_while_enabled_and_reinstall_replaces_the_session() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    fs::copy(agent_binary(), fake.state().join("home/real-agent")).unwrap();
+    let original = "#!/bin/sh\nexec \"$HOME/real-agent\" \"$@\"\n";
+    let bundle = fake.state().join("bundle");
+    fs::write(&bundle, original).unwrap();
+    let state = fake.app_with_bundle(&bundle);
+    let enabled = enable(&state, "Debian");
+    assert_eq!(enabled.agent, Some(AgentStatusDto::Ready));
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+
+    let rebuilt = format!("{original}# rebuilt agent\n");
+    fs::write(&bundle, &rebuilt).unwrap();
+    let before_scan = fake.calls().len();
+    let scanned = rescan_environments(&state, false).unwrap();
+    let debian = entry(&scanned, "Debian");
+    assert!(debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(debian.git, enabled.git);
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(true));
+
+    let calls = fake.calls();
+    assert!(calls[before_scan..]
+        .iter()
+        .any(|call| call == "Debian sha256sum"));
+    for call in &calls[before_scan..] {
+        let (distro, program) = call.split_once(' ').unwrap();
+        assert_eq!(distro, "Debian");
+        assert!(READ_ONLY.contains(&program), "{call}");
+    }
+    let cached = list_environments(&state, false).unwrap();
+    assert_eq!(entry(&cached, "Debian").agent_update_available, Some(true));
+    let (token, will_start) = install_plan(&state, "Debian", None);
+    assert!(!will_start);
+    assert_eq!(fake.calls(), calls);
+    assert_eq!(
+        fs::read_to_string(fake.installed_agent()).unwrap(),
+        original
+    );
+    assert!(list_worktrees(&state, open.id.clone()).is_ok());
+
+    let InstallAgentDto::Installed { environment } =
+        install_agent(&state, "Debian".into(), Some(token)).unwrap()
+    else {
+        panic!("expected the confirmed reinstall to succeed");
+    };
+    assert!(environment.enabled);
+    assert_eq!(environment.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(environment.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(environment.agent_update_available, Some(false));
+    assert_eq!(fs::read_to_string(fake.installed_agent()).unwrap(), rebuilt);
+    assert_code(list_worktrees(&state, open.id), "unknown_repository");
+    let fresh = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+    assert!(list_worktrees(&state, fresh.id).is_ok());
+}
+
+#[test]
+fn a_failed_reinstall_keeps_the_serving_session_and_can_be_retried_without_copying_again() {
+    let fake = Fake::new(LISTING);
+    let temp = TempDir::new();
+    let main = temp.committed_repo();
+    fs::copy(agent_binary(), fake.state().join("home/real-agent")).unwrap();
+    let original = "#!/bin/sh\nexec \"$HOME/real-agent\" \"$@\"\n";
+    let bundle = fake.state().join("bundle");
+    fs::write(&bundle, original).unwrap();
+    let state = fake.app_with_bundle(&bundle);
+    let enabled = enable(&state, "Debian");
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+
+    let rebuilt = format!("{original}# rebuilt agent\n");
+    fs::write(&bundle, &rebuilt).unwrap();
+    let scanned = rescan_environments(&state, false).unwrap();
+    assert_eq!(entry(&scanned, "Debian").agent_update_available, Some(true));
+    // The staged installer's probe passes; only the launch at the installed path fails.
+    fs::write(fake.state().join("fail-launch"), "").unwrap();
+    let (token, _) = install_plan(&state, "Debian", None);
+    let error = install_agent(&state, "Debian".into(), Some(token)).unwrap_err();
+
+    assert_eq!(error.code, "agent_failed");
+    assert_eq!(fs::read_to_string(fake.installed_agent()).unwrap(), rebuilt);
+    assert!(list_worktrees(&state, open.id.clone()).is_ok());
+    for entries in [
+        list_environments(&state, false).unwrap(),
+        rescan_environments(&state, false).unwrap(),
+    ] {
+        let debian = entry(&entries, "Debian");
+        assert!(debian.enabled);
+        assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+        assert_eq!(debian.git, enabled.git);
+        assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+        assert_eq!(debian.agent_update_available, Some(true));
+    }
+    assert_eq!(
+        error.message,
+        "The EvolGit agent did not start: the agent closed the connection (stderr: launch: it failed) (the agent that was already running stays in use)"
+    );
+
+    fs::remove_file(fake.state().join("fail-launch")).unwrap();
+    let before_retry = fake.calls().len();
+    let retried = install(&state, "Debian");
+    assert!(retried.enabled);
+    assert_eq!(retried.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(retried.agent_update_available, Some(false));
+    assert_eq!(fs::read_to_string(fake.installed_agent()).unwrap(), rebuilt);
+    assert!(!fake.calls()[before_retry..]
+        .iter()
+        .any(|call| call == "Debian dd"));
+    assert_code(list_worktrees(&state, open.id), "unknown_repository");
+    let fresh = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+    assert!(list_worktrees(&state, fresh.id).is_ok());
+    let scanned = rescan_environments(&state, false).unwrap();
+    assert_eq!(
+        entry(&scanned, "Debian").agent_update_available,
+        Some(false)
+    );
+}
+
+#[test]
 fn installing_on_an_enabled_distribution_leaves_it_enabled_and_its_client_alone() {
     let fake = Fake::new(LISTING);
     let temp = TempDir::new();
     let main = temp.committed_repo();
     let state = fake.app();
     enable(&state, "Debian");
-    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
+
+    let scanned = rescan_environments(&state, false).unwrap();
+    let debian = entry(&scanned, "Debian");
+    assert!(debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(false));
 
     let reinstalled = install(&state, "Debian");
 
     assert!(reinstalled.enabled);
     assert_eq!(reinstalled.agent, Some(AgentStatusDto::Ready));
+    assert_eq!(reinstalled.agent_update_available, Some(false));
     assert!(list_worktrees(&state, open.id).is_ok());
 }
 
@@ -1454,7 +1608,9 @@ fn installing_on_an_enabled_distribution_whose_agent_was_missing_leaves_it_ready
     let entries = list_environments(&state, false).unwrap();
     assert_eq!(entry(&entries, "Debian").agent, Some(AgentStatusDto::Ready));
     assert_eq!(state.wsl.enabled(), ["Debian"]);
-    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     assert!(list_worktrees(&state, open.id).is_ok());
     // Other distributions are not enabled by it.
     assert!(state.wsl.get("Ubuntu-24.04").is_none());
@@ -1521,7 +1677,7 @@ fn a_disabling_during_an_install_does_not_bring_back_the_client_of_a_broken_agen
 #[test]
 fn a_replacement_built_for_a_client_that_was_disabled_or_replaced_registers_nothing() {
     let fake = Fake::new(LISTING);
-    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":3}"#);
+    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":4}"#);
     let agents = WslAgents::default();
     agents.enable("Debian", scripted_client(&fake, "broken", MISSING_AGENT));
     let old = agents.get("Debian").unwrap();
@@ -1791,6 +1947,73 @@ fn a_running_distribution_that_is_not_enabled_is_checked_read_only() {
 }
 
 #[test]
+fn a_same_version_rebuild_is_detected_and_reinstalled_without_enabling_after_relaunch() {
+    use std::io::Read;
+
+    let fake = Fake::new(LISTING);
+    let original = old_agent(evolgit_agent_client::PROTOCOL_VERSION as u32);
+    let bundle = fake.state().join("bundle");
+    fs::write(&bundle, &original).unwrap();
+    let first = fake.app_with_bundle(&bundle);
+    assert!(enable(&first, "Debian").enabled);
+    drop(first);
+
+    let rebuilt = format!("{original}# rebuilt agent\n");
+    fs::write(&bundle, &rebuilt).unwrap();
+    let state = fake.app_with_bundle(&bundle);
+    let path = fake.installed_agent();
+    let mut before_reinstall = fs::File::open(&path).unwrap();
+    let before_list = fake.calls().len();
+    let listed = list_environments(&state, false).unwrap();
+    let debian = entry(&listed, "Debian");
+    assert!(!debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotChecked));
+    assert_eq!(fake.calls().len(), before_list);
+
+    let scanned = rescan_environments(&state, false).unwrap();
+    let debian = entry(&scanned, "Debian");
+    assert!(!debian.enabled);
+    assert_eq!(debian.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(debian.agent_update_available, Some(true));
+    assert_eq!(debian.git, None);
+    let calls = fake.calls();
+    assert!(calls.len() > before_list);
+    for call in &calls[before_list..] {
+        let (distro, program) = call.split_once(' ').unwrap();
+        assert_eq!(distro, "Debian");
+        assert!(READ_ONLY.contains(&program), "{call}");
+    }
+
+    let (token, will_start) = install_plan(&state, "Debian", None);
+    assert!(!will_start);
+    assert_eq!(fake.calls(), calls);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let InstallAgentDto::Installed { environment } =
+        install_agent(&state, "Debian".into(), Some(token)).unwrap()
+    else {
+        panic!("expected the confirmed reinstall to succeed");
+    };
+    assert!(!environment.enabled);
+    assert_eq!(environment.agent, Some(AgentStatusDto::NotEnabled));
+    assert_eq!(environment.agent_version.as_deref(), Some(AGENT_VERSION));
+    assert_eq!(environment.agent_update_available, Some(false));
+    assert_eq!(fs::read_to_string(&path).unwrap(), rebuilt);
+    let mut old_bytes = String::new();
+    before_reinstall.read_to_string(&mut old_bytes).unwrap();
+    assert_eq!(
+        old_bytes, original,
+        "the old file must not be overwritten in place"
+    );
+
+    let rescanned = rescan_environments(&fake.app_with_bundle(&bundle), false).unwrap();
+    assert_eq!(
+        entry(&rescanned, "Debian").agent_update_available,
+        Some(false)
+    );
+}
+
+#[test]
 fn nothing_installed_in_a_running_distribution_is_not_installed_not_unchecked() {
     let fake = Fake::new(LISTING);
     let state = fake.app();
@@ -1812,18 +2035,18 @@ fn the_check_happens_on_rescan_and_the_list_reuses_it_until_the_next_one() {
     list_environments(&state, false).unwrap();
     assert!(fake.calls().is_empty());
     rescan_environments(&state, false).unwrap();
-    let after_first = fake.calls().len();
-    assert!(after_first > 0);
+    assert!(!fake.calls().is_empty());
 
-    // The same detection answers again: nothing is run again.
-    leave_installed(&fake, AGENT_VERSION);
+    // Another app installs the current agent; this list still reuses its scan.
+    install(&fake.app(), "Debian");
+    let after_install = fake.calls().len();
     let entries = list_environments(&state, false).unwrap();
-    assert_eq!(fake.calls().len(), after_first);
+    assert_eq!(fake.calls().len(), after_install);
     assert_unknown_agent(entry(&entries, "Debian"));
 
     // A rescan looks again and sees what is there now.
     let entries = rescan_environments(&state, false).unwrap();
-    assert!(fake.calls().len() > after_first);
+    assert!(fake.calls().len() > after_install);
     let debian = entry(&entries, "Debian");
     assert_eq!(debian.agent_version.as_deref(), Some(AGENT_VERSION));
     assert_eq!(debian.agent_update_available, Some(false));
@@ -2160,7 +2383,9 @@ fn enabling_again_keeps_the_working_client_when_the_replacement_fails_its_handsh
     let state = fake.app();
     enable(&state, "Debian");
     let old = state.wsl.get("Debian").unwrap();
-    let open = open_repository(&state, unc("Debian", &main)).unwrap();
+    let open = open_repository(&state, unc("Debian", &main))
+        .unwrap()
+        .repository;
     // The installer's own probe of the agent passes; the new client's launch fails.
     fs::write(fake.state().join("fail-launch-after"), "1").unwrap();
 
@@ -2196,7 +2421,7 @@ fn enabling_again_keeps_the_working_client_when_the_replacement_fails_its_handsh
 #[test]
 fn a_restart_does_not_replace_a_client_that_recovered_while_the_replacement_started() {
     let fake = Fake::new(LISTING);
-    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":3}"#);
+    let ready = agent_saying(r#"{"agentVersion":"0.0.0","protocolVersion":4}"#);
     let script = fake.temp.0.join("Debian-agent.sh");
     fs::write(&script, MISSING_AGENT).unwrap();
     let agents = WslAgents::default();

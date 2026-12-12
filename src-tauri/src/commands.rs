@@ -3,11 +3,12 @@ use std::sync::Arc;
 use tauri::{ipc::Channel, State};
 
 use crate::ipc::{
-    commit as commit_ops,
+    clone as clone_ops, commit as commit_ops,
     dto::{
-        CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto,
-        EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, RepositoryDto, WorktreeDto,
-        WorktreeStatusDto,
+        AcceptHostKeyDto, CloneEventDto, ClonePlanDto, CloneStartedDto, CommitContextDto,
+        CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto,
+        EnvironmentDto, EnvironmentEntryDto, InstallAgentDto, LocationCheckDto, OpenRepositoryDto,
+        RecentRepositoryDto, WorktreeDto, WorktreeStatusDto,
     },
     environments,
     error::IpcError,
@@ -26,9 +27,22 @@ async fn blocking<T: Send + 'static>(
 pub(crate) async fn open_repository(
     state: State<'_, Arc<AppState>>,
     path: String,
-) -> Result<RepositoryDto, IpcError> {
+) -> Result<OpenRepositoryDto, IpcError> {
     let state = Arc::clone(state.inner());
     blocking(move || handlers::open_repository(&state, path)).await
+}
+
+/// The read-only check Open runs first: a state, and never a registered handle.
+/// `url` is the Clone dialog's source URL (T14): with it, a destination that already
+/// holds that clone answers `alreadyCloned`, and Open never sends it.
+#[tauri::command]
+pub(crate) async fn check_location(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    url: Option<String>,
+) -> Result<LocationCheckDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || handlers::check_location(&state, path, url)).await
 }
 
 #[tauri::command]
@@ -56,6 +70,16 @@ pub(crate) async fn close_repository(
     repository_id: String,
 ) -> Result<(), IpcError> {
     handlers::close_repository(state.inner(), repository_id)
+}
+
+/// The Recent list of app data, most recent first. Reading never fails: a
+/// missing, unreadable or corrupt file is an empty list.
+#[tauri::command]
+pub(crate) async fn recent_repositories(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<RecentRepositoryDto>, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || Ok(handlers::recent_repositories(&state))).await
 }
 
 #[tauri::command]
@@ -155,6 +179,61 @@ pub(crate) async fn commit(
                 // The window may be gone; the commit itself is not affected.
                 let _ = on_event.send(event);
             },
+        )
+    })
+    .await
+}
+
+/// Starts the clone and answers with its operation id at once; its output, phases and
+/// typed result arrive through `on_event`, in order, the "finished" event last.
+/// Refused before anything runs: an unusable plan, a distribution destination (until
+/// `T8`), and a destination that already has a clone running.
+#[tauri::command]
+pub(crate) async fn clone(
+    state: State<'_, Arc<AppState>>,
+    plan: ClonePlanDto,
+    on_event: Channel<CloneEventDto>,
+) -> Result<CloneStartedDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || {
+        clone_ops::clone(&state, plan, move |event| {
+            // The window may be gone; the clone itself is not affected.
+            let _ = on_event.send(event);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_clone(
+    state: State<'_, Arc<AppState>>,
+    operation_id: String,
+) -> Result<(), IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || clone_ops::cancel_clone(&state, operation_id)).await
+}
+
+/// Accepts exactly the host key the screen showed: its host, port, key type and
+/// fingerprint, in the environment whose `known_hosts` is written. Refusals are the
+/// answer's own typed outcome, never a write.
+#[tauri::command]
+pub(crate) async fn accept_host_key(
+    state: State<'_, Arc<AppState>>,
+    environment: EnvironmentDto,
+    host: String,
+    port: u16,
+    key_type: String,
+    fingerprint_sha256: String,
+) -> Result<AcceptHostKeyDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || {
+        clone_ops::accept_host_key(
+            &state,
+            environment,
+            host,
+            port,
+            key_type,
+            fingerprint_sha256,
         )
     })
     .await

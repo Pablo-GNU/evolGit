@@ -156,4 +156,72 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   assert.equal(await ev(()=>location.href),url);
   assert.deepEqual(errors,[]);
   console.log('PASS: Ctrl+, opens and focuses the themed Settings iframe without navigation; Escape returns focus');
+
+  await open(boardURL('01-workbench.html'),'?theme=mocha');await size(700,640);
+  const openRecent=async name=>{
+    await click(ev,'#open-repository');
+    await ev(name=>[...document.querySelectorAll('#recent-repositories button')].find(b=>b.querySelector('strong').textContent===name).click(),name);
+  };
+  for(const name of ['evolcampus-docs','evolcampus-infra'])await openRecent(name);
+  const tabsStrip=await ev(()=>{
+    const list=document.querySelector('#repo-tabs');
+    const style=getComputedStyle(list);
+    const items=[...list.querySelectorAll('.repo-tab-item')];
+    return {tabs:items.length,wrap:style.flexWrap,overflowX:style.overflowX,scroll:list.scrollWidth,client:list.clientWidth,
+      renderedTop:new Set(items.map(item=>Math.round(item.getBoundingClientRect().top))).size};
+  });
+  assert.deepEqual([tabsStrip.tabs,tabsStrip.renderedTop,tabsStrip.wrap],[4,1,'nowrap'],JSON.stringify(tabsStrip));
+  assert.ok(['auto','scroll'].includes(tabsStrip.overflowX)&&tabsStrip.scroll>tabsStrip.client,JSON.stringify(tabsStrip));
+  assert.equal(await ev(()=>[...document.querySelectorAll('#repo-tabs [role="tab"]')].filter(tab=>tab.tabIndex===0).length),1,'one tab is in the tab order');
+  for(const [shortcuts,title] of await ev(()=>[...document.querySelectorAll('#repo-tabs .repo-tab-item')].map(item=>{
+    const tab=item.querySelector('[role="tab"]');
+    return [tab.getAttribute('aria-keyshortcuts'),tab.title];
+  }))){
+    assert.match(shortcuts,/(?:^| )Control\+W(?: |$)/,shortcuts);
+    assert.match(title,/Ctrl\+W/,title);
+  }
+  const reveal=()=>ev(()=>{
+    const list=document.querySelector('#repo-tabs');
+    const item=document.querySelector('#repo-tabs [role="tab"][aria-selected="true"]').parentElement;
+    const box=item.getBoundingClientRect(),view=list.getBoundingClientRect();
+    return {active:item.querySelector('strong').textContent,scrollLeft:list.scrollLeft,
+      inside:box.left>=view.left-1&&box.right<=view.right+1};
+  });
+  await focus(ev,'#repo-tabs [role="tab"][aria-selected="true"]');
+  await press(call,'End','End',35);
+  const last=await reveal();
+  assert.equal(last.active,'evolcampus-infra');
+  assert.ok(last.scrollLeft>0,JSON.stringify(last));
+  assert.equal(last.inside,true,JSON.stringify(last));
+  await press(call,'Home','Home',36);
+  const first=await reveal();
+  assert.equal(first.active,'evolcampus-web');
+  assert.equal(first.inside,true,JSON.stringify(first));
+  console.log('PASS: one-line scrolling repository strip with no tab limit, the active tab in view and every tab reachable');
+
+  const tabNames=await tabs();
+  const draftLine='Its unsaved commit message will be lost.';
+  const closeCopy=()=>ev(()=>document.querySelector('#close-repository-copy').innerText.trim().split('\n').filter(Boolean));
+  const closeByShortcut=async()=>{
+    await focus(ev,'#repo-tabs [role="tab"][aria-selected="true"]');
+    await press(call,'w','KeyW',87,2);
+    await waitFor(ev,()=>document.querySelector('#close-repository-dialog').open,'the Ctrl+W close confirmation');
+    assert.equal(await active(),'close-repository-cancel','Ctrl+W focuses Cancel');
+    return closeCopy();
+  };
+  assert.equal((await closeByShortcut()).includes(draftLine),false,'a tab without a draft never mentions losing one');
+  await key('Escape');
+  assert.deepEqual(await tabs(),tabNames);
+  await click(ev,'#commit-open');
+  await enter(ev,'#commit-message','Slice 4 draft subject');
+  await key('Escape');
+  const withDraft=await closeByShortcut();
+  assert.ok(withDraft.includes(draftLine),withDraft.join(' | '));
+  assert.equal(withDraft.at(-1),draftLine,'the draft line follows the merge line');
+  await key('Escape');
+  await click(ev,'#repo-tab-1');
+  assert.equal((await closeByShortcut()).includes(draftLine),false,'another tab has no draft');
+  await key('Escape');
+  assert.deepEqual(errors,[]);
+  console.log('PASS: Ctrl+W opens the same confirmation and the draft line shows only for the tab with a draft');
 });

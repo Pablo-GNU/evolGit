@@ -12,13 +12,14 @@
 //! `unknown_repository` and never reaches the new process. Any output the agent
 //! sends without being asked ends the session (`agent_failed`).
 //!
-//! The commit calls are the exception to "one request at a time": a commit has
-//! no overall time limit (only the user's Cancel, or the session dying, ends
-//! it), so it does not hold the client while it waits. Its `commit/event`
-//! notifications and its response go to a queue of their own, routed by the
+//! The background calls (a commit, a clone) are the exception to "one request at
+//! a time": they have no overall time limit (only the user's Cancel, or the
+//! session dying, ends them), so they do not hold the client while they are
+//! waited for. Their `commit/event` or `clone/event` notifications and their
+//! response go to a queue of their own, routed by the notification method, the
 //! operation id and the request id the caller registered; every other call,
-//! `cancel_commit` among them, is served meanwhile. Output that belongs to no
-//! commit in flight is still a violation.
+//! `cancel_commit` and `cancel_clone` among them, is served meanwhile. Output that
+//! belongs to no operation in flight is still a violation.
 //!
 //! Core errors from the agent keep their slice 1 `IpcError` codes; transport
 //! failures use `wsl_unavailable`, `distro_not_found`, `agent_not_installed`,
@@ -41,11 +42,15 @@ use std::{
 };
 
 use evolgit_wire::{
-    commit::{
-        CommitContextDto, CommitEventDto, CommitEventNotificationDto, CommitFinalDto,
-        CommitPlanDto, CommitPreviewDto,
+    clone::{
+        AcceptHostKeyDto, CloneEventDto, CloneFinalDto, ClonePlanDto, CloneRunDto,
+        CLONE_EVENT_METHOD,
     },
-    dto::{GitDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    commit::{
+        CommitContextDto, CommitEventDto, CommitFinalDto, CommitPlanDto, CommitPreviewDto,
+        COMMIT_EVENT_METHOD,
+    },
+    dto::{GitDto, PathStateDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
 };
 use serde::{de::DeserializeOwned, Deserialize};
@@ -61,8 +66,9 @@ use session::{Fault, Registration, Session, Streamed};
 /// agent built before a change of the wire types fails the handshake with
 /// `protocol_mismatch` (which asks for a reinstall) instead of failing every
 /// call. 2: `RepositoryDto` gained `environment`. 3: the commit methods and the
-/// `commit/event` notifications.
-pub const PROTOCOL_VERSION: u64 = 3;
+/// `commit/event` notifications. 4: the clone methods (`clone`, `cancel_clone`,
+/// `accept_host_key`, `path_state`) and the `clone/event` notifications.
+pub const PROTOCOL_VERSION: u64 = 4;
 /// The longest request line the agent reads (`MAX_LINE_BYTES` in its framing).
 const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -147,6 +153,8 @@ pub struct AgentSnapshot {
     pub git: Option<GitDto>,
     pub agent_version: Option<String>,
     pub last_error: Option<IpcError>,
+    /// A new binary is on disk, but this session is still serving the old one.
+    pub needs_restart: bool,
 }
 
 enum State {
@@ -160,6 +168,7 @@ struct Inner {
     last_id: u64,
     /// Counts the successful handshakes; the first session is 1.
     session: u64,
+    needs_restart: bool,
     /// Why the latest start or session failed; reported again while backing off.
     last_error: Option<IpcError>,
     backoff: Backoff,
@@ -188,14 +197,27 @@ pub struct RepositoryHandle {
     pub session: u64,
 }
 
-/// A commit that was sent to the agent and has not ended; give it to
-/// [`AgentClient::wait_commit`]. Dropping it forgets the commit on the client
-/// side only: the agent keeps running it until it ends or is cancelled.
-pub struct RunningCommit {
+/// What a started background operation (a commit, a clone) was given: its
+/// notifications, its registration and the request that will be answered.
+struct Pending {
     events: mpsc::Receiver<Streamed>,
     registration: Registration,
     request_id: u64,
     session: u64,
+}
+
+/// A commit that was sent to the agent and has not ended; give it to
+/// [`AgentClient::wait_commit`]. Dropping it forgets the commit on the client
+/// side only: the agent keeps running it until it ends or is cancelled.
+pub struct RunningCommit {
+    pending: Pending,
+}
+
+/// A clone that was sent to the agent and has not ended; give it to
+/// [`AgentClient::wait_clone`]. Dropping it forgets the clone on the client side
+/// only: the agent keeps writing at the destination until it ends or is cancelled.
+pub struct RunningClone {
+    pending: Pending,
 }
 
 #[derive(Debug)]
@@ -224,6 +246,7 @@ impl AgentClient {
                 state: State::Stopped,
                 last_id: 0,
                 session: 0,
+                needs_restart: false,
                 last_error: None,
                 backoff: Backoff::new(DEFAULT_BACKOFF_INITIAL, DEFAULT_BACKOFF_CAP),
                 agent_version: None,
@@ -265,7 +288,14 @@ impl AgentClient {
             git: inner.git.clone(),
             agent_version: inner.agent_version.clone(),
             last_error: inner.last_error.clone(),
+            needs_restart: running && inner.needs_restart,
         }
+    }
+
+    /// Record a copy over the running agent's binary without touching its session.
+    pub fn mark_binary_replaced(&self) {
+        let mut inner = self.lock();
+        inner.needs_restart = inner.running();
     }
 
     /// The `agentVersion` of the latest successful handshake.
@@ -387,46 +417,19 @@ impl AgentClient {
         snapshot_token: &str,
         operation_id: &str,
     ) -> Result<RunningCommit, IpcError> {
-        let mut inner = self.lock_within(self.request_timeout).ok_or_else(|| {
-            IpcError::agent_failed(format!(
-                "The EvolGit agent timed out: the request waited {:?} for another one to finish",
-                self.request_timeout
-            ))
-        })?;
-        if inner.session != repository.session || !inner.running() {
-            return Err(IpcError::unknown_repository());
-        }
-        self.start(&mut inner)?;
-        inner.last_id += 1;
-        let request_id = inner.last_id;
-        let session = inner.session;
-        let State::Ready(running) = &inner.state else {
-            return Err(IpcError::agent_failed("The EvolGit agent is not running"));
-        };
-        let line = request_line(
-            request_id,
+        let pending = self.start_pending(
+            Some(repository.session),
             "commit",
-            Some(json!({
+            operation_id,
+            json!({
                 "repositoryId": repository.id,
                 "worktreePathRaw": worktree_path_raw,
                 "plan": plan,
                 "snapshotToken": snapshot_token,
                 "operationId": operation_id,
-            })),
-        )?;
-        match running.start_operation(operation_id, request_id, line) {
-            Ok(Some((events, registration))) => Ok(RunningCommit {
-                events,
-                registration,
-                request_id,
-                session,
             }),
-            Ok(None) => Err(IpcError::new(
-                "internal_error",
-                "A commit with this operation id is already running",
-            )),
-            Err(fault) => Err(self.fail(&mut inner, fault)),
-        }
+        )?;
+        Ok(RunningCommit { pending })
     }
 
     /// Waits for a started commit, handing each output and lock event to
@@ -437,68 +440,15 @@ impl AgentClient {
     pub fn wait_commit(
         &self,
         running: RunningCommit,
-        mut on_event: impl FnMut(CommitEventDto),
+        on_event: impl FnMut(CommitEventDto),
     ) -> Result<CommitFinalDto, IpcError> {
-        let RunningCommit {
-            events,
-            registration,
-            request_id,
-            session,
-        } = running;
-        let mut sent = 0;
-        let fault = loop {
-            match events.recv() {
-                Ok(Streamed::Event(line, counted)) => {
-                    if counted {
-                        registration.backlog.0.fetch_sub(1, Ordering::SeqCst);
-                    }
-                    match parse_event(&line, &registration.operation_id) {
-                        Ok(event) => {
-                            if let CommitEventDto::Output { text, .. } = &event {
-                                sent += text.len();
-                            }
-                            on_event(event);
-                        }
-                        Err(fault) => break fault,
-                    }
-                }
-                Ok(Streamed::Final(Ok(line))) => {
-                    // Output the client had to drop because the caller fell behind.
-                    let gap = registration.backlog.1.load(Ordering::SeqCst) > 0;
-                    drop(registration);
-                    if gap {
-                        on_event(CommitEventDto::OutputCapped { limit_bytes: sent });
-                    }
-                    return match parse_reply(&line, request_id) {
-                        Ok(Reply::Result(value)) => match serde_json::from_value(value) {
-                            Ok(mut result) => {
-                                if let (true, CommitFinalDto::Failed { output, .. }) =
-                                    (gap, &mut result)
-                                {
-                                    output.truncated = true;
-                                }
-                                self.record_success(session);
-                                Ok(result)
-                            }
-                            Err(error) => Err(self.commit_fault(
-                                session,
-                                Fault::Malformed(format!("unexpected result for commit: {error}")),
-                            )),
-                        },
-                        // The agent answered: the process is healthy even if it refused.
-                        Ok(Reply::Error(error)) => {
-                            self.record_success(session);
-                            Err(map_rpc_error(error))
-                        }
-                        Err(fault) => Err(self.commit_fault(session, fault)),
-                    };
-                }
-                Ok(Streamed::Final(Err(fault))) => break fault,
-                Err(mpsc::RecvError) => break Fault::Closed,
-            }
-        };
-        drop(registration);
-        Err(self.commit_fault(session, fault))
+        self.wait_operation(
+            running.pending,
+            on_event,
+            |bytes| CommitEventDto::OutputCapped { limit_bytes: bytes },
+            "commit",
+            "check the repository's history before committing again",
+        )
     }
 
     /// Asks the agent to stop a running commit. Unlike the commit, this call has
@@ -524,6 +474,216 @@ impl AgentClient {
         })
     }
 
+    /// Sends the `clone` request and returns at once; [`wait_clone`](Self::wait_clone)
+    /// follows it to its end. `operation_id` is the caller's own, unique among the
+    /// clones running on this client. A clone belongs to the environment the agent
+    /// runs in, not to a repository handle.
+    pub fn start_clone(
+        &self,
+        plan: &ClonePlanDto,
+        operation_id: &str,
+    ) -> Result<RunningClone, IpcError> {
+        let pending = self.start_pending(
+            None,
+            "clone",
+            operation_id,
+            json!({ "plan": plan, "operationId": operation_id }),
+        )?;
+        Ok(RunningClone { pending })
+    }
+
+    /// Waits for a started clone, handing each output and phase event to
+    /// `on_event` in order, and returns how it ended. There is no time limit: a
+    /// clone of a large repository takes as long as it takes, and only
+    /// [`cancel_clone`](Self::cancel_clone) or the session dying ends the wait. A
+    /// session that dies says so, and that what it left at the destination is
+    /// unknown. Holds no lock, so Cancel and every other call are served meanwhile.
+    pub fn wait_clone(
+        &self,
+        running: RunningClone,
+        on_event: impl FnMut(CloneEventDto),
+    ) -> Result<CloneRunDto, IpcError> {
+        self.wait_operation(
+            running.pending,
+            on_event,
+            |bytes| CloneEventDto::OutputCapped { limit_bytes: bytes },
+            "clone",
+            "check the destination folder before cloning again",
+        )
+    }
+
+    /// Asks the agent to stop a running clone; its outcome arrives as the answer
+    /// to `clone`. Has the request timeout, like every other call.
+    pub fn cancel_clone(&self, operation_id: &str) -> Result<(), IpcError> {
+        self.call::<()>(
+            None,
+            "cancel_clone",
+            Some(json!({ "operationId": operation_id })),
+        )
+        .map(|_| ())
+    }
+
+    /// Accepts one host key in the environment the agent runs in: exactly the key
+    /// type and fingerprint the screen showed, for the host and port it named. The
+    /// agent appends it to that environment's own `known_hosts`, and answers what
+    /// it did (written, already known, or why nothing was written).
+    pub fn accept_host_key(
+        &self,
+        host: &str,
+        port: u16,
+        key_type: &str,
+        fingerprint_sha256: &str,
+    ) -> Result<AcceptHostKeyDto, IpcError> {
+        self.call(
+            None,
+            "accept_host_key",
+            Some(json!({
+                "host": host,
+                "port": port,
+                "keyType": key_type,
+                "fingerprintSha256": fingerprint_sha256,
+            })),
+        )
+        .map(|(accepted, _)| accepted)
+    }
+
+    /// What is at `path` in the environment the agent runs in: a folder, a file, or
+    /// nothing. Read only, and no repository is opened.
+    pub fn path_state(&self, path: &str) -> Result<PathStateDto, IpcError> {
+        self.call(None, "path_state", Some(json!({ "path": path })))
+            .map(|(state, _)| state)
+    }
+
+    /// Sends one background request and registers it, so that its notifications and
+    /// its answer go to the returned queue. `method` is both the request and the
+    /// name of the notification it streams (`<method>/event`).
+    fn start_pending(
+        &self,
+        bound_to: Option<u64>,
+        method: &'static str,
+        operation_id: &str,
+        params: Value,
+    ) -> Result<Pending, IpcError> {
+        let mut inner = self.lock_within(self.request_timeout).ok_or_else(|| {
+            IpcError::agent_failed(format!(
+                "The EvolGit agent timed out: the request waited {:?} for another one to finish",
+                self.request_timeout
+            ))
+        })?;
+        if let Some(session) = bound_to {
+            if inner.session != session || !inner.running() {
+                return Err(IpcError::unknown_repository());
+            }
+        }
+        self.start(&mut inner)?;
+        inner.last_id += 1;
+        let request_id = inner.last_id;
+        let session = inner.session;
+        let State::Ready(running) = &inner.state else {
+            return Err(IpcError::agent_failed("The EvolGit agent is not running"));
+        };
+        let line = request_line(request_id, method, Some(params))?;
+        let notification = match method {
+            "commit" => COMMIT_EVENT_METHOD,
+            "clone" => CLONE_EVENT_METHOD,
+            other => {
+                return Err(IpcError::new(
+                    "internal_error",
+                    format!("{other} is not a background method of this client"),
+                ))
+            }
+        };
+        match running.start_operation(notification, operation_id, request_id, line) {
+            Ok(Some((events, registration))) => Ok(Pending {
+                events,
+                registration,
+                request_id,
+                session,
+            }),
+            Ok(None) => Err(IpcError::new(
+                "internal_error",
+                format!("An operation with the operation id {operation_id} is already running"),
+            )),
+            Err(fault) => Err(self.fail(&mut inner, fault)),
+        }
+    }
+
+    /// Waits for a started operation, handing each of its events to `on_event` in
+    /// order, and returns its final answer. `capped` is the event a caller that fell
+    /// behind is told about; `what` and `then` describe it when the session dies
+    /// before the answer arrives.
+    fn wait_operation<T, R>(
+        &self,
+        pending: Pending,
+        mut on_event: impl FnMut(T),
+        capped: impl FnOnce(usize) -> T,
+        what: &str,
+        then: &str,
+    ) -> Result<R, IpcError>
+    where
+        T: OperationEvent + DeserializeOwned,
+        R: FinalAnswer + DeserializeOwned,
+    {
+        let Pending {
+            events,
+            registration,
+            request_id,
+            session,
+        } = pending;
+        let mut sent = 0;
+        let fault = loop {
+            match events.recv() {
+                Ok(Streamed::Event(line, counted)) => {
+                    if counted {
+                        registration.backlog.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    match parse_operation_event::<T>(&line, &registration.operation_id) {
+                        Ok(event) => {
+                            sent += event.output_bytes();
+                            on_event(event);
+                        }
+                        Err(fault) => break fault,
+                    }
+                }
+                Ok(Streamed::Final(Ok(line))) => {
+                    // Output the client had to drop because the caller fell behind.
+                    let gap = registration.backlog.1.load(Ordering::SeqCst) > 0;
+                    drop(registration);
+                    if gap {
+                        on_event(capped(sent));
+                    }
+                    return match parse_reply(&line, request_id) {
+                        Ok(Reply::Result(value)) => match serde_json::from_value(value) {
+                            Ok(mut result) => {
+                                if gap {
+                                    FinalAnswer::mark_output_truncated(&mut result);
+                                }
+                                self.record_success(session);
+                                Ok(result)
+                            }
+                            Err(error) => Err(self.operation_fault(
+                                session,
+                                Fault::Malformed(format!("unexpected result for {what}: {error}")),
+                                what,
+                                then,
+                            )),
+                        },
+                        // The agent answered: the process is healthy even if it refused.
+                        Ok(Reply::Error(error)) => {
+                            self.record_success(session);
+                            Err(map_rpc_error(error))
+                        }
+                        Err(fault) => Err(self.operation_fault(session, fault, what, then)),
+                    };
+                }
+                Ok(Streamed::Final(Err(fault))) => break fault,
+                Err(mpsc::RecvError) => break Fault::Closed,
+            }
+        };
+        drop(registration);
+        Err(self.operation_fault(session, fault, what, then))
+    }
+
     fn record_success(&self, session: u64) {
         let mut inner = self.lock();
         if inner.session == session {
@@ -531,10 +691,10 @@ impl AgentClient {
         }
     }
 
-    /// A transport failure while a commit was pending. The session is failed
-    /// unless it was already replaced; either way the outcome of the commit
-    /// is unknown and the message says so.
-    fn commit_fault(&self, session: u64, fault: Fault) -> IpcError {
+    /// A transport failure while an operation was pending. The session is failed
+    /// unless it was already replaced; either way the outcome is unknown and the
+    /// message says so, in the terms of the operation that was running.
+    fn operation_fault(&self, session: u64, fault: Fault, what: &str, then: &str) -> IpcError {
         let mut inner = self.lock();
         let error = if inner.session == session && matches!(inner.state, State::Ready(_)) {
             self.fail(&mut inner, fault)
@@ -544,7 +704,7 @@ impl AgentClient {
         IpcError::new(
             &error.code,
             format!(
-                "{}; the commit was running, so its outcome is unknown: check the repository's history before committing again",
+                "{}; the {what} was running, so its outcome is unknown: {then}",
                 error.message
             ),
         )
@@ -674,6 +834,7 @@ impl AgentClient {
             Ok(session) => {
                 inner.state = State::Ready(session);
                 inner.session += 1;
+                inner.needs_restart = false;
                 inner.last_error = None;
                 Ok(())
             }
@@ -843,23 +1004,86 @@ fn request(session: &Session, id: u64, line: Vec<u8>, timeout: Duration) -> Resu
     parse_reply(&session.exchange(id, line, timeout)?, id)
 }
 
-/// The event of a `commit/event` line routed to `operation_id`. `Finished` is
-/// the response to `commit` and never a notification.
-fn parse_event(line: &[u8], operation_id: &str) -> Result<CommitEventDto, Fault> {
+/// One event of a running operation, as the client counts it: the bytes of an
+/// output event are what a caller that fell behind is told about.
+trait OperationEvent {
+    fn output_bytes(&self) -> usize;
+}
+
+impl OperationEvent for CommitEventDto {
+    fn output_bytes(&self) -> usize {
+        match self {
+            Self::Output { text, .. } => text.len(),
+            _ => 0,
+        }
+    }
+}
+
+impl OperationEvent for CloneEventDto {
+    fn output_bytes(&self) -> usize {
+        match self {
+            Self::Output { text, .. } => text.len(),
+            _ => 0,
+        }
+    }
+}
+
+/// A final answer whose retained output can be marked as incomplete, because the
+/// client had to drop events its caller never took.
+trait FinalAnswer {
+    fn mark_output_truncated(&mut self);
+}
+
+impl FinalAnswer for CommitFinalDto {
+    fn mark_output_truncated(&mut self) {
+        if let Self::Failed { output, .. } = self {
+            output.truncated = true;
+        }
+    }
+}
+
+impl FinalAnswer for CloneFinalDto {
+    fn mark_output_truncated(&mut self) {
+        if let Self::Failed { output, .. } = self {
+            output.truncated = true;
+        }
+    }
+}
+
+impl FinalAnswer for CloneRunDto {
+    fn mark_output_truncated(&mut self) {
+        if let Self::Failed { output, .. } = self {
+            output.truncated = true;
+        }
+    }
+}
+
+/// The event of a notification line routed to `operation_id`, for the method it
+/// was routed by. The terminal event is always the response to the request, never
+/// a notification, so one here is a violation.
+fn parse_operation_event<T: DeserializeOwned>(line: &[u8], operation_id: &str) -> Result<T, Fault> {
     #[derive(Deserialize)]
     struct Line {
-        params: CommitEventNotificationDto,
+        params: Params,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Params {
+        operation_id: String,
+        #[serde(flatten)]
+        event: Value,
     }
     let Line { params } = serde_json::from_slice(line)
-        .map_err(|error| Fault::Malformed(format!("invalid commit event: {error}")))?;
+        .map_err(|error| Fault::Malformed(format!("invalid operation event: {error}")))?;
     if params.operation_id != operation_id
-        || matches!(params.event, CommitEventDto::Finished { .. })
+        || params.event.get("event").and_then(Value::as_str) == Some("finished")
     {
         return Err(Fault::Malformed(
-            "a commit event does not belong to its commit".into(),
+            "an event does not belong to its operation".into(),
         ));
     }
-    Ok(params.event)
+    serde_json::from_value(params.event)
+        .map_err(|error| Fault::Malformed(format!("invalid operation event: {error}")))
 }
 
 fn parse_reply(bytes: &[u8], id: u64) -> Result<Reply, Fault> {

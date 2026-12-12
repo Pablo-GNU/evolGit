@@ -4,6 +4,7 @@ use tauri::Manager;
 
 mod commands;
 pub mod ipc;
+pub mod recent;
 
 /// Whether the WebView keeps its own accelerator keys (print, find, reload, DevTools...). Release builds turn them off,
 /// because the app is not a browser page (`ui/src/browser-keys.ts` cancels the same keys in the UI); a debug build keeps
@@ -40,14 +41,20 @@ pub fn run() -> tauri::Result<()> {
             if let Ok(resources) = app.path().resource_dir() {
                 state = state.with_agent_bundle(resources.join("agent").join("evolgit-agent"));
             }
+            // The Recent list: app data, never a repository and never `.git` (D6).
+            if let Ok(directory) = app.path().app_data_dir() {
+                state = state.with_recent(recent::RecentStore::in_directory(directory));
+            }
             app.manage(Arc::new(state));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_repository,
+            commands::check_location,
             commands::list_worktrees,
             commands::worktree_status,
             commands::close_repository,
+            commands::recent_repositories,
             commands::list_environments,
             commands::rescan_environments,
             commands::enable_environment,
@@ -56,7 +63,10 @@ pub fn run() -> tauri::Result<()> {
             commands::commit_context,
             commands::commit_preview,
             commands::commit,
-            commands::cancel_commit
+            commands::cancel_commit,
+            commands::clone,
+            commands::cancel_clone,
+            commands::accept_host_key
         ])
         .run(tauri::generate_context!())
 }

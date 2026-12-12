@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn run(
+pub(crate) fn run(
     command: &mut Command,
     timeout: Duration,
     limit: usize,

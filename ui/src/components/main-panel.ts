@@ -11,7 +11,10 @@ export type PanelModel =
 
 export function createMainPanel() {
   const changes = createChanges();
-  const element = h("main", { class: "main", id: "main", tabindex: "-1", "aria-label": "Selected worktree" });
+  // A named region inside the workbench's main landmark (app.ts), as the board's workspace holds no second main.
+  const element = h("div", {
+    class: "main", id: "main", tabindex: "-1", role: "region", "aria-label": "Selected worktree",
+  });
 
   function branchBar(status: WorktreeStatusDto) {
     const branch = branchSummary(status.branch);
@@ -29,7 +32,7 @@ export function createMainPanel() {
     if (model.kind === "empty") {
       fill(element, h("div", { class: "empty" },
         h("h2", {}, "Open a repository to see its worktrees"),
-        h("p", { class: "muted" }, "Use Open… (Ctrl+O) or paste a path above.")));
+        h("p", { class: "muted" }, "Use Open (Ctrl+O) to choose a repository.")));
     } else if (model.kind === "message") {
       fill(element, h("div", { class: "empty" },
         h("h2", {}, model.title), model.detail && h("p", { class: "muted" }, model.detail)));

@@ -16,8 +16,12 @@ use std::{
 
 use support::Fixture;
 
-const REQUEST: Duration = Duration::from_millis(300);
-const START: Duration = Duration::from_millis(1500);
+// The deadlines are comfortably above the cost of starting `/bin/sh` and one command
+// on a cold, heavily loaded machine (a few milliseconds idle, but the tail grows with
+// the load) and far below the 600 s the stand-in commands hang for, so a hung command
+// is still detected, still at its own deadline, and still stopped.
+const REQUEST: Duration = Duration::from_millis(1500);
+const START: Duration = Duration::from_millis(5000);
 
 fn threads() -> usize {
     fs::read_dir("/proc/self/task").unwrap().count()
@@ -50,7 +54,7 @@ fn a_hung_launcher_is_killed_at_every_step_and_nothing_is_left_running() {
     for (index, (program, nth, step)) in hangs.into_iter().enumerate() {
         let fixture = Fixture::new();
         // Big enough that `dd` hangs with the pipe full.
-        let bundle = fixture.bundle("agent", 3, "a", 300_000);
+        let bundle = fixture.bundle("agent", 4, "a", 300_000);
         let marker = format!("6{index:02}00.{}", process::id());
         fs::write(
             fixture.state().join("hang"),

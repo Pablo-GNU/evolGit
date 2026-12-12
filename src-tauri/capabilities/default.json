@@ -1,13 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Repository inspection, the choice of environments and the commit editor's commands, from the main window.",
+  "description": "Repository inspection, the choice of environments, the commit editor's commands and the clone with its host-key answer, from the main window.",
   "windows": ["main"],
   "permissions": [
     "allow-open-repository",
+    "allow-check-location",
     "allow-list-worktrees",
     "allow-worktree-status",
     "allow-close-repository",
+    "allow-recent-repositories",
     "allow-list-environments",
     "allow-rescan-environments",
     "allow-enable-environment",
@@ -17,6 +19,9 @@
     "allow-commit-preview",
     "allow-commit",
     "allow-cancel-commit",
+    "allow-clone",
+    "allow-cancel-clone",
+    "allow-accept-host-key",
     "dialog:allow-open"
   ]
 }

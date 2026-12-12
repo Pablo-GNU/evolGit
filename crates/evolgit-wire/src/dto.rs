@@ -15,10 +15,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::{base64, environments::EnvironmentDto};
 
-#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PathDto {
     pub display: String,
     pub raw: String,
+}
+
+impl PathDto {
+    /// A path this side produced (a destination the user typed, a `known_hosts` the
+    /// environment named). A path Git printed keeps its exact bytes: use
+    /// [`PathDto::from`] for it.
+    pub fn of_path(path: &std::path::Path) -> Self {
+        let display = path.to_string_lossy().into_owned();
+        Self {
+            raw: base64::encode(display.as_bytes()),
+            display,
+        }
+    }
 }
 
 impl From<GitPath> for PathDto {
@@ -30,7 +43,7 @@ impl From<GitPath> for PathDto {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryDto {
     pub id: String,
@@ -44,7 +57,38 @@ pub struct RepositoryDto {
     pub git: GitDto,
 }
 
+/// Whether `open_repository` registered the repository, or Open only goes to a tab
+/// that already has it: one repository is one handle (`D2`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenOutcomeDto {
+    /// This call registered it, and its id is new.
+    Opened,
+    /// The app already had it open: this call registered nothing, and `repository`
+    /// is the tab Open goes to.
+    AlreadyOpen,
+}
+
+/// The answer of `open_repository`. The repository keeps the shape the UI already
+/// reads; `outcome` says whether the call registered it or found its tab (`D2`).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRepositoryDto {
+    pub outcome: OpenOutcomeDto,
+    #[serde(flatten)]
+    pub repository: RepositoryDto,
+}
+
+impl From<RepositoryDto> for OpenRepositoryDto {
+    fn from(repository: RepositoryDto) -> Self {
+        Self {
+            outcome: OpenOutcomeDto::Opened,
+            repository,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LocationDto {
     Native,
@@ -53,11 +97,147 @@ pub enum LocationDto {
     OtherUnc,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum WarningDto {
     WslUncPath { distro: String },
     SlowWindowsMount,
+}
+
+impl From<LocationWarning> for WarningDto {
+    fn from(warning: LocationWarning) -> Self {
+        match warning {
+            LocationWarning::WslUncPath { distro } => Self::WslUncPath { distro },
+            LocationWarning::SlowWindowsMount => Self::SlowWindowsMount,
+        }
+    }
+}
+
+/// What a read-only location check found, exactly once: the answer to
+/// `check_location`, the check Open runs before it opens anything (`D4`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LocationCheckStateDto {
+    /// Open would register this repository.
+    Ready,
+    /// The app already has this repository open: Open goes to that tab (`D2`).
+    AlreadyOpen,
+    /// A linked worktree's own folder: Open registers the repository with that worktree selected.
+    Worktree,
+    /// A folder inside a worktree: Open resolves it to `root`.
+    Subfolder,
+    /// The folder exists and is not a Git repository or worktree.
+    NotARepository,
+    /// The folder is not there.
+    MissingFolder,
+    /// A path of a WSL distribution that is not enabled for EvolGit.
+    DistributionNotEnabled,
+    /// A Clone destination that already holds the clone of the URL its check carried
+    /// (`T14`): the app offers that clone instead of refusing a folder it would never
+    /// overwrite. Only an enabled native check answers it; Open's own check carries no
+    /// URL and never answers it.
+    AlreadyCloned,
+}
+
+/// The answer of `check_location`: the state of one environment and path, and
+/// what the state needs to be shown and acted on. A check registers nothing, so
+/// typing a path never changes what is open (`D4`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationCheckDto {
+    pub state: LocationCheckStateDto,
+    /// The environment the path belongs to: the host, or the distribution that serves it.
+    pub environment: EnvironmentDto,
+    /// The resolved repository root; present exactly for `ready`, `alreadyOpen`,
+    /// `worktree`, `subfolder` and `alreadyCloned`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<PathDto>,
+    /// The open repository the path is; present exactly for `alreadyOpen`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+    /// The owning repository of a native linked worktree; `root` still names the selected checkout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_repository_root: Option<PathDto>,
+    /// A native Clone preview found an occupied destination that is not a repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination_not_empty: Option<bool>,
+    /// Notes that do not change the state, such as the slow `/mnt/c` path; absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<WarningDto>,
+}
+
+impl LocationCheckDto {
+    /// The path is a repository Open can register.
+    pub fn found(
+        state: LocationCheckStateDto,
+        environment: EnvironmentDto,
+        root: PathDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state,
+            environment,
+            root: Some(root),
+            repository_id: None,
+            worktree_repository_root: None,
+            destination_not_empty: None,
+            warnings,
+        }
+    }
+
+    /// Open goes to the tab that already has this repository.
+    pub fn already_open(
+        environment: EnvironmentDto,
+        repository_id: String,
+        root: PathDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state: LocationCheckStateDto::AlreadyOpen,
+            environment,
+            root: Some(root),
+            repository_id: Some(repository_id),
+            worktree_repository_root: None,
+            destination_not_empty: None,
+            warnings,
+        }
+    }
+
+    /// The destination already holds the clone the checked URL names (`T14`).
+    pub fn already_cloned(
+        environment: EnvironmentDto,
+        root: PathDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state: LocationCheckStateDto::AlreadyCloned,
+            environment,
+            root: Some(root),
+            repository_id: None,
+            worktree_repository_root: None,
+            destination_not_empty: None,
+            warnings,
+        }
+    }
+
+    /// The path has no repository, or its distribution is not enabled. The
+    /// notes of the location come anyway: a `/mnt/c` path is slow whether or not
+    /// it holds a repository.
+    pub fn without_repository(
+        state: LocationCheckStateDto,
+        environment: EnvironmentDto,
+        warnings: Vec<WarningDto>,
+    ) -> Self {
+        Self {
+            state,
+            environment,
+            root: None,
+            repository_id: None,
+            worktree_repository_root: None,
+            destination_not_empty: None,
+            warnings,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -169,10 +349,7 @@ impl RepositoryDto {
         let warnings = repository
             .warnings
             .into_iter()
-            .map(|warning| match warning {
-                LocationWarning::WslUncPath { distro } => WarningDto::WslUncPath { distro },
-                LocationWarning::SlowWindowsMount => WarningDto::SlowWindowsMount,
-            })
+            .map(WarningDto::from)
             .collect();
         Self {
             id,
@@ -307,4 +484,16 @@ impl From<Conflict> for ConflictDto {
             .into(),
         }
     }
+}
+
+/// What is at a path, from the environment that can see it: the read probe the
+/// WSL route needs to tell a file from a folder that is not there, as the native
+/// location check already does (R3-002). Read-only: it looks at the path and
+/// writes nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PathStateDto {
+    Directory,
+    File,
+    Missing,
 }

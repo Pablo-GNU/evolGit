@@ -1,11 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseRepositoryDto, parseWorktreeDto,
+  parseAcceptHostKeyDto, parseCloneEventDto, parseCloneStartedDto, parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseLocationCheckDto, parseOpenRepositoryDto, parseRecentRepositoryList, parseWorktreeDto,
   parseWorktreeStatusDto,
 } from "./guards";
 import type {
-  CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+  AcceptHostKeyDto, CloneEventDto, ClonePlanDto, CloneStartedDto, CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, LocationCheckDto, OpenRepositoryDto, RecentRepositoryDto, WorktreeDto, WorktreeStatusDto,
 } from "./types";
 
 // Command failures are data, not rejected promises. The picker returns null on
@@ -13,10 +13,19 @@ import type {
 export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: IpcError };
 
 export interface IpcClient {
-  openRepository(path: string): Promise<IpcResult<RepositoryDto>>;
+  // One repository is one handle (D2): the answer says whether this call registered it, or whether it is the
+  // tab that already has it, whose `id` Open switches to.
+  openRepository(path: string): Promise<IpcResult<OpenRepositoryDto>>;
+  // The read-only check Open runs before it opens anything: one state for an environment and a path, and no
+  // registered repository, so typing a path never changes what is open. `url` is the Clone dialog's source URL
+  // (T14): with it a destination that already holds that clone answers alreadyCloned; Open sends none.
+  checkLocation(path: string, url?: string): Promise<IpcResult<LocationCheckDto>>;
   listWorktrees(repositoryId: string): Promise<IpcResult<WorktreeDto[]>>;
   worktreeStatus(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<WorktreeStatusDto>>;
   closeRepository(repositoryId: string): Promise<IpcResult<void>>;
+  // The Recent list of app data: at most ten entries, most recent first. A missing, unreadable or corrupt file is an
+  // empty list, never an error; `open_repository` records the repository once it is open.
+  recentRepositories(): Promise<IpcResult<RecentRepositoryDto[]>>;
   listEnvironments(includeToolOwned: boolean): Promise<IpcResult<EnvironmentEntryDto[]>>;
   rescanEnvironments(includeToolOwned: boolean): Promise<IpcResult<EnvironmentEntryDto[]>>;
   // Without a confirmation the answer is a plan and nothing was done; the plan's token confirms it.
@@ -40,7 +49,25 @@ export interface IpcClient {
   ): Promise<IpcResult<CommitStartedDto>>;
   // Asks the running commit to stop; what happened to HEAD arrives as its final event.
   cancelCommit(operationId: string): Promise<IpcResult<void>>;
+  // Clone: the destination path decides the environment that runs Git, so a distribution destination is refused
+  // until its agent can clone. Answers at once with the operation id; the output, the phases and the typed
+  // result then arrive at `onEvent` in order, the "finished" event last and only once.
+  clone(plan: ClonePlanDto, onEvent: (event: CloneEventDto) => void): Promise<IpcResult<CloneStartedDto>>;
+  // Asks the running clone to stop; what it left at the destination arrives as its final event.
+  cancelClone(operationId: string): Promise<IpcResult<void>>;
+  // Accepts exactly the host key the screen showed, in the environment whose known_hosts is written. A key that is
+  // not presented now, a changed key or an unwritable file comes back as the answer's own refusal.
+  acceptHostKey(request: AcceptHostKeyRequest): Promise<IpcResult<AcceptHostKeyDto>>;
   pickFolder(): Promise<string | null>;
+}
+
+// The arguments of `accept_host_key`: what the host-key confirmation showed and the user confirmed.
+export interface AcceptHostKeyRequest {
+  environment: EnvironmentDto;
+  host: string;
+  port: number;
+  keyType: string;
+  fingerprintSha256: string;
 }
 
 function ipcError(error: unknown): IpcError {
@@ -78,8 +105,80 @@ const unreadableEvent: CommitEventDto = {
   result: { outcome: "error", code: "internal_error", message: "Unexpected IPC event" },
 };
 
+// The same for a clone: its dialog waits for a terminal event too.
+const unreadableCloneEvent: CloneEventDto = {
+  event: "finished",
+  result: { outcome: "error", code: "internal_error", message: "Unexpected IPC event" },
+};
+
+const finished = (event: { event: string }): boolean => event.event === "finished";
+
+// How one streamed command's events are read: only decoding is guarded, and a shape the UI cannot read stands
+// for the terminal event instead of leaving the dialog waiting.
+interface Streamed<E> {
+  parse: (value: unknown) => E;
+  unreadable: E;
+}
+
+// A command that answers at once and then streams: at most one terminal event reaches the caller, and none
+// before the caller has the answer with the operation id (a refusal found at once can reach the channel ahead
+// of it): events are held until the caller's continuation has run, then delivered in order.
+function streamed<T, E>(
+  name: string,
+  args: (channel: Channel<unknown>) => Record<string, unknown>,
+  parse: (value: unknown) => T,
+  stream: Streamed<E>,
+  onEvent: (event: E) => void,
+): Promise<IpcResult<T>> {
+  const channel = new Channel<unknown>();
+  const held: E[] = [];
+  let live = false;
+  let terminal = false;
+  const deliver = (event: E) => {
+    if (terminal) return;
+    terminal = finished(event as { event: string });
+    onEvent(event);
+  };
+  channel.onmessage = (message) => {
+    let event: E;
+    try {
+      event = stream.parse(message);
+    } catch {
+      event = stream.unreadable;
+    }
+    if (live) deliver(event);
+    else held.push(event);
+  };
+  // One event at a time: a caller exception on one never stops the later ones (the terminal) from being
+  // delivered; the first such exception is thrown when the drain is done.
+  const drain = () => {
+    live = true;
+    let failure: { error: unknown } | undefined;
+    for (let event = held.shift(); event; event = held.shift()) {
+      try {
+        deliver(event);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
+  };
+  return command(name, args(channel), parse).then((result) => {
+    if (result.ok) {
+      setTimeout(drain, 0);
+    } else {
+      // Refused or malformed: nothing started, so held and late events are ignored.
+      live = terminal = true;
+      held.length = 0;
+    }
+    return result;
+  });
+}
+
 export const tauriIpcClient: IpcClient = {
-  openRepository: (path) => command("open_repository", { path }, parseRepositoryDto),
+  openRepository: (path) => command("open_repository", { path }, parseOpenRepositoryDto),
+  checkLocation: (path, url) =>
+    command("check_location", url === undefined ? { path } : { path, url }, parseLocationCheckDto),
   listWorktrees: (repositoryId) => command("list_worktrees", { repositoryId }, (value) => {
     if (!Array.isArray(value)) throw new TypeError("Invalid IPC worktree list");
     return Array.from(value, parseWorktreeDto);
@@ -89,6 +188,7 @@ export const tauriIpcClient: IpcClient = {
   closeRepository: (repositoryId) => command("close_repository", { repositoryId }, (value) => {
     if (value !== null) throw new TypeError("Invalid IPC close acknowledgement");
   }),
+  recentRepositories: () => command("recent_repositories", {}, parseRecentRepositoryList),
   listEnvironments: (includeToolOwned) => command("list_environments", { includeToolOwned }, parseEntries),
   rescanEnvironments: (includeToolOwned) => command("rescan_environments", { includeToolOwned }, parseEntries),
   enableEnvironment: (name, confirmation) => command(
@@ -101,57 +201,26 @@ export const tauriIpcClient: IpcClient = {
   commitPreview: (repositoryId, worktreePathRaw, plan) =>
     command("commit_preview", { repositoryId, worktreePathRaw, plan }, parseCommitPreviewDto),
   commit(repositoryId, worktreePathRaw, plan, snapshotToken, onEvent) {
-    // Only decoding is guarded: an exception of the caller's callback is the caller's and passes through.
-    // At most one terminal event reaches the caller, and none before the caller has the answer with the
-    // operation id (a refusal found at once can reach the channel ahead of it): events are held until the
-    // caller's continuation has run, then delivered in order.
-    const channel = new Channel<unknown>();
-    const held: CommitEventDto[] = [];
-    let live = false;
-    let terminal = false;
-    const deliver = (event: CommitEventDto) => {
-      if (terminal) return;
-      terminal = event.event === "finished";
-      onEvent(event);
-    };
-    channel.onmessage = (message) => {
-      let event: CommitEventDto;
-      try {
-        event = parseCommitEventDto(message);
-      } catch {
-        event = unreadableEvent;
-      }
-      if (live) deliver(event);
-      else held.push(event);
-    };
-    // One event at a time: a caller exception on one never stops the later ones (the terminal) from being
-    // delivered; the first such exception is thrown when the drain is done.
-    const drain = () => {
-      live = true;
-      let failure: { error: unknown } | undefined;
-      for (let event = held.shift(); event; event = held.shift()) {
-        try {
-          deliver(event);
-        } catch (error) {
-          failure ??= { error };
-        }
-      }
-      if (failure) throw failure.error;
-    };
-    return command(
-      "commit", { repositoryId, worktreePathRaw, plan, snapshotToken, onEvent: channel }, parseCommitStartedDto,
-    ).then((result) => {
-      if (result.ok) {
-        setTimeout(drain, 0);
-      } else {
-        // Refused or malformed: nothing started, so held and late events are ignored.
-        live = terminal = true;
-        held.length = 0;
-      }
-      return result;
-    });
+    return streamed(
+      "commit",
+      (channel) => ({ repositoryId, worktreePathRaw, plan, snapshotToken, onEvent: channel }),
+      parseCommitStartedDto,
+      { parse: parseCommitEventDto, unreadable: unreadableEvent },
+      onEvent,
+    );
   },
   cancelCommit: (operationId) => command("cancel_commit", { operationId }, parseAcknowledgement),
+  clone(plan, onEvent) {
+    return streamed(
+      "clone",
+      (channel) => ({ plan, onEvent: channel }),
+      parseCloneStartedDto,
+      { parse: parseCloneEventDto, unreadable: unreadableCloneEvent },
+      onEvent,
+    );
+  },
+  cancelClone: (operationId) => command("cancel_clone", { operationId }, parseAcknowledgement),
+  acceptHostKey: (request) => command("accept_host_key", { ...request }, parseAcceptHostKeyDto),
   async pickFolder() {
     try {
       const path: unknown = await open({ directory: true, multiple: false });

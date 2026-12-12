@@ -1,0 +1,22 @@
+[
+  {
+    "outcome": "written",
+    "path": {
+      "display": "/home/user/.ssh/known_hosts",
+      "raw": "L2hvbWUvdXNlci8uc3NoL2tub3duX2hvc3Rz"
+    }
+  },
+  {
+    "outcome": "alreadyKnown"
+  },
+  {
+    "code": "clone_host_key_fingerprint_mismatch",
+    "message": "The key presented now does not match the accepted fingerprint SHA256:5cB3x1kQ9pR7sT2uV4wY6zA8bC0dE1fG2hI3jK4lM5n (presented: [\"SHA256:9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5x\"])",
+    "outcome": "refused"
+  },
+  {
+    "code": "clone_host_key_changed",
+    "message": "The host key for git.example.invalid:2222 (ssh-ed25519) is different from the one known; it is never replaced from here",
+    "outcome": "refused"
+  }
+]

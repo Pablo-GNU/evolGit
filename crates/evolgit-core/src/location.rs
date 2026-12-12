@@ -33,9 +33,7 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
         .find_map(|&quote| path.strip_prefix(quote)?.strip_suffix(quote))
         .unwrap_or(path);
 
-    let invalid = |reason: &str| CoreError::InvalidPath {
-        reason: reason.into(),
-    };
+    let invalid = invalid_path;
     if path.trim().is_empty() {
         return Err(invalid("path is empty"));
     }
@@ -47,11 +45,19 @@ pub fn parse_input_path(raw: &str) -> Result<InputPath, CoreError> {
         if is_drive_absolute(drive) {
             return Ok(InputPath(drive.into()));
         }
-    } else if path.starts_with('/') || is_drive_absolute(path) || unc_share(path).is_some() {
+    } else if path.starts_with('/') || is_drive_absolute(path) || is_unc(path) {
         return Ok(InputPath(path.into()));
     }
 
     Err(invalid("expected an absolute Unix, drive, or UNC path"))
+}
+
+/// The refusal of a path that is not an absolute Unix, drive, or UNC path, in the
+/// words `parse_input_path` and `route_location_on` share.
+fn invalid_path(reason: &str) -> CoreError {
+    CoreError::InvalidPath {
+        reason: reason.into(),
+    }
 }
 
 /// Classifies paths without consulting the filesystem. Only Windows treats
@@ -62,11 +68,8 @@ pub fn classify_location(path: &str) -> LocationKind {
 
 /// `classify_location` for a given host.
 pub fn classify_location_on(host: Host, path: &str) -> LocationKind {
-    if let Some((server, distro)) = unc_share(path) {
-        let is_unc = host == Host::Windows || path.starts_with(r"\\");
-        if is_unc
-            && (server.eq_ignore_ascii_case("wsl$") || server.eq_ignore_ascii_case("wsl.localhost"))
-        {
+    if host == Host::Windows || path.starts_with(r"\\") {
+        if let Some((distro, _)) = wsl_unc_parts(path) {
             return LocationKind::WslUnc {
                 distro: distro.into(),
             };
@@ -110,16 +113,25 @@ impl Host {
     }
 }
 
-/// `route_location` for a given host. On Windows a bare absolute Linux path
+/// `route_location_on` for a given host. On Windows a bare absolute Linux path
 /// (`/home/...`, `/mnt/c/...`: it starts with `/` and is not a `//host/share`
 /// UNC path) is refused: it belongs to no environment, and neither Windows Git
-/// nor an agent may guess one. On Linux nothing changes.
+/// nor an agent may guess one. A leading `//` is a UNC path's forward-slash
+/// spelling on Windows, never a Unix root, so a `//` path that names no share
+/// (a doubled separator before the share's name included) is refused as an
+/// invalid path, in the same words as its backslash spelling, instead of being
+/// advised to be written as a WSL path. On Linux nothing changes.
 pub fn route_location_on(
     host: Host,
     path: &str,
     enabled_distros: &[String],
 ) -> Result<Route, CoreError> {
-    if host == Host::Windows && path.starts_with('/') && unc_share(path).is_none() {
+    if host == Host::Windows && path.starts_with('/') && !is_unc(path) {
+        if path.starts_with("//") {
+            return Err(invalid_path(
+                "expected an absolute Unix, drive, or UNC path",
+            ));
+        }
         return Err(CoreError::LinuxPathOnWindows { path: path.into() });
     }
     Ok(route(host, path, enabled_distros))
@@ -138,13 +150,10 @@ fn route(host: Host, path: &str, enabled_distros: &[String]) -> Route {
             .iter()
             .find(|name| name.eq_ignore_ascii_case(&distro))
         {
-            // classify_location guarantees `\\host\distro` or `//host/distro` here.
-            let rest = path.get(2..).unwrap_or_default();
-            let segments: Vec<&str> = rest
-                .split(['\\', '/'])
-                .skip(2)
-                .filter(|segment| !segment.is_empty())
-                .collect();
+            // `classify_location_on` answered `WslUnc`, so these parts exist.
+            let segments = wsl_unc_parts(path)
+                .map(|(_, segments)| segments)
+                .unwrap_or_default();
             return Route::Wsl {
                 distro: enabled.clone(),
                 linux_path: format!("/{}", segments.join("/")),
@@ -170,6 +179,18 @@ fn is_drive_absolute(path: &str) -> bool {
     )
 }
 
+/// Whether `path` names a UNC share: a host and a share after its leading `\\` or
+/// `//`. It is a share only where both are there, so `\\server\\share` (an empty
+/// share) is not one, as in slice 1. A repeated separator after the host is tolerated
+/// only where it names the same path — the WSL hosts
+/// ([`wsl_unc_parts`], `T7`, `T8`).
+fn is_unc(path: &str) -> bool {
+    unc_share(path).is_some() || wsl_unc_parts(path).is_some()
+}
+
+/// A UNC path's host and share, as typed: `\\host\share` and `//host/share`. An empty
+/// field is not filled by the next one, so a repeated separator before the share's
+/// name is not that share.
 fn unc_share(path: &str) -> Option<(&str, &str)> {
     let prefix = path
         .strip_prefix(r"\\")
@@ -177,6 +198,26 @@ fn unc_share(path: &str) -> Option<(&str, &str)> {
     let mut fields = prefix.split(['\\', '/']);
     let (host, share) = (fields.next()?, fields.next()?);
     (!host.is_empty() && !share.is_empty()).then_some((host, share))
+}
+
+/// A WSL UNC path's distribution and the segments of its path inside that
+/// distribution. Repeated separators are dropped, so a doubled separator after the
+/// host (`\\wsl.localhost\\Debian\home`) is the same path as `\\wsl.localhost\Debian\home`.
+fn wsl_unc_parts(path: &str) -> Option<(&str, Vec<&str>)> {
+    let mut fields = unc_fields(path)?;
+    let server = fields.next()?;
+    if !(server.eq_ignore_ascii_case("wsl$") || server.eq_ignore_ascii_case("wsl.localhost")) {
+        return None;
+    }
+    Some((fields.next()?, fields.collect()))
+}
+
+/// What follows a path's leading `\\` or `//`, with repeated separators dropped.
+fn unc_fields(path: &str) -> Option<impl Iterator<Item = &str>> {
+    let prefix = path
+        .strip_prefix(r"\\")
+        .or_else(|| path.strip_prefix("//"))?;
+    Some(prefix.split(['\\', '/']).filter(|field| !field.is_empty()))
 }
 
 #[cfg(test)]

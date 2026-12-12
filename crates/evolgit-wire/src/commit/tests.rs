@@ -41,7 +41,7 @@ fn a_plan_dto_becomes_the_typed_plan_with_every_option() {
         sign_off: true,
         signing: SigningDto::NoSign,
         allow_empty: true,
-        co_authors: vec!["Example User <user@example.invalid>".into()],
+        co_authors: vec!["Example Usér <user@example.invalid>".into()],
     };
     let typed = dto.to_plan().unwrap();
     assert_eq!(typed.message, "Reword me");
@@ -49,7 +49,7 @@ fn a_plan_dto_becomes_the_typed_plan_with_every_option() {
     assert!(typed.reset_author && typed.skip_hooks && typed.sign_off && typed.allow_empty);
     assert_eq!(typed.signing, Signing::NoSign);
     assert_eq!(typed.co_authors.len(), 1);
-    assert_eq!(typed.co_authors[0].name, "Example User");
+    assert_eq!(typed.co_authors[0].name, "Example Usér");
     assert_eq!(typed.co_authors[0].email, "user@example.invalid");
 
     let amend = CommitPlanDto {

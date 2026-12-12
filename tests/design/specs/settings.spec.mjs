@@ -344,6 +344,25 @@ await inChrome(async ({open,size,ev,errors,call})=> {
   assert.match(await visibleText(ev,'#accounts'),/If the server refuses an action, EvolGit says so and keeps your work\./);
   console.log('PASS: Pull request Settings defaults, shortcut search and no per-account creation switch');
 
+  await go('keyboard');await focus(ev,'#shortcut-search');
+  const repositoryShortcuts=[['Open repository','Ctrl+O'],['Clone repository','Ctrl+Shift+O'],
+    ['Previous repository tab','Alt+PageUp'],['Next repository tab','Alt+PageDown'],['Close repository tab','Ctrl+W']];
+  const shortcutDetails=()=>ev(()=>[...document.querySelectorAll('#shortcut-list > div')].filter(row=>row.getClientRects().length)
+    .map(row=>[row.querySelector('dt').innerText.trim(),[...row.querySelectorAll('kbd')].map(key=>key.innerText.trim())]));
+  for(const [action,key] of repositoryShortcuts){
+    const row=(await shortcutDetails()).find(([label])=>label===action);
+    assert.ok(row,`Keyboard lists ${action}: ${JSON.stringify(await shortcutDetails())}`);
+    assert.equal(row[1][0],key,`${action} key`);
+  }
+  assert.deepEqual((await shortcutDetails()).find(([label])=>label==='Close repository tab')[1],['Ctrl+W','Delete'],
+    'closing a tab lists both of its keys');
+  for(const [action,key] of repositoryShortcuts)for(const term of [action,key]){
+    await press(call,'a','KeyA',65,2);await call('Input.insertText',{text:term});
+    assert.deepEqual((await shortcutDetails()).map(([label])=>label),[action],`search by ${term}`);
+  }
+  await press(call,'a','KeyA',65,2);await press(call,'Backspace','Backspace',8);
+  console.log('PASS: Keyboard lists open, clone, previous/next tab and close tab with their keys and finds each by action and key');
+
   // Regression of the earlier sections
   for(const id of ['general','appearance','keyboard','diff-merge','accounts','notifications','about'])
     assert.ok(await ev(id=>{document.querySelector(`.category-rail [aria-controls=${id}]`).click();const s=document.getElementById(id);return !s.hidden&&s.getClientRects().length>0;},id),`section ${id}`);

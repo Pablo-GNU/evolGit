@@ -364,6 +364,11 @@
               <div data-search-aliases="avatar avatars"><dt>Toggle profile pictures</dt><dd><kbd><samp>Command palette</samp></kbd></dd></div>
               <div><dt>Open commands in the Workbench</dt><dd><kbd>Ctrl+P</kbd></dd></div>
               <div><dt>Refresh repository</dt><dd><kbd>F5</kbd></dd></div>
+              <div><dt>Open repository</dt><dd><kbd>Ctrl+O</kbd></dd></div>
+              <div><dt>Clone repository</dt><dd><kbd>Ctrl+Shift+O</kbd></dd></div>
+              <div><dt>Previous repository tab</dt><dd><kbd>Alt+PageUp</kbd></dd></div>
+              <div><dt>Next repository tab</dt><dd><kbd>Alt+PageDown</kbd></dd></div>
+              <div><dt>Close repository tab</dt><dd><kbd>Ctrl+W</kbd> · <kbd>Delete</kbd></dd></div>
               <div><dt>View: Workspace</dt><dd><kbd>Ctrl+1</kbd> · <kbd><samp>Command palette</samp></kbd></dd></div>
               <div><dt>View: Pull requests</dt><dd><kbd>Ctrl+2</kbd> · <kbd><samp>Command palette</samp></kbd></dd></div>
               <div><dt>View: Issues</dt><dd><kbd>Ctrl+3</kbd> · <kbd><samp>Command palette</samp></kbd></dd></div>
@@ -1915,7 +1920,7 @@
       ['example author', '<path fill="#f3b4be" d="M0 0h24v24H0z"/><path fill="#523344" d="M4 20V10a8 8 0 0 1 16 0v10Z"/><path fill="#a52f57" d="M4 24v-2a8 8 0 0 1 16 0v2Z"/><circle fill="#ffceab" cx="12" cy="12" r="5"/><path fill="#523344" d="M6 11a6 6 0 0 1 12-1l-5-3-3 4Z"/><path stroke="#523344" stroke-width="1.5" stroke-linecap="round" d="M10 12h.1m3.9 0h.1"/>'],
       ['example user', '<path fill="#98d9cb" d="M0 0h24v24H0z"/><path fill="#20685c" d="M3 24a9 8 0 0 1 18 0Z"/><circle fill="#bf7e57" cx="12" cy="11" r="6"/><path fill="#3c2925" d="M6 10V7l4-4 7 2 1 5-5-3Z"/><path fill="none" stroke="#3c2925" stroke-width="1.3" d="M7.5 10.5h4v3h-4Zm5 0h4v3h-4Zm-1 1h1"/>'],
       ['example reviewer', '<path fill="#c6bcf0" d="M0 0h24v24H0z"/><path fill="#533c9b" d="M3 24a9 8 0 0 1 18 0Z"/><path fill="#4a2632" d="M4 10a8 8 0 0 1 16 0v5l-3 4H7l-3-4Z"/><circle fill="#9a543b" cx="12" cy="12" r="5"/><path fill="#4a2632" d="M5 10a7 7 0 0 1 14 0l-4 1-3-4-3 4Z"/><path stroke="#ffdb7b" stroke-width="2" d="M7 15v3m10-3v3"/>'],
-      ['pablo-gnu', '<path fill="#f4cb82" d="M0 0h24v24H0z"/><path fill="#315959" d="M2 24a10 8 0 0 1 20 0Z"/><circle fill="#e6a577" cx="12" cy="11" r="6"/><path fill="#2c3d4d" d="M5 9V7a7 5 0 0 1 14 0v2h3v2H5ZM7 13l3 2h4l3-2-2 5H9Z"/><path stroke="#2c3d4d" stroke-width="1.5" stroke-linecap="round" d="M10 12h.1m3.9 0h.1"/>'],
+      ['project-user', '<path fill="#f4cb82" d="M0 0h24v24H0z"/><path fill="#315959" d="M2 24a10 8 0 0 1 20 0Z"/><circle fill="#e6a577" cx="12" cy="11" r="6"/><path fill="#2c3d4d" d="M5 9V7a7 5 0 0 1 14 0v2h3v2H5ZM7 13l3 2h4l3-2-2 5H9Z"/><path stroke="#2c3d4d" stroke-width="1.5" stroke-linecap="round" d="M10 12h.1m3.9 0h.1"/>'],
     ]);
     const avatarColors = ['#34326a', '#b9dbcf', '#6a3a2a', '#c4cee1'];
     function avatar(name, size = 16, label = name, resolved = true) {
@@ -1963,7 +1968,7 @@
     const on = (name, fn, event = 'click') => control(name).addEventListener(event, fn);
 
     const providers = {
-      github: { name: 'GitHub', url: 'https://github.com', login: 'pablo-gnu' },
+      github: { name: 'GitHub', url: 'https://github.com', login: 'project-user' },
       gitea: { name: 'Gitea', url: 'https://gitea.com', login: 'example-user' },
       self: { name: 'Self-hosted Gitea', url: '', login: 'example-user' },
     };
@@ -1980,7 +1985,7 @@
     const demoToken = { ending: '…a3f9', expiry: 'Jan 14, 2027' };
     const replacementToken = { ending: '…b701', expiry: '' };
     const accounts = [
-      { id: '1', name: 'GitHub', provider: 'github', url: providers.github.url, login: 'pablo-gnu', method: 'browser', state: 'success' },
+      { id: '1', name: 'GitHub', provider: 'github', url: providers.github.url, login: 'project-user', method: 'browser', state: 'success' },
       { id: '2', name: 'Self-hosted Gitea', provider: 'self', url: 'https://git.example.test:8443/dev/git', login: 'example-user',
         method: 'token', token: demoToken, certificate: certificates[0], state: 'success' },
     ];

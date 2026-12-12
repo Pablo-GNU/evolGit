@@ -356,7 +356,7 @@ fn hello_has_no_git_when_git_cannot_run() {
     command.env("PATH", "");
     let mut agent = Agent::spawn_command(command);
     let hello = agent.result("hello", json!({}));
-    assert_eq!(hello["protocolVersion"], 3);
+    assert_eq!(hello["protocolVersion"], 4);
     assert!(hello.get("git").is_none(), "{hello}");
 }
 
@@ -368,7 +368,7 @@ fn agent_serves_the_read_only_methods_against_real_repositories() {
 
     let hello = agent.result("hello", json!({}));
     assert!(hello["agentVersion"].is_string());
-    assert_eq!(hello["protocolVersion"], 3);
+    assert_eq!(hello["protocolVersion"], 4);
 
     let main = agent.result("open_repository", json!({"path": path_str(&fixture.main)}));
     assert_shape(&main, "repository-main.json");
