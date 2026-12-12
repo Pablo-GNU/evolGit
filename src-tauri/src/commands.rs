@@ -1,6 +1,10 @@
 use std::sync::Arc;
 
-use evolgit_wire::{diff::WorktreeDiffDto, stage::StageEventDto};
+use evolgit_wire::{
+    diff::WorktreeDiffDto,
+    discard::{DiscardPreviewDto, DiscardResultDto},
+    stage::{StageEventDto, StageLockDto},
+};
 use tauri::{ipc::Channel, State};
 
 use crate::ipc::{
@@ -14,7 +18,10 @@ use crate::ipc::{
     environments,
     error::IpcError,
     handlers::{self, AppState},
-    worktree::{self, WorktreeDiffRequest, WorktreeStageRequest},
+    worktree::{
+        self, WorktreeDiffRequest, WorktreeDiscardPreviewRequest, WorktreeDiscardRequest,
+        WorktreeStageRequest,
+    },
 };
 
 async fn blocking<T: Send + 'static>(
@@ -85,6 +92,30 @@ pub(crate) async fn worktree_stage(
     blocking(move || {
         commit_ops::worktree_stage(&state, request, |event| {
             // Closing the window does not change the reviewed index action.
+            let _ = on_event.send(event);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn worktree_discard_preview(
+    state: State<'_, Arc<AppState>>,
+    request: WorktreeDiscardPreviewRequest,
+) -> Result<DiscardPreviewDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || worktree::worktree_discard_preview(&state, request)).await
+}
+
+#[tauri::command]
+pub(crate) async fn worktree_discard(
+    state: State<'_, Arc<AppState>>,
+    request: WorktreeDiscardRequest,
+    on_event: Channel<StageLockDto>,
+) -> Result<DiscardResultDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || {
+        commit_ops::worktree_discard(&state, request, |event| {
             let _ = on_event.send(event);
         })
     })

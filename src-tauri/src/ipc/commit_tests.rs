@@ -986,14 +986,18 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
         }
     );
     let patch = diff(DiffSideDto::Unstaged, tracked.raw.clone()).unwrap();
-    assert!(
-        matches!(patch.content, DiffContentDto::Patch { hunks, .. } if hunks.len() == 1 && hunks[0].text.ends_with("-base\n+dirty\n"))
-    );
+    let DiffContentDto::Patch { ref hunks, .. } = patch.content else {
+        panic!("expected tracked file patch");
+    };
     assert_eq!(fs::read(&linked_index).unwrap(), before);
     let fixtures: serde_json::Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/ipc/worktree-actions.json"
     ))
     .unwrap();
+    assert_eq!(
+        serde_json::to_value(hunks).unwrap(),
+        fixtures["diffs"][0]["content"]["hunks"]
+    );
     let expect_refusal = |actual: IpcError, index: usize| {
         assert_eq!(
             serde_json::to_value(actual).unwrap(),
@@ -1160,7 +1164,131 @@ fn stage_lock_events_and_commit_exclusion_use_one_write_slot(route: Route) {
     assert_eq!(fixture.head(), head);
 }
 
+fn discard_ipc_previews_the_selected_worktree_but_refuses_confirmation(route: Route) {
+    use serde_json::{json, Value};
+    use tauri::{
+        ipc::{CallbackFn, InvokeBody},
+        test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY},
+        webview::InvokeRequest,
+    };
+
+    let fixture = Fixture::new(route);
+    git(
+        &fixture.repo,
+        &["worktree", "add", "-b", "topic", "../linked"],
+    );
+    let linked = fixture.temp.0.join("linked");
+    let tree = list_worktrees(&fixture.state, fixture.id.clone())
+        .unwrap()
+        .into_iter()
+        .find(|tree| tree.path.display == path_string(&linked))
+        .unwrap();
+    fs::write(linked.join("tracked.txt"), b"dirty\n").unwrap();
+    fs::write(linked.join("new.txt"), b"new\n").unwrap();
+    let main_index = fs::read(fixture.repo.join(".git/index")).unwrap();
+    let index = fixture.repo.join(".git/worktrees/linked/index");
+    let before = fs::read(&index).unwrap();
+    let lock = index.with_file_name("index.lock");
+    fs::write(&lock, "external").unwrap();
+
+    let app = mock_builder()
+        .manage(Arc::clone(&fixture.state))
+        .invoke_handler(tauri::generate_handler![
+            crate::commands::worktree_discard_preview,
+            crate::commands::worktree_discard,
+        ])
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let invoke = |cmd: &str, body: Value| {
+        get_ipc_response(
+            &view,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/ipc/worktree-discard.json"
+    ))
+    .unwrap();
+    let mut request = json!({
+        "repositoryId": fixture.id,
+        "worktreePathRaw": tree.path.raw,
+        "selection": { "scope": { "kind": "all" }, "deleteNewFiles": true }
+    });
+    let preview = invoke("worktree_discard_preview", json!({ "request": request })).unwrap();
+    assert_eq!(preview["worktree"], json!(tree.path));
+    assert_eq!(
+        preview["recoveryUnavailableReason"],
+        expected["preview"]["recoveryUnavailableReason"]
+    );
+    assert_eq!(
+        preview["steps"][0]["args"],
+        expected["preview"]["steps"][0]["args"]
+    );
+    assert_eq!(preview["steps"][0]["paths"][0]["display"], "tracked.txt");
+    assert_eq!(preview["steps"][1]["action"], "deleteUntracked");
+    assert_eq!(preview["steps"][1]["paths"][0]["display"], "new.txt");
+    assert_eq!(preview["excludedNewFiles"], json!([]));
+    assert!(preview["review"]
+        .as_str()
+        .is_some_and(|review| !review.is_empty()));
+
+    let mut invalid = request.clone();
+    invalid["selection"]["scope"] = json!({ "kind": "file", "pathRaw": "bad!" });
+    assert_eq!(
+        invoke("worktree_discard_preview", json!({ "request": invalid })),
+        Err(expected["refusals"][2].clone())
+    );
+    let mut stale = request.clone();
+    stale["selection"]["scope"] = json!({
+        "kind": "hunk", "pathRaw": "dHJhY2tlZC50eHQ=", "side": "unstaged",
+        "index": 0, "review": "stale"
+    });
+    assert_eq!(
+        invoke("worktree_discard_preview", json!({ "request": stale })),
+        Err(expected["refusals"][1].clone())
+    );
+    request["review"] = preview["review"].clone();
+    for change in [
+        None,
+        Some(("review", json!("forged"))),
+        Some(("repositoryId", json!("closed"))),
+    ] {
+        let mut confirmation = request.clone();
+        if let Some((field, value)) = change {
+            confirmation[field] = value;
+        }
+        assert_eq!(
+            invoke(
+                "worktree_discard",
+                json!({ "request": confirmation, "onEvent": "__CHANNEL__:0" })
+            ),
+            Err(expected["refusals"][0].clone())
+        );
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(fs::read(&lock).unwrap(), b"external");
+        assert_eq!(
+            fs::read(fixture.repo.join(".git/index")).unwrap(),
+            main_index
+        );
+        assert_eq!(fs::read(linked.join("tracked.txt")).unwrap(), b"dirty\n");
+        assert_eq!(fs::read(linked.join("new.txt")).unwrap(), b"new\n");
+    }
+}
+
 on_both_routes!(
+    discard_ipc_previews_the_selected_worktree_but_refuses_confirmation,
     diff_and_all_file_and_hunk_actions_use_the_selected_worktree,
     stage_lock_events_and_commit_exclusion_use_one_write_slot,
     a_commit_starts_at_once_and_finishes_with_the_new_head,

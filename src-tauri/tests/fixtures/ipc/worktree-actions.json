@@ -1,18 +1,17 @@
 {
   "diffRequests": [
-    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "unstaged", "pathRaw": "YQ==" },
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "unstaged", "pathRaw": "dHJhY2tlZC50eHQ=" },
     { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "untracked", "pathRaw": "Yg==" },
     { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "side": "staged", "pathRaw": "Yw==" }
   ],
   "diffs": [
     {
       "side": "unstaged",
-      "path": { "display": "a", "raw": "YQ==" },
-      "originalPath": { "display": "old", "raw": "b2xk" },
+      "path": { "display": "tracked.txt", "raw": "dHJhY2tlZC50eHQ=" },
       "content": {
         "kind": "patch",
-        "header": "--- a/old\n+++ b/a\n",
-        "hunks": [{ "oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "text": "@@ -1 +1 @@\n-old\n-new\n" }]
+        "header": "--- a/tracked.txt\n+++ b/tracked.txt\n",
+        "hunks": [{ "oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "text": "@@ -1 +1 @@\n-base\n+dirty\n" }]
       },
       "hunkReview": "hunk-key"
     },
@@ -22,7 +21,7 @@
   "stageRequests": [
     { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "stage", "scope": { "kind": "all" }, "snapshotToken": "snapshot" },
     { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "unstage", "scope": { "kind": "file", "pathRaw": "Yg==" }, "snapshotToken": "snapshot" },
-    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "stage", "scope": { "kind": "hunk", "pathRaw": "YQ==", "index": 0, "review": "hunk-key" }, "snapshotToken": "snapshot" }
+    { "repositoryId": "r1", "worktreePathRaw": "L3JlcG8=", "direction": "stage", "scope": { "kind": "hunk", "pathRaw": "dHJhY2tlZC50eHQ=", "index": 0, "review": "hunk-key" }, "snapshotToken": "snapshot" }
   ],
   "events": [
     { "attempt": 1, "max": 5, "path": "/repo/.git/index.lock" },

@@ -128,12 +128,26 @@ impl Capture {
 }
 
 impl RepositoryService {
+    /// Check D7 before an executor is chosen or a write slot is taken.
+    pub fn require_discard_recovery(&self) -> Result<(), CoreError> {
+        #[cfg(test)]
+        if self.discard_enabled {
+            return Ok(());
+        }
+        Err(CoreError::DiscardUnavailable)
+    }
+
     pub fn worktree_discard_preview(
         &self,
         repo: &Repository,
         worktree_path: &GitPath,
         request: &DiscardRequest,
     ) -> Result<DiscardPreview, CoreError> {
+        // Check before resolving the worktree: an older Git can also lack
+        // the worktree/path capabilities needed for the preview itself.
+        if !self.runner.supports_discard_pathspec_file()? {
+            return Err(CoreError::DiscardMissingCapability);
+        }
         let entry = self.resolve_worktree(repo, worktree_path)?;
         let worktree = entry.worktree.path;
         let dir = native_git_path(&worktree)?;
@@ -159,9 +173,7 @@ impl RepositoryService {
         review: &str,
         mut on_lock: impl FnMut(LockAttempt, &Path),
     ) -> Result<DiscardResult, CoreError> {
-        if !self.discard_enabled {
-            return Err(CoreError::DiscardUnavailable);
-        }
+        self.require_discard_recovery()?;
         let entry = self.resolve_worktree(repo, worktree_path)?;
         let worktree = &entry.worktree.path;
         let dir = native_git_path(worktree)?;

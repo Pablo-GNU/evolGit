@@ -5,6 +5,30 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 authors.workspace = true
+# Discard probes are unit-test modules: their recovery bypass is not built
+# into the library used by the desktop or the agent, even when testing them.
+autotests = false
+
+[[test]]
+name = "commit_write"
+
+[[test]]
+name = "repository_service"
+
+[[test]]
+name = "smoke"
+
+[[test]]
+name = "smoke_real_repository"
+
+[[test]]
+name = "stage"
+
+[[test]]
+name = "stage_probe"
+
+[[test]]
+name = "worktree_diff"
 
 [dependencies]
 evolgit-git = { path = "../evolgit-git" }

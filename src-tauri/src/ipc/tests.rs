@@ -975,6 +975,8 @@ fn shell_only_allows_the_listed_app_commands_and_folder_open() {
             "allow-worktree-status",
             "allow-worktree-diff",
             "allow-worktree-stage",
+            "allow-worktree-discard-preview",
+            "allow-worktree-discard",
             "allow-close-repository",
             "allow-recent-repositories",
             "allow-list-environments",

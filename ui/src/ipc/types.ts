@@ -276,10 +276,46 @@ export interface WorktreeStageRequest {
   snapshotToken: string;
 }
 
+export type StageLockDto = { attempt: number; max: number; path: string };
 export type StageEventDto =
-  | { attempt: number; max: number; path: string }
+  | StageLockDto
   // Git lost the race at write time; there is no further attempt.
   | { event: "writeLocked"; path: string };
+
+export type DiscardScopeDto =
+  | { kind: "all" }
+  | { kind: "file"; pathRaw: string }
+  | { kind: "hunk"; pathRaw: string; side: DiffSideDto; index: number; review: string };
+
+export interface WorktreeDiscardPreviewRequest {
+  repositoryId: string;
+  worktreePathRaw: string;
+  selection: { scope: DiscardScopeDto; deleteNewFiles?: boolean };
+}
+
+export interface WorktreeDiscardRequest extends WorktreeDiscardPreviewRequest {
+  // The opaque review from the preview of exactly this selection.
+  review: string;
+}
+
+export type DiscardActionDto =
+  | "restoreHead" | "deleteStagedNew" | "deleteUntracked"
+  | "reverseUnstagedHunk" | "reverseStagedHunk";
+
+export interface DiscardPreviewDto {
+  worktree: PathDto;
+  steps: { action: DiscardActionDto; args: string[]; paths: PathDto[]; patch?: string }[];
+  excludedNewFiles: PathDto[];
+  recoveryUnavailableReason: string;
+  review: string;
+}
+
+export interface DiscardResultDto {
+  // Null means the effect could not be observed, not that it was unchanged.
+  effects: { path: PathDto; indexChanged: boolean | null; worktreeChanged: boolean | null }[];
+  unattemptedPaths: PathDto[];
+  failure?: IpcError & { action: DiscardActionDto };
+}
 
 export const ipcErrorCodes = [
   "invalid_path",
@@ -329,6 +365,9 @@ export const ipcErrorCodes = [
   // An index write overlaps another write, or wrote successfully but could not read fresh status.
   "write_busy",
   "index_refresh_failed",
+  // Discard preview is read-only; exact recovery must be proven before execution.
+  "discard_unavailable",
+  "discard_missing_capability",
   // The clone and its host key (src-tauri/tests/fixtures/ipc/errors.json). The destination path decides the
   // environment: one clone per destination at a time, and a distribution destination runs that
   // distribution's own agent (T8) while a distribution that is not enabled is refused here.

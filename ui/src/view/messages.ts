@@ -124,6 +124,11 @@ const messages: Record<string, Entry> = {
     title: "The index changed, but its status could not be refreshed",
     hint: "Refresh the worktree and review what is staged before taking another action.",
   }),
+  discard_unavailable: () => ({ title: "Discard is unavailable" }),
+  discard_missing_capability: () => ({
+    title: "Git lacks the required Discard capability",
+    hint: "Update Git in this repository's environment, then reopen the repository.",
+  }),
   wsl_commit_unavailable: () => ({
     title: "Enable this WSL distribution to commit here",
     hint: "This repository is on a WSL distribution that is not enabled for EvolGit, and EvolGit will not run Windows Git on a WSL path. Enable the distribution in Settings, under SSH & Environments, then try again.",

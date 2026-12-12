@@ -58,6 +58,8 @@ pub enum CoreError {
     StaleStageReview,
     /// Discard execution is disabled until recovery has been proven.
     DiscardUnavailable,
+    /// Git cannot receive the reviewed literal path list for restore or rm.
+    DiscardMissingCapability,
     /// Discard no longer matches the reviewed target, scope or bytes.
     StaleDiscardReview,
     /// A commit or index operation already owns this repository's write slot.
@@ -94,6 +96,7 @@ impl CoreError {
                 "stale_snapshot"
             }
             Self::DiscardUnavailable => "discard_unavailable",
+            Self::DiscardMissingCapability => "discard_missing_capability",
             Self::WriteBusy => "write_busy",
             Self::IndexRefreshFailed(_) => "index_refresh_failed",
             Self::IndexLocked { .. } => "index_locked",
@@ -174,6 +177,9 @@ impl fmt::Display for CoreError {
                 "The selected changes no longer match; refresh and review them again before staging or unstaging",
             ),
             Self::DiscardUnavailable => f.write_str(crate::DISCARD_UNAVAILABLE_REASON),
+            Self::DiscardMissingCapability => f.write_str(
+                "Discard needs Git 2.26 or newer for --pathspec-from-file and --pathspec-file-nul.",
+            ),
             Self::StaleDiscardReview => f.write_str(
                 "The selected changes no longer match; refresh and review them again before discarding",
             ),

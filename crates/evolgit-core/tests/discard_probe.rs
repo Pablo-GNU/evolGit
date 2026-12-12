@@ -1,15 +1,14 @@
 //! Independent verifier probes for T4 Discard (system-temp repositories only).
 #![allow(clippy::unwrap_used)]
 
-mod common;
-
 use std::{fs, path::Path};
 
-use common::{git, git_output, linked, TempDir};
-use evolgit_core::{
+use super::discard_test_support as common;
+use crate::{
     CoreError, DiffSide, DiscardAction, DiscardRequest, DiscardScope, Repository,
     RepositoryService, DISCARD_UNAVAILABLE_REASON,
 };
+use common::{git, git_output, linked, TempDir};
 use evolgit_git::path::GitPath;
 
 fn p(name: &str) -> GitPath {
@@ -398,23 +397,25 @@ fn q8_hunk_never_deletes_a_file_and_lock_refuses_hunks() {
     let d = s
         .worktree_diff(&r, &r.root, DiffSide::Unstaged, &p("tracked.txt"))
         .unwrap();
-    if let Some(review) = d.hunk_review {
-        let rq = req(
-            DiscardScope::Hunk {
-                path: p("tracked.txt"),
-                side: DiffSide::Unstaged,
-                index: 0,
-                review,
-            },
-            true,
-        );
-        assert_eq!(
-            s.worktree_discard_preview(&r, &r.root, &rq)
-                .unwrap_err()
-                .code(),
-            "invalid_path"
-        );
-    }
+    assert!(matches!(d.content, crate::DiffContent::Patch { .. }));
+    let rq = req(
+        DiscardScope::Hunk {
+            path: p("tracked.txt"),
+            side: DiffSide::Unstaged,
+            index: 0,
+            review: d.hunk_review.unwrap(),
+        },
+        true,
+    );
+    let before = raw_index(&dir);
+    assert_eq!(
+        s.worktree_discard_preview(&r, &r.root, &rq)
+            .unwrap_err()
+            .code(),
+        "invalid_path"
+    );
+    assert!(!dir.join("tracked.txt").exists());
+    assert_eq!(raw_index(&dir), before);
     git(&dir, &["checkout", "--", "tracked.txt"]);
     fs::write(dir.join("tracked.txt"), "").unwrap();
     let rq = req(hunk(&s, &r, DiffSide::Unstaged, "tracked.txt", 0), true);
@@ -466,19 +467,25 @@ fn q9_nested_repo_symlink_and_ignored() {
     std::os::unix::fs::symlink("tracked.txt", dir.join("ln")).unwrap();
     fs::write(dir.join("tracked.txt"), "edit\n").unwrap();
     let (s, r) = open(&dir);
-    if let Ok(pv) = s.worktree_discard_preview(&r, &r.root, &req(DiscardScope::All, true)) {
-        for st in &pv.steps {
-            for path in &st.paths {
-                assert!(
-                    !path.to_string().starts_with("nested") && path.to_string() != "ln",
-                    "would delete {path}"
-                );
-            }
-        }
-    }
+    let before = raw_index(&dir);
+    let refused = s
+        .worktree_discard_preview(&r, &r.root, &req(DiscardScope::All, true))
+        .unwrap_err();
+    assert_eq!(refused.code(), "invalid_path");
+    assert_eq!(raw_index(&dir), before);
+    assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"edit\n");
+    assert_eq!(fs::read(dir.join("nested/inner")).unwrap(), b"inner\n");
+    assert_eq!(
+        fs::read_link(dir.join("ln")).unwrap(),
+        Path::new("tracked.txt")
+    );
+    assert_eq!(fs::read(dir.join("ign")).unwrap(), b"keep\n");
     let pv = s
         .worktree_discard_preview(&r, &r.root, &req(DiscardScope::All, false))
         .unwrap();
+    assert_eq!(pv.excluded_new_files, [p("ln"), p("nested/")]);
+    assert_eq!(pv.steps.len(), 1);
+    assert_eq!(pv.steps[0].paths, [p("tracked.txt")]);
     s.worktree_discard(
         &r,
         &r.root,
@@ -659,6 +666,52 @@ fn bulk_opt_in_refuses_an_untracked_directory_entry() {
         ],
     );
     assert!(nested.join(".git").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_reports_git_missing_pathspec_file_support_after_open() {
+    use common::write_executable;
+    use evolgit_git::GitRunner;
+
+    let t = TempDir::new();
+    let dir = t.committed_repo();
+    fs::write(dir.join("tracked.txt"), b"edit\n").unwrap();
+    fs::write(dir.join("staged-new"), b"staged\n").unwrap();
+    git(&dir, &["add", "staged-new"]);
+    fs::write(dir.join("untracked"), b"new\n").unwrap();
+    let before = raw_index(&dir);
+    let (_, repo) = open(&dir);
+    let wrapper = t.path().join("older-git");
+    // Open requires 2.36+, but the Git on PATH can change after Open.
+    write_executable(
+        &wrapper,
+        r#"
+for arg in "$@"; do
+    case "$arg" in
+        --version) printf 'git version 2.25.4\n'; exit 0;;
+        --pathspec-from-file=*|--pathspec-file-nul) exit 129;;
+    esac
+done
+exec git "$@"
+"#,
+    );
+    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
+    let preview = |file| {
+        service.worktree_discard_preview(&repo, &repo.root, &req(DiscardScope::File(p(file)), true))
+    };
+    for file in ["tracked.txt", "staged-new"] {
+        let refusal = preview(file).unwrap_err();
+        assert_eq!(refusal.code(), "discard_missing_capability");
+        assert_eq!(
+            refusal.to_string(),
+            "Discard needs Git 2.26 or newer for --pathspec-from-file and --pathspec-file-nul."
+        );
+    }
+    assert_eq!(raw_index(&dir), before);
+    assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"edit\n");
+    assert_eq!(fs::read(dir.join("staged-new")).unwrap(), b"staged\n");
+    assert_eq!(fs::read(dir.join("untracked")).unwrap(), b"new\n");
 }
 
 #[test]

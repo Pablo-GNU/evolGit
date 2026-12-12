@@ -1,15 +1,14 @@
 //! Destructive operations are exercised only in system-temp repositories.
 #![allow(clippy::unwrap_used)]
 
-mod common;
-
 use std::{fs, path::Path};
 
-use common::{git, linked, TempDir};
-use evolgit_core::{
+use super::discard_test_support as common;
+use crate::{
     CoreError, DiffSide, DiscardAction, DiscardPreview, DiscardRequest, DiscardResult,
     DiscardScope, Repository, RepositoryService,
 };
+use common::{git, linked, TempDir};
 use evolgit_git::path::GitPath;
 
 fn path(name: &str) -> GitPath {
@@ -319,7 +318,7 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
         assert_eq!(fs::read(dir.join(file)).unwrap(), changed.as_bytes());
         fs::write(dir.join(file), &both).unwrap();
         let result = discard(&service, &repo, &req, &reviewed);
-        assert!(result.failure.is_none());
+        assert_eq!(result.failure, None, "{side:?}");
         assert_eq!(
             result.effects[0].index_changed,
             Some(side == DiffSide::Staged)

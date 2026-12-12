@@ -25,7 +25,17 @@ use crate::{
 mod commit_write;
 mod diff;
 mod discard;
+#[cfg(test)]
+#[path = "../tests/discard_probe.rs"]
+mod discard_probes;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod discard_test_support;
+#[cfg(test)]
+#[path = "../tests/discard.rs"]
+mod discard_tests;
 mod stage;
+
 pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
 pub use diff::{DiffContent, DiffSide, DiffUnavailable, PatchHunk, WorktreeDiff};
 pub use discard::{
@@ -34,11 +44,18 @@ pub use discard::{
 };
 pub use stage::{StageDirection, StageEvent, StageScope};
 
+/// Repository inspection and guarded writes in the selected environment.
+///
+/// A production caller cannot opt into the test-only Discard engine:
+/// ```compile_fail
+/// evolgit_core::RepositoryService::new().with_discard_enabled_for_tests();
+/// ```
 pub struct RepositoryService {
     runner: GitRunner,
     /// Runs the same Git program as `runner`.
     commit_runner: CommitRunner,
     environment: Environment,
+    #[cfg(test)]
     discard_enabled: bool,
 }
 
@@ -115,6 +132,7 @@ impl RepositoryService {
             commit_runner: CommitRunner::new().with_program(runner.program().to_path_buf()),
             runner,
             environment: Environment::Native,
+            #[cfg(test)]
             discard_enabled: false,
         }
     }
@@ -122,8 +140,8 @@ impl RepositoryService {
     /// Exercises the destructive engine in disposable repositories. This is
     /// not recovery proof; production constructors must leave the gate closed
     /// until a verified recovery implementation exists (slice 5 D7).
-    #[doc(hidden)]
-    pub fn with_discard_enabled_for_tests(mut self) -> Self {
+    #[cfg(test)]
+    fn with_discard_enabled_for_tests(mut self) -> Self {
         self.discard_enabled = true;
         self
     }

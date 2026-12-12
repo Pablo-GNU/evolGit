@@ -25,6 +25,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "worktree_status",
         "worktree_diff",
         "worktree_stage",
+        "worktree_discard_preview",
+        "worktree_discard",
         "close_repository",
         "recent_repositories",
         "list_environments",

@@ -20,6 +20,7 @@ import recents from "../../../src-tauri/tests/fixtures/ipc/recent-repositories.j
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import actions from "../../../src-tauri/tests/fixtures/ipc/worktree-actions.json";
+import discard from "../../../src-tauri/tests/fixtures/ipc/worktree-discard.json";
 import { tauriIpcClient as client } from "./client";
 import type { CommitPlanDto } from "./types";
 
@@ -68,6 +69,63 @@ it("sends the reviewed worktree requests and validates responses, refusals and l
     expect(await client.worktreeStage(request, onEvent)).toEqual({ ok: false, error });
     expect(onEvent.mock.calls).toEqual(error.code === "index_locked" ? actions.events.map((event) => [event]) : []);
   }
+});
+
+it("accepts a worktree hunk shaped like real Git output", async () => {
+  const request = actions.diffRequests[0] as Parameters<typeof client.worktreeDiff>[0];
+  const diff = actions.diffs[0];
+  vi.mocked(invoke).mockResolvedValueOnce(diff);
+  const response = await client.worktreeDiff(request);
+  expect(response.ok && response.value.content.kind === "patch" && response.value.content.hunks)
+    .toEqual([{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, text: "@@ -1 +1 @@\n-base\n+dirty\n" }]);
+});
+
+it("rejects hunk reviews on non-patches and wait events outside their attempt bounds", async () => {
+  const request = actions.diffRequests[1] as Parameters<typeof client.worktreeDiff>[0];
+  vi.mocked(invoke).mockResolvedValueOnce({ ...actions.diffs[1], hunkReview: "not-a-patch-key" });
+  expect(await client.worktreeDiff(request))
+    .toEqual({ ok: false, error: { code: "internal_error", message: "Unexpected IPC failure" } });
+
+  const stage = actions.stageRequests[0] as Parameters<typeof client.worktreeStage>[0];
+  const onEvent = vi.fn();
+  const valid = { attempt: 1, max: 5, path: "/repo/.git/index.lock" };
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    for (const attempt of [0, 6, 1]) channels.at(-1)?.onmessage({ ...valid, attempt });
+    return status;
+  });
+  expect(await client.worktreeStage(stage, onEvent)).toEqual({ ok: true, value: status });
+  expect(onEvent.mock.calls).toEqual([[valid]]);
+});
+
+it("sends typed discard requests and preserves preview, refusal and partial-result payloads", async () => {
+  const request = discard.previewRequest as Parameters<typeof client.worktreeDiscardPreview>[0];
+  const confirmation = discard.confirmRequest as Parameters<typeof client.worktreeDiscard>[0];
+  vi.mocked(invoke).mockResolvedValueOnce(discard.preview);
+  expect(await client.worktreeDiscardPreview(request)).toEqual({ ok: true, value: discard.preview });
+  expect(invoke).toHaveBeenLastCalledWith("worktree_discard_preview", { request });
+
+  const onEvent = vi.fn();
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    channels.at(-1)?.onmessage({ attempt: 0, max: 5, path: "/repo/.git/index.lock" });
+    channels.at(-1)?.onmessage(discard.events[0]);
+    return discard.partial;
+  });
+  expect(await client.worktreeDiscard(confirmation, onEvent)).toEqual({ ok: true, value: discard.partial });
+  expect(invoke).toHaveBeenLastCalledWith("worktree_discard", { request: confirmation, onEvent: channels.at(-1) });
+  expect(onEvent.mock.calls).toEqual(discard.events.map((event) => [event]));
+
+  onEvent.mockClear();
+  for (const error of discard.refusals) {
+    vi.mocked(invoke).mockRejectedValueOnce(error);
+    expect(await client.worktreeDiscard(confirmation, onEvent)).toEqual({ ok: false, error });
+  }
+  expect(onEvent).not.toHaveBeenCalled();
+  vi.mocked(invoke).mockRejectedValueOnce(discard.refusals.at(-1));
+  expect(await client.worktreeDiscardPreview(request)).toEqual({ ok: false, error: discard.refusals.at(-1) });
+
+  vi.mocked(invoke).mockResolvedValueOnce({ ...discard.partial, unattemptedPaths: null });
+  expect(await client.worktreeDiscard(confirmation, onEvent))
+    .toEqual({ ok: false, error: { code: "internal_error", message: "Unexpected IPC failure" } });
 });
 
 it("rejects malformed worktree diff and staging responses", async () => {

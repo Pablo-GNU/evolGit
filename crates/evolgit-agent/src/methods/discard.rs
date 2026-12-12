@@ -1,4 +1,4 @@
-//! Discard methods for the core/agent contract, not exposed by desktop IPC.
+//! Discard RPC: preview is read-only, and the same core gate prevents execution.
 
 use std::sync::Arc;
 

@@ -346,6 +346,12 @@ export const mockIpcClient: IpcClient = {
   async worktreeStage() {
     return fail({ code: "internal_error", message: "Staging is not available in the mock client" });
   },
+  async worktreeDiscardPreview() {
+    return fail({ code: "internal_error", message: "Discard preview is not available in the mock client" });
+  },
+  async worktreeDiscard() {
+    return fail({ code: "internal_error", message: "Discard is not available in the mock client" });
+  },
   async worktreeStatus(repositoryId, worktreePathRaw) {
     await delay();
     return lookup(repositoryId, (found) => {

@@ -128,6 +128,14 @@
     "message": "The index was updated, but its status could not be refreshed: Path is not a worktree of this repository"
   },
   {
+    "code": "discard_unavailable",
+    "message": "Discard is unavailable because exact Undo has not been proven on Windows and WSL."
+  },
+  {
+    "code": "discard_missing_capability",
+    "message": "Discard needs Git 2.26 or newer for --pathspec-from-file and --pathspec-file-nul."
+  },
+  {
     "code": "invalid_clone_plan",
     "message": "The source URL is empty"
   },

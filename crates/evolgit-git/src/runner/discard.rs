@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{GitError, GitRunner};
+use super::{parse_version, GitError, GitRunner};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum DiscardAction {
@@ -64,6 +64,12 @@ impl DiscardAction {
 }
 
 impl GitRunner {
+    /// The Git currently on PATH must support literal paths on stdin for
+    /// `restore` and `rm`. Open's capability snapshot can predate a Git update.
+    pub fn supports_discard_pathspec_file(&self) -> Result<bool, GitError> {
+        Ok(parse_version(&self.version()?.stdout)?.numbers() >= (2, 26, 0))
+    }
+
     /// A read-only view of the index's actual entries (including all conflict
     /// stages). The core compares entries rather than cache/stat byte churn
     /// when reporting what the action changed.

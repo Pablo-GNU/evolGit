@@ -135,6 +135,73 @@ fn worktree_action_fixtures() {
 }
 
 #[test]
+fn worktree_discard_fixture() {
+    use super::worktree::{WorktreeDiscardPreviewRequest, WorktreeDiscardRequest};
+    use evolgit_core::{
+        DiscardAction, DiscardEffect, DiscardFailure, DiscardPreview, DiscardResult, DiscardStep,
+        DISCARD_UNAVAILABLE_REASON,
+    };
+    use evolgit_wire::{
+        discard::{DiscardPreviewDto, DiscardResultDto},
+        input::decode_file_path,
+        stage::StageLockDto,
+    };
+    use serde_json::{from_value, json, Value};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/ipc/worktree-discard.json"
+    ))
+    .unwrap();
+    let preview_request: WorktreeDiscardPreviewRequest =
+        from_value(fixture["previewRequest"].clone()).unwrap();
+    let confirm_request: WorktreeDiscardRequest =
+        from_value(fixture["confirmRequest"].clone()).unwrap();
+    let lock = "/repo/.git/index.lock";
+    assert_fixture(
+        "worktree-discard.json",
+        json!({
+            "previewRequest": preview_request,
+            "confirmRequest": confirm_request,
+            "preview": DiscardPreviewDto::from(DiscardPreview {
+                worktree: path(b"/repo"),
+                steps: vec![DiscardStep {
+                    action: DiscardAction::RestoreHead,
+                    paths: vec![path(b"a")],
+                    patch: None,
+                }],
+                excluded_new_files: vec![path(b"b")],
+                recovery_unavailable_reason: DISCARD_UNAVAILABLE_REASON,
+                review: "discard-review".into(),
+            }),
+            "events": [StageLockDto { attempt: 1, max: 5, path: lock.into() }],
+            "refusals": [
+                IpcError::from(CoreError::DiscardUnavailable),
+                IpcError::from(CoreError::StaleDiscardReview),
+                decode_file_path("bad!").unwrap_err(),
+                IpcError::from(CoreError::IndexLocked { lock_path: lock.into() }),
+                IpcError::from(CoreError::WriteBusy),
+                IpcError::from(CoreError::DiscardMissingCapability),
+            ],
+            "partial": DiscardResultDto::from(DiscardResult {
+                effects: vec![DiscardEffect {
+                    path: path(b"a"),
+                    index_changed: None,
+                    worktree_changed: Some(true),
+                }],
+                unattempted_paths: vec![path(b"b"), path(b"c")],
+                failure: Some(DiscardFailure {
+                    action: DiscardAction::DeleteStagedNew,
+                    error: CoreError::IndexLocked { lock_path: lock.into() },
+                }),
+            }),
+        }),
+    );
+    let mut invalid = fixture["confirmRequest"].clone();
+    invalid["patch"] = json!("caller-supplied patch");
+    assert!(from_value::<WorktreeDiscardRequest>(invalid).is_err());
+}
+
+#[test]
 fn repository_fixtures() {
     let main = Repository {
         root: path(b"/repo/main"),
@@ -375,6 +442,8 @@ fn error_fixture() {
         IpcError::from(CoreError::IndexRefreshFailed(Box::new(
             CoreError::PathOutsideRepository,
         ))),
+        IpcError::from(CoreError::DiscardUnavailable),
+        IpcError::from(CoreError::DiscardMissingCapability),
     ]);
     // The clone and its host key. The codes a failed clone carries are pinned with the
     // sentence the dialog shows above Git's own output; the rest are what the core and
