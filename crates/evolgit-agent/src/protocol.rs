@@ -167,6 +167,24 @@ impl Response {
     }
 }
 
+/// A message without an id: the receiver never answers it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Notification<'a> {
+    jsonrpc: &'static str,
+    method: &'a str,
+    params: Value,
+}
+
+impl<'a> Notification<'a> {
+    pub fn new(method: &'a str, params: Value) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION,
+            method,
+            params,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

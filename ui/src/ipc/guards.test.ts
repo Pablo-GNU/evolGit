@@ -4,6 +4,10 @@ import environments from "../../../src-tauri/tests/fixtures/ipc/environments.jso
 import environmentsToolOwned from "../../../src-tauri/tests/fixtures/ipc/environments-tool-owned.json";
 import environmentsChecked from "../../../src-tauri/tests/fixtures/ipc/environments-checked.json";
 import environmentsWslProblem from "../../../src-tauri/tests/fixtures/ipc/environments-wsl-problem.json";
+import commitContexts from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
+import commitEvents from "../../../src-tauri/tests/fixtures/ipc/commit-events.json";
+import commitPreview from "../../../src-tauri/tests/fixtures/ipc/commit-preview.json";
+import commitStarted from "../../../src-tauri/tests/fixtures/ipc/commit-started.json";
 import environmentsWslUnavailable from "../../../src-tauri/tests/fixtures/ipc/environments-wsl-unavailable.json";
 import errors from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
@@ -13,6 +17,10 @@ import wsl from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import {
+  parseCommitContextDto,
+  parseCommitEventDto,
+  parseCommitPreviewDto,
+  parseCommitStartedDto,
   parseEnableEnvironmentDto,
   parseEnvironmentEntryDto,
   parseInstallAgentDto,
@@ -200,5 +208,83 @@ describe("malformed IPC payloads", () => {
   it("rejects unknown error codes and missing messages", () => {
     expect(() => parseIpcError({ ...errors[0], code: "not_stable" })).toThrow();
     expect(() => parseIpcError({ code: "internal_error" })).toThrow();
+  });
+});
+
+describe("commit editor IPC fixtures", () => {
+  it.each(commitContexts)("accepts the context with token $snapshotToken", (fixture) => {
+    expect(parseCommitContextDto(fixture)).toEqual(fixture);
+  });
+
+  it("covers a ready identity with a tip and an unset identity on an unborn branch", () => {
+    const [ready, unborn] = commitContexts.map(parseCommitContextDto);
+    expect(ready?.identity.status).toBe("ok");
+    expect(ready?.tip).toMatchObject({ subject: "Add the parser", published: true });
+    expect(ready?.signing.format).toEqual({ kind: "ssh" });
+    expect(unborn?.identity).toMatchObject({ status: "unset", code: "identity_unset", missingName: true });
+    expect(unborn?.tip).toBeUndefined();
+    expect(unborn?.signing.format).toEqual({ kind: "other", value: "sm2" });
+  });
+
+  it("accepts the preview and the started answer", () => {
+    expect(parseCommitPreviewDto(commitPreview)).toEqual(commitPreview);
+    expect(parseCommitStartedDto(commitStarted)).toEqual(commitStarted);
+  });
+
+  it.each(commitEvents.map((event, index) => [index, event.event, event] as const))(
+    "accepts event %i (%s)", (_index, _kind, fixture) => {
+      expect(parseCommitEventDto(fixture)).toEqual(fixture);
+    });
+
+  it("reports what a cancel and a reword left behind and the visible lock wait", () => {
+    const finals = commitEvents.flatMap((event) => "result" in event ? [event.result] : []);
+    expect(finals.some((result) => result.outcome === "cancelled" && result.indexChanged === true)).toBe(true);
+    expect(finals.some((result) => result.outcome === "committed" && result.treeCheckFailed)).toBe(true);
+    expect(commitEvents.find((event) => event.event === "waitingForLock")).toMatchObject({ attempt: 1, max: 5 });
+  });
+
+  it("covers every way a commit can end", () => {
+    const outcomes = commitEvents.flatMap((event) => "result" in event ? [event.result.outcome] : []);
+    expect(new Set(outcomes)).toEqual(new Set([
+      "committed", "failed", "cancelled", "cancelIncomplete", "rewordChangedTree", "error",
+    ]));
+    const codes = commitEvents.flatMap((event) =>
+      "result" in event && event.result.outcome === "error" ? [event.result.code] : []);
+    expect(codes).toEqual(["identity_unset", "index_locked", "stale_snapshot"]);
+  });
+
+  it("rejects malformed contexts, events and finals", () => {
+    const [ready, unborn] = commitContexts;
+    const output = commitEvents.find((event) => event.event === "output");
+    const capped = commitEvents.find((event) => event.event === "outputCapped");
+    const waiting = commitEvents.find((event) => event.event === "waitingForLock");
+    const committed = commitEvents.find((event) => "result" in event && event.result.outcome === "committed");
+    const failed = commitEvents.find((event) => "result" in event && event.result.outcome === "failed");
+    if (!ready || !unborn || !output || !capped || !waiting || !committed || !failed || !("result" in failed)) {
+      throw new Error("fixture is short");
+    }
+    expect(() => parseCommitEventDto({ ...waiting, attempt: -1 })).toThrow();
+    expect(() => parseCommitEventDto({ ...waiting, path: 1 })).toThrow();
+    expect(() => parseCommitEventDto({
+      event: "finished", result: { outcome: "cancelled", head: { state: "unborn" }, indexChanged: "yes" },
+    })).toThrow();
+    expect(() => parseCommitContextDto({ ...ready, extra: 1 })).toThrow();
+    expect(() => parseCommitContextDto({ ...ready, snapshotToken: 1 })).toThrow();
+    expect(() => parseCommitContextDto({ ...ready, identity: { status: "ok", name: "A" } })).toThrow();
+    expect(() => parseCommitContextDto({ ...unborn, identity: { ...unborn.identity, code: "git_failed" } })).toThrow();
+    expect(() => parseCommitContextDto({ ...ready, signing: { ...ready.signing, format: { kind: "pgp" } } })).toThrow();
+    expect(() => parseCommitContextDto({ ...ready, staged: { ...ready.staged, counts: { ...ready.staged.counts, total: -1 } } })).toThrow();
+    expect(() => parseCommitEventDto({ ...output, stream: "stdin" })).toThrow();
+    expect(() => parseCommitEventDto({ ...output, seq: -1 })).toThrow();
+    expect(() => parseCommitEventDto({ ...capped, limitBytes: "40" })).toThrow();
+    expect(() => parseCommitEventDto({ event: "finished" })).toThrow();
+    expect(() => parseCommitEventDto({ ...committed, result: { outcome: "committed", head: { state: "commit" }, cancelIncomplete: false, treeCheckFailed: false } })).toThrow();
+    expect(() => parseCommitEventDto({ ...failed, result: { ...failed.result, code: "1" } })).toThrow();
+    expect(() => parseCommitEventDto({ ...committed, result: { outcome: "squashed" } })).toThrow();
+    expect(() => parseCommitEventDto({
+      event: "finished", result: { outcome: "error", code: "not_stable", message: "m" },
+    })).toThrow();
+    expect(() => parseCommitStartedDto({ operationId: 1 })).toThrow();
+    expect(() => parseCommitPreviewDto({ command: "git" })).toThrow();
   });
 });

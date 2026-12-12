@@ -1,9 +1,11 @@
 //! The read-only repository methods served by the agent: `open_repository`,
 //! `list_worktrees`, `worktree_status` and `close_repository`. Parameters are
 //! named, with the camelCase keys of the desktop IPC commands; results use the
-//! shared wire types, so the IPC fixtures are their contract.
+//! shared wire types, so the IPC fixtures are their contract. The commit
+//! methods (`commit_context`, `commit_preview`, `commit`, `cancel_commit`) are
+//! the only ones that write; they live in [`commit`].
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use evolgit_core::{Repository, RepositoryService};
 use evolgit_wire::{
@@ -35,19 +37,23 @@ struct StatusParams {
     worktree_path_raw: String,
 }
 
+mod commit;
+
 /// Open repositories, with ids that are opaque and scoped to this process.
 pub struct RepositoryMethods {
-    service: RepositoryService,
+    service: Arc<RepositoryService>,
     repos: HashMap<String, Repository>,
     next_id: u64,
+    commits: commit::Commits,
 }
 
 impl RepositoryMethods {
     pub fn new() -> Self {
         Self {
-            service: RepositoryService::new(),
+            service: Arc::new(RepositoryService::new()),
             repos: HashMap::new(),
             next_id: 1,
+            commits: commit::Commits::default(),
         }
     }
 
@@ -101,7 +107,10 @@ impl RepositoryMethods {
         let RepositoryParams { repository_id } = parse_params(params)?;
         self.repos
             .remove(&repository_id)
-            .map(|_| Value::Null)
+            .map(|_| {
+                self.commits.forget_repository(&repository_id);
+                Value::Null
+            })
             .ok_or_else(unknown_repository)
     }
 
@@ -295,8 +304,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_read_only_methods_exist() {
-        for method in ["stage", "commit", "checkout", "fetch", "open", "status"] {
+    fn only_the_read_only_methods_and_the_commit_operations_exist() {
+        for method in [
+            "stage",
+            "unstage",
+            "commit_all",
+            "checkout",
+            "fetch",
+            "push",
+            "open",
+            "status",
+            "commit/event",
+        ] {
             let error = call(method, Some(json!({}))).unwrap_err();
             assert_eq!(error.code, -32601, "{method}");
         }

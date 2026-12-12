@@ -91,6 +91,36 @@ const messages: Record<string, Entry> = {
     title: "The result is too large to show",
     hint: "This request returned too much data for EvolGit to show at once. The other repositories of this distribution are still open and keep working.",
   }),
+  // Each `git config` command of the message goes on a line of its own.
+  identity_unset: (error) => ({
+    title: "Git does not know who you are",
+    detail: error.message.replaceAll(" git config ", "\ngit config "),
+    hint: "Git has no user.name or user.email in this repository's environment, so it cannot record an author. Run the commands in the details there (EvolGit does not run them), then review the commit again.",
+  }),
+  invalid_commit_plan: () => ({
+    title: "The commit cannot be made as written",
+    hint: "Fix the commit message or the co-authors named in the details, then commit again. Nothing was run.",
+  }),
+  stale_snapshot: () => ({
+    title: "The staged changes changed",
+    hint: "HEAD or the staged files are not what you reviewed. Nothing was committed: review the staged changes again, then commit.",
+  }),
+  index_locked: () => ({
+    title: "Another Git process is using this repository",
+    hint: "Git's index.lock is still there after several attempts. EvolGit does not remove it: wait for the other Git process to finish (or close the tool that runs it), then retry.",
+  }),
+  commit_busy: () => ({
+    title: "A commit is already running",
+    hint: "Wait for it to finish, or cancel it, before starting another commit in this repository.",
+  }),
+  wsl_commit_unavailable: () => ({
+    title: "Enable this WSL distribution to commit here",
+    hint: "This repository is on a WSL distribution that is not enabled for EvolGit, and EvolGit will not run Windows Git on a WSL path. Enable the distribution in Settings, under SSH & Environments, then try again.",
+  }),
+  unknown_operation: () => ({
+    title: "That commit is no longer running",
+    hint: "It already finished, so there is nothing to cancel. Its result was reported when it ended.",
+  }),
   tool_owned_distribution: () => ({
     title: "This distribution belongs to another tool",
     hint: "Docker Desktop and Rancher Desktop keep their distributions for themselves, so EvolGit cannot use them. Enable one of your own distributions instead.",

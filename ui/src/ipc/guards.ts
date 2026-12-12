@@ -6,6 +6,21 @@ import {
   type AheadBehindDto,
   type BranchDto,
   type BranchHeadDto,
+  type CommitContextDto,
+  type CommitEventDto,
+  type CommitFinalDto,
+  type CommitPreviewDto,
+  type CommitStartedDto,
+  type GpgFormatDto,
+  type HeadDto,
+  type HeadSnapshotDto,
+  type IdentityDto,
+  type OutputTailDto,
+  type SigningConfigDto,
+  type SnapshotDriftDto,
+  type StagedCountsDto,
+  type StagedSummaryDto,
+  type TipCommitDto,
   type ConflictDto,
   type EnableEnvironmentDto,
   type EnvironmentDto,
@@ -228,6 +243,92 @@ const isGroups = object<GroupsDto>({
 const isStatus = object<WorktreeStatusDto>({ branch: isBranch, groups: isGroups, worktree: isWorktree });
 const isError = object<IpcError>({ code: oneOf(...ipcErrorCodes), message: string });
 
+const i32: Guard<number> = (value): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= -0x8000_0000 && value <= 0x7fff_ffff;
+const count: Guard<number> = (value): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const isStagedCounts = object<StagedCountsDto>({
+  total: count, added: count, modified: count, deleted: count, renamed: count, copied: count, typeChanged: count,
+});
+const isStagedSummary = object<StagedSummaryDto>({ files: arrayOf(isChange), counts: isStagedCounts });
+const isTip = object<TipCommitDto>({ sha: string, subject: string, body: string, published: boolean });
+const isReadyIdentity = object<Extract<IdentityDto, { status: "ok" }>>({
+  status: oneOf("ok"), name: string, email: string,
+});
+const isUnsetIdentity = object<Extract<IdentityDto, { status: "unset" }>>({
+  status: oneOf("unset"), code: oneOf("identity_unset"), message: string, missingName: boolean, missingEmail: boolean,
+});
+const isIdentity: Guard<IdentityDto> = (value): value is IdentityDto =>
+  isReadyIdentity(value) || isUnsetIdentity(value);
+const isKnownFormat = object<Extract<GpgFormatDto, { kind: "openpgp" | "x509" | "ssh" }>>({
+  kind: oneOf("openpgp", "x509", "ssh"),
+});
+const isOtherFormat = object<Extract<GpgFormatDto, { kind: "other" }>>({ kind: oneOf("other"), value: string });
+const isGpgFormat: Guard<GpgFormatDto> = (value): value is GpgFormatDto =>
+  isKnownFormat(value) || isOtherFormat(value);
+const isSigning = object<SigningConfigDto>({ gpgsign: boolean, format: isGpgFormat, hasSigningKey: boolean });
+const isCommitContext = object<CommitContextDto>({
+  branch: isBranch,
+  staged: isStagedSummary,
+  tip: { optional: isTip },
+  identity: isIdentity,
+  signing: isSigning,
+  snapshotToken: string,
+});
+const isCommitPreview = object<CommitPreviewDto>({ command: string, message: string });
+const isCommitStarted = object<CommitStartedDto>({ operationId: string });
+
+const isCommitHead: Guard<HeadDto> = (value): value is HeadDto =>
+  object<Extract<HeadDto, { state: "commit" }>>({ state: oneOf("commit"), oid: string })(value) ||
+  object<Exclude<HeadDto, { state: "commit" }>>({ state: oneOf("unborn", "unreadable") })(value);
+const isOutputTail = object<OutputTailDto>({ stdout: string, stderr: string, truncated: boolean });
+const isHeadSnapshot = object<HeadSnapshotDto>({ head: isHead, oid: { optional: string } });
+const isDrift = object<SnapshotDriftDto>({
+  head: { optional: object<NonNullable<SnapshotDriftDto["head"]>>({ before: isHeadSnapshot, after: isHeadSnapshot }) },
+  stagedAdded: arrayOf(isPath),
+  stagedRemoved: arrayOf(isPath),
+  stagedChanged: arrayOf(isPath),
+});
+const isFinal: Guard<CommitFinalDto> = (value): value is CommitFinalDto =>
+  object<Extract<CommitFinalDto, { outcome: "committed" }>>({
+    outcome: oneOf("committed"), head: isCommitHead, cancelIncomplete: boolean, treeCheckFailed: boolean,
+  })(value) ||
+  object<Extract<CommitFinalDto, { outcome: "failed" }>>({
+    outcome: oneOf("failed"), code: { optional: i32 }, output: isOutputTail,
+  })(value) ||
+  object<Extract<CommitFinalDto, { outcome: "cancelled" | "cancelIncomplete" }>>({
+    outcome: oneOf("cancelled", "cancelIncomplete"), head: isCommitHead, headMoved: { optional: boolean },
+    indexChanged: { optional: boolean },
+  })(value) ||
+  object<Extract<CommitFinalDto, { outcome: "rewordChangedTree" }>>({
+    outcome: oneOf("rewordChangedTree"), newHead: string,
+  })(value) ||
+  object<Extract<CommitFinalDto, { outcome: "error" }>>({
+    outcome: oneOf("error"),
+    code: oneOf(...ipcErrorCodes),
+    message: string,
+    lockPath: { optional: string },
+    drift: { optional: isDrift },
+  })(value);
+const isCommitEvent: Guard<CommitEventDto> = (value): value is CommitEventDto =>
+  object<Extract<CommitEventDto, { event: "output" }>>({
+    event: oneOf("output"), seq: count, stream: oneOf("stdout", "stderr"), text: string,
+  })(value) ||
+  object<Extract<CommitEventDto, { event: "outputCapped" }>>({ event: oneOf("outputCapped"), limitBytes: count })(value) ||
+  object<Extract<CommitEventDto, { event: "waitingForLock" }>>({
+    event: oneOf("waitingForLock"), attempt: u32, max: u32, path: string,
+  })(value) ||
+  object<Extract<CommitEventDto, { event: "finished" }>>({ event: oneOf("finished"), result: isFinal })(value);
+
+export const parseCommitContextDto = (value: unknown): CommitContextDto =>
+  parse(value, isCommitContext, "CommitContextDto");
+export const parseCommitPreviewDto = (value: unknown): CommitPreviewDto =>
+  parse(value, isCommitPreview, "CommitPreviewDto");
+export const parseCommitStartedDto = (value: unknown): CommitStartedDto =>
+  parse(value, isCommitStarted, "CommitStartedDto");
+export const parseCommitEventDto = (value: unknown): CommitEventDto =>
+  parse(value, isCommitEvent, "CommitEventDto");
 export const parseRepositoryDto = (value: unknown): RepositoryDto =>
   parse(value, isRepository, "RepositoryDto");
 export const parseWorktreeDto = (value: unknown): WorktreeDto =>

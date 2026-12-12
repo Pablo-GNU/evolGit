@@ -2,16 +2,20 @@
 //! caller can wait on a channel with a timeout instead of on a pipe.
 
 use std::{
+    collections::HashMap,
     fmt,
     io::{self, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
     time::Duration,
 };
+
+use evolgit_wire::commit::COMMIT_EVENT_METHOD;
+use serde::Deserialize;
 
 use crate::{
     line::{self, Line},
@@ -40,6 +44,20 @@ pub enum Fault {
     Unsolicited,
 }
 
+impl Fault {
+    /// The same fault again, for each commit that was waiting when the session ended.
+    fn copy(&self) -> Self {
+        match self {
+            Self::Timeout(after) => Self::Timeout(*after),
+            Self::Closed => Self::Closed,
+            Self::Io(error) => Self::Io(io::Error::new(error.kind(), error.to_string())),
+            Self::Oversize => Self::Oversize,
+            Self::Malformed(reason) => Self::Malformed(reason.clone()),
+            Self::Unsolicited => Self::Unsolicited,
+        }
+    }
+}
+
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -56,6 +74,149 @@ impl fmt::Display for Fault {
     }
 }
 
+/// What a running commit is told, in the order the agent wrote it.
+pub enum Streamed {
+    /// One `commit/event` notification line; whether it counts in the backlog
+    /// (an output event), decided once, where it was read.
+    Event(Vec<u8>, bool),
+    /// The response to the `commit` request, or why there will be none.
+    Final(Result<Vec<u8>, Fault>),
+}
+
+/// Output events queued for a commit that its caller has not taken yet. Past it
+/// the reader drops further output (and counts it) instead of waiting, so the
+/// replies behind it, a cancellation's among them, stay readable.
+const EVENT_QUEUE: usize = 256;
+
+/// A notification is a small line; a longer one is not routed.
+const MAX_NOTIFICATION_BYTES: usize = 1024 * 1024;
+
+/// How the agent's serializer starts every `commit/event` line.
+const NOTIFICATION_PREFIX: &[u8] = br#"{"jsonrpc":"2.0","method":"commit/event""#;
+
+struct Operation {
+    request_id: u64,
+    tx: mpsc::Sender<Streamed>,
+    backlog: Backlog,
+}
+
+/// Output events sent and not yet taken, and output events dropped.
+pub type Backlog = Arc<(AtomicUsize, AtomicUsize)>;
+
+/// The commits in flight, by the operation id the caller chose.
+type Operations = Arc<Mutex<HashMap<String, Operation>>>;
+
+fn operations_of(operations: &Operations) -> MutexGuard<'_, HashMap<String, Operation>> {
+    operations.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Forgets the commit when dropped, whatever way the wait ended.
+pub struct Registration {
+    operations: Operations,
+    pub operation_id: String,
+    request_id: u64,
+    pub backlog: Backlog,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut operations = operations_of(&self.operations);
+        if operations
+            .get(&self.operation_id)
+            .is_some_and(|known| known.request_id == self.request_id)
+        {
+            operations.remove(&self.operation_id);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    method: String,
+    params: NotificationParams,
+    id: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotificationParams {
+    operation_id: String,
+    event: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ResponseId {
+    id: Option<u64>,
+}
+
+/// Gives a line that belongs to a commit in flight to that commit. Anything else
+/// (and every line while no commit is in flight) is an ordinary response, which
+/// keeps the one-slot rules: output nobody asked for is still a violation.
+fn route(operations: &Operations, line: &[u8]) -> bool {
+    let target = {
+        let mut map = operations_of(operations);
+        if map.is_empty() {
+            return false;
+        }
+        if line.starts_with(NOTIFICATION_PREFIX) {
+            let Some(envelope) = Some(line)
+                .filter(|line| line.len() <= MAX_NOTIFICATION_BYTES)
+                .and_then(|line| serde_json::from_slice::<Envelope>(line).ok())
+                .filter(|envelope| envelope.method == COMMIT_EVENT_METHOD && envelope.id.is_none())
+            else {
+                return false;
+            };
+            let operation = map.get(&envelope.params.operation_id);
+            // Lock attempts and the cap notice are never dropped.
+            let output = envelope.params.event.as_deref() == Some("output");
+            if let Some(operation) = operation.filter(|_| output) {
+                let (queued, dropped) = &*operation.backlog;
+                if queued.load(Ordering::SeqCst) >= EVENT_QUEUE {
+                    dropped.fetch_add(1, Ordering::SeqCst);
+                    return true;
+                }
+                queued.fetch_add(1, Ordering::SeqCst);
+            }
+            operation
+                .map(|operation| (operation.tx.clone(), Streamed::Event(line.to_vec(), output)))
+        } else {
+            let Some(id) = serde_json::from_slice::<ResponseId>(line)
+                .ok()
+                .and_then(|response| response.id)
+            else {
+                return false;
+            };
+            let key = map
+                .iter()
+                .find(|(_, operation)| operation.request_id == id)
+                .map(|(key, _)| key.clone());
+            key.and_then(|key| map.remove(&key))
+                .map(|operation| (operation.tx, Streamed::Final(Ok(line.to_vec()))))
+        }
+    };
+    match target {
+        // A caller that left drops the message.
+        Some((tx, message)) => {
+            let _ = tx.send(message);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Commits are waiting and `line` is not the response to request `awaiting`.
+fn answers_nothing(operations: &Operations, awaiting: u64, line: &[u8]) -> bool {
+    let id = serde_json::from_slice::<ResponseId>(line).ok();
+    !operations_of(operations).is_empty() && id.and_then(|response| response.id) != Some(awaiting)
+}
+
+/// The session ended: every commit still waiting learns why.
+fn end_operations(operations: &Operations, fault: &Fault) {
+    for (_, operation) in operations_of(operations).drain() {
+        let _ = operation.tx.send(Streamed::Final(Err(fault.copy())));
+    }
+}
+
 pub struct Session {
     child: Option<Child>,
     requests: mpsc::Sender<Vec<u8>>,
@@ -68,6 +229,9 @@ pub struct Session {
     stderr: Arc<Mutex<Ring>>,
     /// Disconnects when the stderr reader finishes; nothing is ever sent.
     stderr_ended: mpsc::Receiver<()>,
+    operations: Operations,
+    /// The id of the ordinary request in flight, 0 when none.
+    awaiting: Arc<AtomicU64>,
 }
 
 /// CREATE_NO_WINDOW prevents a console flash in the desktop app. Unverified on Windows.
@@ -103,12 +267,17 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
     let flooded = Arc::new(AtomicBool::new(false));
     let (stderr_done, stderr_ended) = mpsc::channel::<()>();
 
+    let operations: Operations = Arc::default();
+
     // Writing from a thread keeps a full pipe (a hung agent) off the caller.
     let write_errors = response_tx.clone();
+    let write_operations = Arc::clone(&operations);
     thread::spawn(move || {
         for request in request_lines {
             if let Err(error) = stdin.write_all(&request).and_then(|()| stdin.flush()) {
-                let _ = write_errors.try_send(Err(Fault::Io(error)));
+                let fault = Fault::Io(error);
+                end_operations(&write_operations, &fault);
+                let _ = write_errors.try_send(Err(fault));
                 return;
             }
         }
@@ -117,28 +286,50 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
     let reader_flooded = Arc::clone(&flooded);
     let ended = Arc::new(AtomicBool::new(false));
     let reader_ended = Arc::clone(&ended);
+    let reader_operations = Arc::clone(&operations);
+    let awaiting = Arc::new(AtomicU64::new(0));
+    let reader_awaiting = Arc::clone(&awaiting);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
+        let operations = reader_operations;
         loop {
             match line::read_line(&mut reader, MAX_RESPONSE_BYTES) {
-                Ok(Line::Text(text)) => match response_tx.try_send(Ok(text)) {
-                    Ok(()) => {}
-                    // More output than requests. Hold this one line and stop
-                    // reading: the pipe fills and the agent blocks, so nothing
-                    // grows. The session ends on the next exchange, which drops
-                    // the receiver and releases this thread.
-                    Err(mpsc::TrySendError::Full(held)) => {
-                        reader_flooded.store(true, Ordering::SeqCst);
-                        if response_tx.send(held).is_err() {
-                            return;
-                        }
+                Ok(Line::Text(text)) if route(&operations, &text) => {}
+                Ok(Line::Text(text)) => {
+                    // While commits wait, a line that no commit claims is legitimate only
+                    // as the answer to the one ordinary request in flight. Anything
+                    // else (a notification nobody asked for, a reply with another id,
+                    // an error with no id) will never reach the commits through the
+                    // one-slot reply, so it ends their wait here.
+                    if answers_nothing(&operations, reader_awaiting.load(Ordering::SeqCst), &text) {
+                        let reason = "a message matches no request in flight".into();
+                        end_operations(&operations, &Fault::Malformed(reason));
                     }
-                    Err(mpsc::TrySendError::Disconnected(_)) => return,
-                },
+                    match response_tx.try_send(Ok(text)) {
+                        Ok(()) => {}
+                        // More output than requests. Hold this one line and stop
+                        // reading: the pipe fills and the agent blocks, so nothing
+                        // grows. The session ends on the next exchange, which drops
+                        // the receiver and releases this thread.
+                        Err(mpsc::TrySendError::Full(held)) => {
+                            reader_flooded.store(true, Ordering::SeqCst);
+                            if response_tx.send(held).is_err() {
+                                return;
+                            }
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => return,
+                    }
+                }
                 // The last item of a session may wait for a slot.
-                Ok(Line::Eof) => return finish(&reader_ended, &response_tx, Fault::Closed),
-                Ok(Line::Oversize) => return finish(&reader_ended, &response_tx, Fault::Oversize),
-                Err(error) => return finish(&reader_ended, &response_tx, Fault::Io(error)),
+                Ok(Line::Eof) => {
+                    return finish(&reader_ended, &operations, &response_tx, Fault::Closed)
+                }
+                Ok(Line::Oversize) => {
+                    return finish(&reader_ended, &operations, &response_tx, Fault::Oversize)
+                }
+                Err(error) => {
+                    return finish(&reader_ended, &operations, &response_tx, Fault::Io(error))
+                }
             }
         }
     });
@@ -166,11 +357,20 @@ pub fn spawn(launcher: &Launcher, stderr_ring: Arc<Mutex<Ring>>) -> io::Result<S
         ended,
         stderr: stderr_ring,
         stderr_ended,
+        operations,
+        awaiting,
     })
 }
 
-fn finish(ended: &AtomicBool, queue: &mpsc::SyncSender<Result<Vec<u8>, Fault>>, fault: Fault) {
+fn finish(
+    ended: &AtomicBool,
+    operations: &Operations,
+    queue: &mpsc::SyncSender<Result<Vec<u8>, Fault>>,
+    fault: Fault,
+) {
+    // Before the commits are told, so that one that registers meanwhile sees it.
     ended.store(true, Ordering::SeqCst);
+    end_operations(operations, &fault);
     let _ = queue.send(Err(fault));
 }
 
@@ -184,9 +384,8 @@ impl Session {
                 .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
 
-    /// Sends one line and waits at most `timeout` for the next line back.
-    pub fn exchange(&self, line: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, Fault> {
-        // Anything already queued, or an overflow, was not asked for.
+    /// Anything already queued, or an overflow, was not asked for.
+    fn check_nothing_unasked(&self) -> Result<(), Fault> {
         match self.responses.try_recv() {
             Ok(Ok(_)) => return Err(Fault::Unsolicited),
             Ok(Err(fault)) => return Err(fault),
@@ -195,12 +394,61 @@ impl Session {
         if self.flooded.load(Ordering::SeqCst) {
             return Err(Fault::Unsolicited);
         }
+        Ok(())
+    }
+
+    /// Sends the `commit` request line and registers the commit, so that its
+    /// notifications and its response go to the returned queue instead of the
+    /// one-slot reply. `None`: a commit with this operation id is in flight.
+    pub fn start_operation(
+        &self,
+        operation_id: &str,
+        request_id: u64,
+        line: Vec<u8>,
+    ) -> Result<Option<(mpsc::Receiver<Streamed>, Registration)>, Fault> {
+        self.check_nothing_unasked()?;
+        let (tx, events) = mpsc::channel();
+        let backlog = Backlog::default();
+        {
+            let mut operations = operations_of(&self.operations);
+            if operations.contains_key(operation_id) {
+                return Ok(None);
+            }
+            let backlog = Arc::clone(&backlog);
+            let operation = Operation {
+                request_id,
+                tx,
+                backlog,
+            };
+            operations.insert(operation_id.to_owned(), operation);
+        }
+        let registration = Registration {
+            operations: Arc::clone(&self.operations),
+            operation_id: operation_id.to_owned(),
+            request_id,
+            backlog,
+        };
+        // The reader marks the end before it tells the commits: past this point a
+        // session that ended either told this commit or is seen here.
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(Fault::Closed);
+        }
         self.requests.send(line).map_err(|_| Fault::Closed)?;
-        match self.responses.recv_timeout(timeout) {
+        Ok(Some((events, registration)))
+    }
+
+    /// Sends one line and waits at most `timeout` for the next line back.
+    pub fn exchange(&self, id: u64, line: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, Fault> {
+        self.check_nothing_unasked()?;
+        self.awaiting.store(id, Ordering::SeqCst);
+        self.requests.send(line).map_err(|_| Fault::Closed)?;
+        let response = match self.responses.recv_timeout(timeout) {
             Ok(response) => response,
             Err(mpsc::RecvTimeoutError::Timeout) => Err(Fault::Timeout(timeout)),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(Fault::Closed),
-        }
+        };
+        self.awaiting.store(0, Ordering::SeqCst);
+        response
     }
 
     /// What this process wrote to stderr (the last 8 KiB).

@@ -2,8 +2,10 @@
 
 use std::{fmt, path::PathBuf, time::Duration};
 
+use crate::{commit_context::IdentityUnset, write_guard::SnapshotDrift};
 use evolgit_git::{
     path::GitPath, status::StatusParseError, worktree::WorktreeParseError, GitError, GitVersion,
+    PlanError,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -41,6 +43,21 @@ pub enum CoreError {
     OutputTooLarge {
         limit: usize,
     },
+    /// Git has no usable `user.name` and/or `user.email` for the repository's environment.
+    IdentityUnset {
+        missing_name: bool,
+        missing_email: bool,
+    },
+    /// The commit plan is not valid; nothing was run.
+    InvalidCommitPlan(PlanError),
+    /// HEAD or the staged set is not what the user reviewed; nothing was written.
+    StaleSnapshot {
+        drift: Box<SnapshotDrift>,
+    },
+    /// `index.lock` was still present after the bounded retries; nothing was written.
+    IndexLocked {
+        lock_path: PathBuf,
+    },
     ParseWorktrees(WorktreeParseError),
     ParseStatus(StatusParseError),
 }
@@ -61,6 +78,10 @@ impl CoreError {
             Self::GitFailed { .. } => "git_failed",
             Self::Timeout { .. } => "timeout",
             Self::OutputTooLarge { .. } => "output_too_large",
+            Self::IdentityUnset { .. } => "identity_unset",
+            Self::InvalidCommitPlan(_) => "invalid_commit_plan",
+            Self::StaleSnapshot { .. } => "stale_snapshot",
+            Self::IndexLocked { .. } => "index_locked",
             Self::ParseWorktrees(_) | Self::ParseStatus(_) => "parse_error",
         }
     }
@@ -122,6 +143,23 @@ impl fmt::Display for CoreError {
             Self::GitFailed { code: None, stderr } => write!(f, "Git failed: {stderr}"),
             Self::Timeout { after } => write!(f, "Git timed out after {after:?}"),
             Self::OutputTooLarge { limit } => write!(f, "Git output exceeded {limit} bytes"),
+            Self::IdentityUnset {
+                missing_name,
+                missing_email,
+            } => IdentityUnset {
+                missing_name: *missing_name,
+                missing_email: *missing_email,
+            }
+            .fmt(f),
+            Self::InvalidCommitPlan(error) => error.fmt(f),
+            Self::StaleSnapshot { .. } => f.write_str(
+                "HEAD or the staged changes changed since you reviewed them; review them again before committing",
+            ),
+            Self::IndexLocked { lock_path } => write!(
+                f,
+                "Another Git process holds the index lock {}. EvolGit does not remove it; wait for that process to finish, then retry",
+                lock_path.display()
+            ),
             Self::ParseWorktrees(error) => write!(f, "Invalid Git worktree listing: {error:?}"),
             Self::ParseStatus(error) => write!(f, "Invalid Git worktree status: {error:?}"),
         }

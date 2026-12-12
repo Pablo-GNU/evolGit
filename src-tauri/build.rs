@@ -28,6 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "enable_environment",
         "install_agent",
         "disable_environment",
+        "commit_context",
+        "commit_preview",
+        "commit",
+        "cancel_commit",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

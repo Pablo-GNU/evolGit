@@ -1,8 +1,19 @@
 // Headless mock IPC (build:mock / dev:mock only). The typed repository path selects the scenario:
 // /demo/main, /demo/clean, /demo/conflict, /demo/many, /demo/errors/<code>, C:\demo\main (Windows indicator),
 // /demo/wsl (served by the Debian agent) and /demo/wsl-unc (\\wsl.localhost\Ubuntu-24.04\..., Windows Git until
-// that distribution is enabled in the environments view). `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
+// that distribution is enabled in the environments view). The commit editor has its own: /demo/commit/hook (a hook refuses),
+// /demo/commit/identity (identity unset), /demo/commit/stale (the staged set changes under the editor once), /demo/commit/slow
+// (a hook runs until Cancel), /demo/commit/published (the tip is on the upstream), /demo/commit/unborn (no commit yet),
+// /demo/commit/signing (Git signs commits and the signature fails), /demo/commit/locked (the index lock is held for three
+// attempts, then free), /demo/commit/hookedit (a hook edits the files of a reword), /demo/commit/capped and /demo/commit/cappedfail
+// (output past the stream's cap, waiting for Cancel or ending in a refusal), /demo/commit/moved, /demo/commit/indexchanged and
+// /demo/commit/stuck (a slow hook whose stop ends with HEAD moved, with the staged files changed, or with Git not fully stopped),
+// /demo/commit/unchecked (a reword whose tree cannot be checked), /demo/commit/busy (another commit of the repository is running),
+// /demo/commit/nopreview (the command preview fails) and /demo/commit/many (40 staged files). Every other path commits with a few
+// output events. /demo/errors/<code>, /demo/wsl and /demo/wsl-unc also reach the composer's states: no trigger, and no commit.
+// `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
+import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
 import errorFixtures from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import linkedFixture from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import repositoryFixture from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
@@ -10,14 +21,16 @@ import wslFixture from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.jso
 import statusFixture from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktreeFixtures from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import type { IpcClient, IpcResult } from "./client";
+import { cancelMockCommit, newCommitState, startMockCommit, type CommitKind, type CommitState } from "./mock-commit";
 import { createMockEnvironments, type MockEnvironments } from "./mock-environments";
-import { parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
-import { conflictKinds, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
+import { parseCommitContextDto, parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
+import { conflictKinds, type CommitContextDto, type CommitPlanDto, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
 
 interface Scenario {
   repository: RepositoryDto;
   worktrees: WorktreeDto[];
   status: (worktree: WorktreeDto) => IpcResult<WorktreeStatusDto>;
+  commit: CommitState;
 }
 
 const LATENCY_MS = 50;
@@ -68,6 +81,12 @@ function conflictStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
   }));
 }
 
+// Forty staged files, so that the composer's staged list has to scroll inside the modal.
+function stagedManyStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
+  const staged = Array.from({ length: 40 }, (_, index) => ({ path: pathDto(`src/staged/file-${String(index).padStart(2, "0")}.ts`), kind: "added" as const }));
+  return ok(withGroups(worktree, { ...emptyGroups(), staged }));
+}
+
 function manyStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
   const untracked = Array.from({ length: 10_000 }, (_, index) => pathDto(`generated/file-${String(index).padStart(5, "0")}.txt`));
   untracked.unshift(pathDto(`${"a-very-long-directory-name/".repeat(7)}file.txt`));
@@ -93,7 +112,7 @@ function wslScenario(distro: string, all: WorktreeDto[]): Scenario {
       ? { environment: { kind: "wsl", distro } }
       : { location: { kind: "wslUnc", distro }, warnings: [{ code: "wsl_unc_path", distro }] }),
   };
-  return { repository, worktrees: all.slice(0, 2), status: mainStatus };
+  return { repository, worktrees: all.slice(0, 2), status: mainStatus, commit: newCommitState("ok") };
 }
 
 function scenario(typed: string): IpcResult<Scenario> {
@@ -108,16 +127,30 @@ function scenario(typed: string): IpcResult<Scenario> {
   const first = all.slice(0, 2);
   const unc = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i.exec(path)?.[1];
   if (unc) return ok(wslScenario(unc, all));
+  const commitKind = /^\/demo\/commit\/(hook|identity|stale|slow|published|unborn|signing|locked|hookedit|capped|cappedfail|moved|indexchanged|stuck|unchecked|busy|nopreview)$/.exec(path)?.[1] as CommitKind | undefined;
+  const served = (status: Scenario["status"], list: WorktreeDto[], kind: CommitKind = "ok"): Scenario =>
+    ({ repository: repository(repositoryFixture), worktrees: list, status, commit: newCommitState(kind) });
+  if (commitKind) return ok(served(mainStatus, all, commitKind));
   switch (path) {
-    case "C:\\demo\\main": return ok({ repository: repository(repositoryFixture), worktrees: all, status: mainStatus });
-    case "/demo/main": return ok({ repository: repository(repositoryFixture), worktrees: all, status: mainStatus });
-    case "/demo/clean": return ok({ repository: repository(repositoryFixture), worktrees: first, status: (w) => ok(withGroups(w, emptyGroups())) });
-    case "/demo/conflict": return ok({ repository: repository(repositoryFixture), worktrees: first, status: conflictStatus });
-    case "/demo/many": return ok({ repository: repository(repositoryFixture), worktrees: first.slice(0, 1), status: manyStatus });
+    case "C:\\demo\\main": return ok(served(mainStatus, all));
+    case "/demo/main": return ok(served(mainStatus, all));
+    case "/demo/clean": return ok(served((w) => ok(withGroups(w, emptyGroups())), first));
+    case "/demo/conflict": return ok(served(conflictStatus, first));
+    case "/demo/commit/many": return ok(served(stagedManyStatus, first));
+    case "/demo/many": return ok(served(manyStatus, first.slice(0, 1)));
     case "/demo/wsl": return ok(wslScenario("Debian", all));
     case "/demo/wsl-unc": return ok(wslScenario("Ubuntu-24.04", all));
     default: return fail(errorFor("not_a_repository"));
   }
+}
+
+// What a commit and a change from outside did to the staged set: a commit empties it, and the stale scenario gains a file.
+function currentStatus(found: Scenario, worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
+  const status = found.status(worktree);
+  if (!status.ok || worktree.kind === "bare") return status;
+  const { groups } = status.value;
+  const staged = found.commit.committed ? [] : [...groups.staged, ...(found.commit.late ? [{ path: pathDto("late.txt"), kind: "added" as const }] : [])];
+  return ok({ ...status.value, groups: { ...groups, staged } });
 }
 
 const open = new Map<string, Scenario>();
@@ -126,6 +159,23 @@ let counter = 0;
 function lookup<T>(id: string, use: (scenario: Scenario) => IpcResult<T>): IpcResult<T> {
   const found = open.get(id);
   return found ? use(found) : fail(errorFor("unknown_repository"));
+}
+
+// The arguments after the global options, in the order of the real plan (crates/evolgit-git/src/commit.rs: args).
+function commitArguments(plan: CommitPlanDto): string {
+  const flags: [boolean, string][] = [
+    [plan.mode !== "new", "--amend"], [plan.mode === "reword", "--only"], [plan.resetAuthor, "--reset-author"], [plan.skipHooks, "--no-verify"],
+    [plan.signOff, "-s"], [plan.signing === "sign", "-S"], [plan.signing === "noSign", "--no-gpg-sign"], [plan.allowEmpty, "--allow-empty"],
+  ];
+  return ["commit", "-F", "-", ...flags.filter(([on]) => on).map(([, flag]) => flag)].join(" ");
+}
+
+// The refusals the commit commands share: the WSL path that cannot commit, an unknown worktree, a plan Rust would refuse.
+function commitRefusal(found: Scenario, worktreePathRaw: string, plan: CommitPlanDto): IpcResult<never> | undefined {
+  const { environment, location } = found.repository;
+  if (environment.kind === "native" && location.kind === "wslUnc") return fail(errorFor("wsl_commit_unavailable"));
+  if (!found.worktrees.some((item) => item.path.raw === worktreePathRaw)) return fail(errorFor("path_outside_repository"));
+  return plan.message.trim() === "" ? fail(errorFor("invalid_commit_plan")) : undefined;
 }
 
 export const mockIpcClient: IpcClient = {
@@ -145,7 +195,7 @@ export const mockIpcClient: IpcClient = {
     await delay();
     return lookup(repositoryId, (found) => {
       const worktree = found.worktrees.find((item) => item.path.raw === worktreePathRaw);
-      return worktree ? found.status(worktree) : fail(errorFor("path_outside_repository"));
+      return worktree ? currentStatus(found, worktree) : fail(errorFor("path_outside_repository"));
     });
   },
   async closeRepository(repositoryId) {
@@ -157,6 +207,60 @@ export const mockIpcClient: IpcClient = {
   enableEnvironment: (name, confirmation) => environments().enableEnvironment(name, confirmation),
   installAgent: (name, confirmation) => environments().installAgent(name, confirmation),
   disableEnvironment: (name) => environments().disableEnvironment(name),
+  // The editor's read side: the staged files of the worktree status; the rest is the shared fixture. A WSL path whose
+  // distribution is not enabled is refused as the real command does.
+  async commitContext(repositoryId, worktreePathRaw) {
+    await delay();
+    return lookup(repositoryId, (found) => {
+      const { environment, location } = found.repository;
+      if (environment.kind === "native" && location.kind === "wslUnc") return fail(errorFor("wsl_commit_unavailable"));
+      const worktree = found.worktrees.find((item) => item.path.raw === worktreePathRaw);
+      if (!worktree) return fail(errorFor("path_outside_repository"));
+      const status = currentStatus(found, worktree);
+      if (!status.ok) return status;
+      const [base] = Array.from(commitContextFixtures, parseCommitContextDto);
+      if (!base) return fail(errorFor("internal_error"));
+      const files = status.value.groups.staged;
+      const count = (kind: string) => files.filter((file) => file.kind === kind).length;
+      found.commit.token++;
+      const context: CommitContextDto = {
+        branch: status.value.branch, identity: base.identity, snapshotToken: `${base.snapshotToken}-${found.commit.token}`,
+        ...(found.commit.tip && { tip: found.commit.tip }),
+        signing: { ...base.signing, gpgsign: found.commit.gpgsign },
+        staged: {
+          files,
+          counts: {
+            total: files.length, added: count("added"), modified: count("modified"), deleted: count("deleted"),
+            renamed: count("renamed"), copied: count("copied"), typeChanged: count("typeChanged"),
+          },
+        },
+      };
+      return ok(context);
+    });
+  },
+  async commitPreview(repositoryId, worktreePathRaw, plan) {
+    await delay();
+    return lookup(repositoryId, (found) => {
+      const refused = commitRefusal(found, worktreePathRaw, plan);
+      if (!refused && found.commit.kind === "nopreview") return fail(errorFor("agent_failed"));
+      return refused ?? ok({ command: `git -c color.ui=false --no-pager -C '${found.repository.root.display}' ${commitArguments(plan)}`, message: `${plan.message}\n` });
+    });
+  },
+  async commit(repositoryId, worktreePathRaw, plan, snapshotToken, onEvent) {
+    await delay();
+    return lookup(repositoryId, (found) => {
+      const refused = commitRefusal(found, worktreePathRaw, plan);
+      if (refused) return refused;
+      if (found.commit.kind === "busy") return fail(errorFor("commit_busy"));
+      const [base] = Array.from(commitContextFixtures, parseCommitContextDto);
+      if (snapshotToken !== `${base?.snapshotToken}-${found.commit.token}`) return fail(errorFor("stale_snapshot"));
+      return ok({ operationId: startMockCommit(found.commit, plan, onEvent, errorFor) });
+    });
+  },
+  async cancelCommit(operationId) {
+    await delay();
+    return cancelMockCommit(operationId) ? ok(undefined) : fail(errorFor("unknown_operation"));
+  },
   async pickFolder() {
     await delay();
     return "/demo/main";

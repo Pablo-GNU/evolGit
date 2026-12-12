@@ -1,6 +1,10 @@
 //! Request dispatch over the line framing.
 
-use std::io::{self, BufRead, Write};
+use std::{
+    io::{self, BufRead, Write},
+    sync::{Mutex, PoisonError},
+    thread,
+};
 
 use evolgit_core::RepositoryService;
 use evolgit_wire::dto::GitDto;
@@ -9,16 +13,34 @@ use serde_json::Value;
 
 use crate::framing::{self, Frame, MAX_LINE_BYTES, MAX_RESPONSE_BYTES};
 use crate::methods::RepositoryMethods;
-use crate::protocol::{Request, Response, RpcError};
+use crate::protocol::{Notification, Request, Response, RpcError};
 
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const PROTOCOL_VERSION: u32 = 2;
+/// 3: the commit methods (`commit_context`, `commit_preview`, `commit`,
+/// `cancel_commit`) and the `commit/event` notifications.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// A set of pluggable methods. Return [`RpcError::method_not_found`] for a
 /// method the handler does not know.
 pub trait Handler {
     fn handle(&mut self, method: &str, params: Option<Value>) -> Result<Value, RpcError>;
+
+    /// A method that runs in the background, so that the input keeps being
+    /// read while it runs: `None` when `method` is not one, `Some(Err)` when it
+    /// is refused before it begins. The job sends notifications through the
+    /// function it is given; what it returns is the response to the request.
+    fn start(&mut self, _method: &str, _params: &Option<Value>) -> Option<Result<Job, RpcError>> {
+        None
+    }
+
+    /// The input ended: stop what still runs so that the jobs can finish.
+    fn shutdown(&mut self) {}
 }
+
+/// Sends a notification (`method`, `params`) to the client.
+pub type Notify<'a> = &'a (dyn Fn(&str, Value) + Sync);
+
+pub type Job = Box<dyn FnOnce(Notify<'_>) -> Result<Value, RpcError> + Send>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,8 +77,19 @@ impl Handler for AgentHandler {
             "list_worktrees" => self.repositories.list_worktrees(params),
             "worktree_status" => self.repositories.worktree_status(params),
             "close_repository" => self.repositories.close_repository(params),
+            "commit_context" => self.repositories.commit_context(params),
+            "commit_preview" => self.repositories.commit_preview(params),
+            "cancel_commit" => self.repositories.cancel_commit(params),
             other => Err(RpcError::method_not_found(other)),
         }
+    }
+
+    fn start(&mut self, method: &str, params: &Option<Value>) -> Option<Result<Job, RpcError>> {
+        (method == "commit").then(|| self.repositories.start_commit(params.clone()))
+    }
+
+    fn shutdown(&mut self) {
+        self.repositories.cancel_commits();
     }
 }
 
@@ -71,7 +104,7 @@ fn has_arguments(params: Option<&Value>) -> bool {
 
 /// Serves requests until the input reaches EOF. Only I/O errors on the
 /// transport are returned; everything else is answered in-band.
-pub fn serve<R: BufRead, W: Write, H: Handler>(
+pub fn serve<R: BufRead, W: Write + Send, H: Handler>(
     reader: R,
     writer: W,
     handler: &mut H,
@@ -79,35 +112,107 @@ pub fn serve<R: BufRead, W: Write, H: Handler>(
     serve_limited(reader, writer, handler, MAX_RESPONSE_BYTES)
 }
 
-/// [`serve`] with the response line limit as a parameter, so tests need not
-/// build 32 MiB of data.
-fn serve_limited<R: BufRead, W: Write, H: Handler>(
-    mut reader: R,
-    mut writer: W,
-    handler: &mut H,
-    max_response: usize,
-) -> io::Result<()> {
-    loop {
-        let response = match framing::read_frame(&mut reader)? {
-            Frame::Eof => return Ok(()),
-            Frame::Line(line) => dispatch(handler, &line),
-            Frame::Oversize => Some(Response::failure(
-                None,
-                RpcError::parse_error(format!("request line exceeds {MAX_LINE_BYTES} bytes")),
-            )),
-            Frame::InvalidUtf8 => Some(Response::failure(
-                None,
-                RpcError::parse_error("request line is not valid UTF-8"),
-            )),
-        };
-        if let Some(response) = response {
-            framing::write_response(&mut writer, &response, max_response)?;
+/// The transport's output, shared by the loop and the background jobs: one
+/// line at a time, and the first write failure is kept for the loop.
+struct Output<W> {
+    writer: Mutex<W>,
+    max_line: usize,
+    failure: Mutex<Option<io::Error>>,
+}
+
+impl<W: Write> Output<W> {
+    fn response(&self, response: &Response) {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let written = framing::write_response(&mut *writer, response, self.max_line);
+        self.record(written);
+    }
+
+    /// A notification over the line limit is dropped, never written.
+    fn notification(&self, method: &str, params: Value) {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let written = framing::write_line(
+            &mut *writer,
+            &Notification::new(method, params),
+            self.max_line,
+        );
+        self.record(written);
+    }
+
+    fn record(&self, written: io::Result<()>) {
+        if let Err(error) = written {
+            self.failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert(error);
+        }
+    }
+
+    fn failure(&self) -> io::Result<()> {
+        match self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 }
 
-/// Answers one request line; `None` for a notification.
-fn dispatch<H: Handler>(handler: &mut H, line: &str) -> Option<Response> {
+/// [`serve`] with the response line limit as a parameter, so tests need not
+/// build 32 MiB of data. Background jobs run on threads that are all finished
+/// when this returns.
+fn serve_limited<R: BufRead, W: Write + Send, H: Handler>(
+    mut reader: R,
+    writer: W,
+    handler: &mut H,
+    max_response: usize,
+) -> io::Result<()> {
+    let output = Output {
+        writer: Mutex::new(writer),
+        max_line: max_response,
+        failure: Mutex::new(None),
+    };
+    thread::scope(|scope| {
+        let result = loop {
+            let frame = match framing::read_frame(&mut reader) {
+                Ok(frame) => frame,
+                Err(error) => break Err(error),
+            };
+            let response = match frame {
+                Frame::Eof => break Ok(()),
+                Frame::Line(line) => dispatch(handler, &line, &output, scope),
+                Frame::Oversize => Some(Response::failure(
+                    None,
+                    RpcError::parse_error(format!("request line exceeds {MAX_LINE_BYTES} bytes")),
+                )),
+                Frame::InvalidUtf8 => Some(Response::failure(
+                    None,
+                    RpcError::parse_error("request line is not valid UTF-8"),
+                )),
+            };
+            if let Some(response) = response {
+                output.response(&response);
+            }
+            if let Err(error) = output.failure() {
+                break Err(error);
+            }
+        };
+        handler.shutdown();
+        result
+    })?;
+    output.failure()
+}
+
+/// Answers one request line; `None` for a notification and for a request that
+/// runs in the background (its job writes the response).
+fn dispatch<'scope, W: Write + Send, H: Handler>(
+    handler: &mut H,
+    line: &str,
+    output: &'scope Output<W>,
+    scope: &'scope thread::Scope<'scope, '_>,
+) -> Option<Response> {
     let value = match serde_json::from_str::<Value>(line) {
         Ok(value) => value,
         Err(error) => {
@@ -121,7 +226,24 @@ fn dispatch<H: Handler>(handler: &mut H, line: &str) -> Option<Response> {
         Ok(request) => request,
         Err((id, error)) => return Some(Response::failure(id, error)),
     };
-    let outcome = handler.handle(&request.method, request.params);
+    let outcome = match handler.start(&request.method, &request.params) {
+        Some(Ok(job)) => {
+            let id = request.id;
+            scope.spawn(move || {
+                let notify = |method: &str, params: Value| output.notification(method, params);
+                let outcome = job(&notify);
+                if let Some(id) = id {
+                    output.response(&match outcome {
+                        Ok(result) => Response::success(id, result),
+                        Err(error) => Response::failure(Some(id), error),
+                    });
+                }
+            });
+            return None;
+        }
+        Some(Err(error)) => Err(error),
+        None => handler.handle(&request.method, request.params),
+    };
     let id = request.id?;
     Some(match outcome {
         Ok(result) => Response::success(id, result),
@@ -134,6 +256,7 @@ mod tests {
     use super::*;
     use crate::framing::MAX_LINE_BYTES;
     use serde_json::json;
+    use std::sync::{Arc, Condvar, Mutex};
 
     fn run_with<H: Handler>(handler: &mut H, input: &[u8]) -> Vec<Value> {
         let mut output = Vec::new();
@@ -158,7 +281,7 @@ mod tests {
     }
 
     fn hello_result() -> Value {
-        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 2})
+        json!({"agentVersion": AGENT_VERSION, "protocolVersion": 3})
     }
 
     #[test]
@@ -336,6 +459,151 @@ mod tests {
         assert_eq!(out[0]["error"]["code"], -32000);
         assert_eq!(out[0]["error"]["data"]["code"], "not_a_repository");
         assert_eq!(out[1]["error"]["code"], -32602);
+    }
+
+    /// A handler with one background method, `slow`, that notifies, waits for
+    /// `release` (set by the `release` request or by the end of the input) and
+    /// answers.
+    #[derive(Default)]
+    struct Jobs {
+        release: Arc<(Mutex<bool>, Condvar)>,
+        big: bool,
+    }
+
+    impl Jobs {
+        fn open(&self) {
+            *self.release.0.lock().unwrap() = true;
+            self.release.1.notify_all();
+        }
+    }
+
+    impl Handler for Jobs {
+        fn handle(&mut self, method: &str, _params: Option<Value>) -> Result<Value, RpcError> {
+            match method {
+                "release" => {
+                    self.open();
+                    Ok(Value::Null)
+                }
+                other => Err(RpcError::method_not_found(other)),
+            }
+        }
+
+        fn start(
+            &mut self,
+            method: &str,
+            _params: &Option<Value>,
+        ) -> Option<Result<Job, RpcError>> {
+            if method == "refused" {
+                return Some(Err(RpcError::invalid_params("refused before it began")));
+            }
+            if method != "slow" {
+                return None;
+            }
+            let release = Arc::clone(&self.release);
+            let big = self.big;
+            Some(Ok(Box::new(move |notify| {
+                notify("test/event", json!({"n": 1}));
+                if big {
+                    notify("test/event", json!({"text": "x".repeat(5000)}));
+                }
+                let mut open = release.0.lock().unwrap();
+                while !*open {
+                    open = release.1.wait(open).unwrap();
+                }
+                drop(open);
+                notify("test/event", json!({"n": 2}));
+                Ok(json!("done"))
+            })))
+        }
+
+        fn shutdown(&mut self) {
+            self.open();
+        }
+    }
+
+    fn lines(output: Vec<u8>) -> Vec<Value> {
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_background_request_streams_notifications_and_is_answered_last_while_input_is_still_read() {
+        let mut output = Vec::new();
+        // `release` is read after `slow` started: the loop did not wait for it.
+        serve(
+            &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"slow\"}\n\
+               {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"release\"}\n"[..],
+            &mut output,
+            &mut Jobs::default(),
+        )
+        .unwrap();
+        let out = lines(output);
+        assert_eq!(out.len(), 4, "{out:?}");
+        let position = |wanted: &Value| out.iter().position(|line| line == wanted).unwrap();
+        let first = position(&json!({"jsonrpc":"2.0","method":"test/event","params":{"n":1}}));
+        let second = position(&json!({"jsonrpc":"2.0","method":"test/event","params":{"n":2}}));
+        let answer = position(&json!({"jsonrpc":"2.0","id":1,"result":"done"}));
+        position(&json!({"jsonrpc":"2.0","id":2,"result":null}));
+        // Only the job's own order is fixed; `release` is answered whenever the loop reads it.
+        assert!(first < second && second < answer, "{out:?}");
+    }
+
+    #[test]
+    fn the_end_of_input_stops_running_jobs_and_waits_for_them() {
+        let mut output = Vec::new();
+        serve(
+            &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"slow\"}\n"[..],
+            &mut output,
+            &mut Jobs::default(),
+        )
+        .unwrap();
+        let out = lines(output);
+        assert_eq!(
+            out.last().unwrap(),
+            &json!({"jsonrpc":"2.0","id":1,"result":"done"})
+        );
+    }
+
+    #[test]
+    fn a_background_request_refused_at_the_start_is_answered_at_once() {
+        let mut output = Vec::new();
+        serve(
+            &b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"refused\"}\n"[..],
+            &mut output,
+            &mut Jobs::default(),
+        )
+        .unwrap();
+        let out = lines(output);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], 3);
+        assert_eq!(out[0]["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn a_notification_over_the_line_limit_is_dropped_and_no_line_exceeds_it() {
+        let mut output = Vec::new();
+        serve_limited(
+            &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"slow\"}\n"[..],
+            &mut output,
+            &mut Jobs {
+                big: true,
+                ..Jobs::default()
+            },
+            1000,
+        )
+        .unwrap();
+        let raw = String::from_utf8(output).unwrap();
+        assert!(raw.lines().all(|line| line.len() <= 1000), "{raw}");
+        let out: Vec<Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // The two small notifications and the answer; the big one is gone.
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(out[2]["result"], "done");
     }
 
     #[test]

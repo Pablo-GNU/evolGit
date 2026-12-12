@@ -73,7 +73,7 @@
   },
   {
     "code": "protocol_mismatch",
-    "message": "The EvolGit agent speaks protocol version 1; this app needs version 2"
+    "message": "The EvolGit agent speaks protocol version 2; this app needs version 3"
   },
   {
     "code": "linux_path_on_windows",
@@ -90,5 +90,33 @@
   {
     "code": "response_too_large",
     "message": "The response is larger than the 33554432 byte limit of one line"
+  },
+  {
+    "code": "identity_unset",
+    "message": "Git has no user.name and user.email configured in the repository's environment, so it cannot record an author. Configure it there, for example: git config --global user.name \"Your Name\" git config --global user.email \"you@example.com\""
+  },
+  {
+    "code": "invalid_commit_plan",
+    "message": "The commit message is empty"
+  },
+  {
+    "code": "stale_snapshot",
+    "message": "HEAD or the staged changes changed since you reviewed them; review them again before committing"
+  },
+  {
+    "code": "index_locked",
+    "message": "Another Git process holds the index lock /repo/.git/index.lock. EvolGit does not remove it; wait for that process to finish, then retry"
+  },
+  {
+    "code": "commit_busy",
+    "message": "Another commit of this repository is still running"
+  },
+  {
+    "code": "wsl_commit_unavailable",
+    "message": "Committing in a repository on a WSL distribution that is not enabled for EvolGit is not available; enable the distribution first"
+  },
+  {
+    "code": "unknown_operation",
+    "message": "No commit with this id is running"
   }
 ]

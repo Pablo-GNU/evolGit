@@ -18,6 +18,13 @@ const running=['Running hooks… pre-commit','Running hooks… commit-msg'];
 const failure=hook=>`${hook} failed (exit 1)`;
 const passed=sha=>`Committed ${sha} · hooks passed (pre-commit, commit-msg)`;
 const skipped=sha=>`Committed ${sha} · hooks skipped`;
+const waiting='Waiting for signing. If Git needs a passphrase or key, Cancel stops the commit.';
+const refused='Git refused the commit (exit 128)';
+const setting={skipAsk:'Settings: Confirm before skipping hooks · Off',hooksAlways:'Settings: Show hook output · Always',
+  hooksNever:'Settings: Show hook output · Never',amendWarn:'Settings: Warn before amending · Off',
+  signoff:'Settings: Add Signed-off-by by default · On',signAlways:'Settings: Sign commits · Always',
+  signNever:'Settings: Sign commits · Never',defaults:'Settings: Commits · Defaults'};
+const signatureError='Nothing was committed. Signing was on: check the output for the signature error.';
 
 await inChrome(async ({open,size,ev,key,call,errors})=>{
   const failures=[];
@@ -131,11 +138,21 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   };
   const draftFields=async()=>[await value(subject),await value(body)];
   const announcements=async(label,expected,regions)=>{
-    const entries=(await readLiveRegions(ev)).filter(({id})=>['feedback','external-announcement','commit-announcement'].includes(id));
+    const entries=(await readLiveRegions(ev)).filter(({id})=>['feedback','external-announcement','commit-announcement','commit-banner'].includes(id));
     assertPoliteAnnouncements(entries,expected,label);
     assert.deepEqual(entries.map(({id})=>id),regions,`${label}: live region must be outside the modal only after it closes`);
   };
-  const modalAnnouncement='commit-announcement';
+  const modalAnnouncement='commit-announcement', bannerAnnouncement='commit-banner';
+  // A refused attempt shows its reason in a banner above Message (the announcement, no close button); '' = no banner.
+  const banner=async reason=>{
+    assert.equal(await text('#commit-banner'),reason);
+    assert.deepEqual(await ev(()=>{
+      const region=document.querySelector('#commit-banner'), note=region.querySelector('.commit-banner');
+      return {role:region.getAttribute('role'),live:region.getAttribute('aria-live'),
+        inside:region.closest('#commit-composer')!==null,above:region.nextElementSibling?.id==='commit-scroll',
+        buttons:region.querySelectorAll('button,[role=button]').length,alertIcon:note?.querySelector('use')?.getAttribute('href')??null};
+    }),{role:'status',live:null,inside:true,above:true,buttons:0,alertIcon:reason?'#i-alert':null});
+  };
   const afterSuccess=async()=>{
     await closedEditor();
     assert.deepEqual(await draftFields(),['','']);
@@ -174,11 +191,17 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
 
   await scenario('plain commit blocks until a hunk and a subject are supplied; hooks and history confirm success',async()=>{
     assert.equal(await history(),9);
-    await openEditor();await preview(plain);await commitEnabled('Stage changes to commit');
-    await activate(submit);assert.equal(await history(),9);
+    await openEditor();await preview(plain);await commitEnabled('Stage changes to commit');await banner('');
+    await clearLiveRegions(ev);await activate(submit);assert.equal(await history(),9);
+    await banner('Stage changes to commit');assert.equal(await active(),submit,'nothing staged: no control in the editor fixes it, focus stays');
+    await announcements('primary button blocked',['Stage changes to commit'],[bannerAnnouncement]);
     await mouseClick(ev,call,'#commit-cancel');await closedEditor();
-    await click(ev,'#stage-0');await wait(ev,650);await openEditor();await commitEnabled('Enter a commit subject');
-    await type(subject,draft);await enter(ev,body,details);await commitEnabled('');
+    await click(ev,'#stage-0');await wait(ev,650);await openEditor();await commitEnabled('Enter a commit subject');await banner('');
+    await clearLiveRegions(ev);await activate(submit);
+    await banner('Enter a commit subject');assert.equal(await active(),subject,'an empty subject sends focus to Subject');
+    await commitEnabled('Enter a commit subject');
+    await announcements('primary button blocked',['Enter a commit subject'],[bannerAnnouncement]);
+    await type(subject,draft);await banner('');await enter(ev,body,details);await commitEnabled('');await wait(ev,650);
     assert.deepEqual(await draftFields(),[draft,details]);
     await clearLiveRegions(ev);
     await activate(submit);
@@ -250,6 +273,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     await openEditor();await click(ev,amend);await preview(amended);
     assert.equal(await text('#commit-replaces'),`Replaces ${before.sha} · ${await value(subject)}`);
     const warning=await text('#commit-upstream');
+    assert.equal(await ev(()=>document.querySelector('#commit-upstream use').getAttribute('href')),'#i-alert');
     assert.match(warning,/already on origin\/[^.]+\. Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking\./);
     const upstream=warning.match(/already on (origin\/[^.]+)\./)[1];
     await noHidden('published amend warning');
@@ -278,7 +302,10 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.match(await text('#commit-confirm'),/^Skip hooks for this commit\?/);
     assert.equal(await text('#commit-skip-scope'),`${scope}.`);
     await noHidden('plain skip confirmation');
-    await activate(cancel);assert.equal(await checked(skip),false);await preview(plain);
+    await focus(ev,subject);await clearLiveRegions(ev);await key('Enter',2);
+    await banner('Confirm whether to skip hooks');assert.equal(await active(),confirm,'a pending confirmation sends focus to its button');
+    await announcements('Ctrl+Enter during the skip confirmation',['Confirm whether to skip hooks'],[bannerAnnouncement]);
+    await activate(cancel);assert.equal(await checked(skip),false);await banner('');await preview(plain);
     await click(ev,amend);await click(ev,skip);
     assert.equal(await text('#commit-skip-scope'),`${scope}; post-rewrite still runs when amending.`);
     await noHidden('amend skip confirmation');
@@ -361,7 +388,7 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
 
   await scenario('slow hook shows Stop and can be stopped without committing',async()=>{
     const before=await history();
-    await demoEvent(ev,'Hook runs long');await stageAndDraft();
+    await demoEvent(ev,setting.hooksAlways);await demoEvent(ev,'Hook runs long');await stageAndDraft();
     await clearLiveRegions(ev);await activate(submit);
     await waitText(hookStatus,'Hook is taking longer than usual');
     assert.equal(await text('#commit-hook-stop'),'Stop');
@@ -374,6 +401,142 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     await announcements('stopped hook',[running[0],'Hook is taking longer than usual','Hook stopped. Nothing was committed.'],
       [modalAnnouncement,modalAnnouncement,modalAnnouncement]);
     await noHidden('stopped hook');
+  });
+
+  for(const stop of ['Cancel','Escape'])await scenario(`signed commit waits for the signature and ${stop} stops it without committing`,async()=>{
+    const before=await history(),original=await head();
+    await demoEvent(ev,'Signing waits for a key');await stageAndDraft();
+    await enter(ev,'#commit-sign','on','change');await preview('git commit -S -F -');
+    await clearLiveRegions(ev);await activate(submit);
+    await waitText(hookStatus,waiting);
+    assert.equal(await visible(ev,'#commit-hook-consequence'),false);
+    assert.equal(await visible(ev,'#commit-hook-actions'),false);
+    assert.equal(await text('#commit-cancel'),'Cancel');
+    await commitEnabled('Commit in progress');
+    assert.equal(await history(),before);assert.deepEqual(await head(),original);
+    await noHidden('waiting for signing');
+    await announcements('waiting for signing',[...running,waiting],[modalAnnouncement,modalAnnouncement,modalAnnouncement]);
+    if(stop==='Cancel')await activate('#commit-cancel');else await key('Escape');
+    assert.equal(await modalOpen(),true,`${stop} stops the commit instead of closing the editor`);
+    assert.equal(await text(hookStatus),'Commit stopped. Nothing was committed.');
+    assert.equal(await history(),before);assert.deepEqual(await head(),original);
+    assert.deepEqual(await draftFields(),[draft,details]);
+    await commitEnabled('');
+    await announcements('stopped signing',[...running,waiting,'Commit stopped. Nothing was committed.'],
+      [modalAnnouncement,modalAnnouncement,modalAnnouncement,modalAnnouncement]);
+    await noHidden('stopped signing');
+    await key('Escape');await closedEditor();
+  });
+
+  for(const [width,height] of [[1440,900],[1024,640]])await scenario(`refused signature is a failure with in-viewport recovery at ${width}×${height}`,async()=>{
+    const before=await history(),original=await head();
+    await demoEvent(ev,'Signing fails');await stageAndDraft();
+    await enter(ev,'#commit-sign','on','change');
+    await clearLiveRegions(ev);await activate(submit);
+    await waitText(hookStatus,refused);
+    assert.equal(await text('#commit-hook-consequence'),signatureError);
+    assert.match(await text('#commit-hook-log'),/gpg failed to sign the data.*failed to write commit object/);
+    assert.equal(await history(),before);assert.deepEqual(await head(),original);
+    assert.deepEqual(await draftFields(),[draft,details]);
+    assert.equal(await text('#commit-hook-retry'),'Retry');
+    assert.equal(await visible(ev,'#commit-hook-skip'),false,'skipping hooks does not recover a signature failure');
+    await insideViewport('#commit-hook-retry');
+    await noHidden('refused signature');
+    await announcements('refused signature',[...running,waiting,`${refused} ${signatureError}`],[modalAnnouncement,modalAnnouncement,modalAnnouncement,modalAnnouncement]);
+    if(width===1440){
+      await wait(ev,650);await activate('#commit-hook-retry');
+      await waitText(feedback,'hooks passed (pre-commit, commit-msg)');
+      assert.equal(await history(),before+1);
+      await afterSuccess();
+    }
+  },width,height);
+
+  await scenario('Confirm before skipping hooks Off: Skip hooks asks nothing and says hooks will be skipped; recovery still asks',async()=>{
+    const before=await history();
+    await demoEvent(ev,setting.skipAsk);await demoEvent(ev,'Hook fails (pre-commit)');await stageAndDraft();
+    await clearLiveRegions(ev);await click(ev,skip);
+    assert.equal(await visible(ev,'#commit-confirm'),false,'no confirmation is asked');
+    assert.equal(await checked(skip),true);
+    assert.equal(await text(submit),'Commit · hooks skipped');await preview(noVerify);
+    await announcements('skip without confirmation',['Pre-commit and commit-msg hooks will be skipped.'],[modalAnnouncement]);
+    await noHidden('skip without confirmation');
+    await clearLiveRegions(ev);await click(ev,skip);assert.equal(await checked(skip),false);await preview(plain);
+    await announcements('hooks will run',['Pre-commit and commit-msg hooks will run.'],[modalAnnouncement]);
+    await activate(submit);await waitText(hookStatus,failure('pre-commit'));
+    await wait(ev,650);await activate('#commit-hook-skip');
+    assert.match(await text('#commit-confirm'),/^Skip hooks for this commit\?/,'recovery still asks');
+    assert.equal(await checked(skip),false);assert.equal(await history(),before);
+    await noHidden('recovery confirmation');
+  });
+
+  // Show hook output: "Only when a hook fails" (default), "Always", "Never". The log is the only thing the setting hides.
+  for(const [mode,event,shown] of [['Only when a hook fails',null,{refused:true,running:false,other:false}],
+    ['Always',setting.hooksAlways,{refused:true,running:true,other:true}],['Never',setting.hooksNever,{refused:false,running:false,other:false}]]){
+    const arrange=async hook=>{if(event)await demoEvent(ev,event);await demoEvent(ev,hook);await stageAndDraft();await clearLiveRegions(ev);await activate(submit);};
+    const log=async(label,expected)=>{
+      assert.equal(await visible(ev,'#commit-hooks'),expected,`${mode}: hook log ${label}`);
+      assert.equal(await visible(ev,'#commit-hook-log'),expected,`${mode}: hook log ${label}`);
+      await noHidden(`${mode} ${label}`);
+    };
+    await scenario(`Show hook output ${mode}: a refused commit keeps status, consequence and recovery`,async()=>{
+      const before=await history();
+      await arrange('Hook fails (pre-commit)');await waitText(hookStatus,failure('pre-commit'));
+      await log('after a refusal',shown.refused);
+      if(shown.refused)assert.match(await text('#commit-hook-log'),/Unexpected console statement \(no-console\)/);
+      assert.equal(await text('#commit-hook-consequence'),'Nothing was committed');
+      assert.equal(await text('#commit-hook-retry'),'Retry');assert.equal(await text('#commit-hook-skip'),'Commit without hooks…');
+      assert.equal(await history(),before);assert.deepEqual(await draftFields(),[draft,details]);
+      await announcements('refusal',[running[0],`${failure('pre-commit')} Nothing was committed`],[modalAnnouncement,modalAnnouncement]);
+    });
+    await scenario(`Show hook output ${mode}: a running and a stopped hook`,async()=>{
+      await arrange('Hook runs long');await waitText(hookStatus,'Hook is taking longer than usual');
+      assert.equal(await text('#commit-hook-stop'),'Stop');
+      await log('while hooks run',shown.running);
+      await activate('#commit-hook-stop');
+      assert.equal(await text(hookStatus),'Hook stopped. Nothing was committed.');
+      await log('after a stop',shown.other);
+    });
+    await scenario(`Show hook output ${mode}: a hook notice stays and the log follows the setting`,async()=>{
+      const notice='A hook modified files while committing. Check what the commit contains.';
+      await arrange('Hook changes files');await waitText(feedback,notice);
+      await afterSuccess();await openEditor();
+      assert.equal(await text(hookStatus),notice);
+      await log('with a hook notice',shown.other);
+    });
+  }
+
+  await scenario('Warn before amending Off: a published tip says where it is without the force-push warning',async()=>{
+    await demoEvent(ev,setting.amendWarn);await tab(1);
+    const before=await head();
+    await openEditor();await click(ev,amend);
+    const note=await text('#commit-upstream');
+    assert.match(note,/^This commit is already on origin\/[^.\s]+\.$/);
+    assert.equal(await ev(()=>document.querySelector('#commit-upstream use').getAttribute('href')),'#i-info');
+    assert.equal(await text('#commit-replaces'),`Replaces ${before.sha} · ${await value(subject)}`);
+    await preview(amended);await noHidden('published amend without warning');
+  });
+
+  await scenario('Sign-off by default and Sign commits seed new drafts only',async()=>{
+    await demoEvent(ev,setting.signoff);await demoEvent(ev,setting.signAlways);
+    await openEditor();
+    assert.equal(await checked('#commit-signoff'),true);assert.equal(await value('#commit-sign'),'on');
+    await preview('git commit -s -S -F -');
+    await key('Escape');await closedEditor();
+    await demoEvent(ev,setting.signNever);
+    await openEditor(subject);
+    assert.equal(await value('#commit-sign'),'on','a draft that already exists keeps its options');
+    await key('Escape');await closedEditor();
+    await tab(1);await openEditor();
+    assert.equal(await checked('#commit-signoff'),true);assert.equal(await value('#commit-sign'),'off');
+    await preview('git commit -s --no-gpg-sign -F -');
+    await key('Escape');await closedEditor();
+    await demoEvent(ev,setting.defaults);await tab(0);
+    await click(ev,'#stage-0');await openEditor();
+    await type(subject,draft);await activate(submit);
+    await waitText(feedback,'hooks passed (pre-commit, commit-msg)');
+    await afterSuccess();await openEditor();
+    assert.equal(await checked('#commit-signoff'),false,'after Commits · Defaults a new draft starts plain');
+    assert.equal(await value('#commit-sign'),'follow');await preview(plain);
   });
 
   await scenario('successful hook that changes files warns the user to check the commit',async()=>{
@@ -495,11 +658,12 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
   await scenario('Ctrl+Enter opens the modal, reports blocked writes, and commits once when valid',async()=>{
     const initialHead=await head(), total=await history();
     const shortcut=()=>key('Enter',2);
-    const invalid=async(reason,hunks)=>{
+    const invalid=async(reason,hunks,focused)=>{
       await clearLiveRegions(ev);await shortcut();
       assert.equal(await modalOpen(),true,'invalid submission leaves the modal open');
-      await commitEnabled(reason);
-      await announcements('Ctrl+Enter blocked',[reason],[modalAnnouncement]);
+      await commitEnabled(reason);await banner(reason);
+      assert.equal(await active(),focused,`${reason}: focus goes to the control that fixes it`);
+      await announcements('Ctrl+Enter blocked',[reason],[bannerAnnouncement]);
       assert.equal(await history(),total);
       assert.deepEqual(await head(),initialHead);
       assert.equal(await staged(),hunks);
@@ -510,14 +674,20 @@ await inChrome(async ({open,size,ev,key,call,errors})=>{
     assert.equal(await modalOpen(),true);
     assert.equal(await active(),subject);
     assert.deepEqual(await head(),initialHead);
-    await invalid('Stage changes to commit',0);
+    await invalid('Stage changes to commit',0,subject);
     await key('Escape');await closedEditor();
     await click(ev,'#stage-0');await wait(ev,650);
     await shortcut();
     assert.equal(await modalOpen(),true);
     assert.equal(await active(),subject);
-    await invalid('Enter a commit subject',1);
-    await type(subject,draft);await type(body,details);
+    await invalid('Enter a commit subject',1,subject);
+    await focus(ev,body);await wait(ev,650);
+    // The banner already shows this text, so reset the capture first: only a fresh
+    // announcement from the retry can satisfy the assertion below.
+    await clearLiveRegions(ev);await shortcut();await banner('Enter a commit subject');
+    assert.equal(await active(),subject,'a repeated refusal focuses Subject again');
+    await announcements('repeated Ctrl+Enter refusal',['Enter a commit subject'],[bannerAnnouncement]);
+    await type(subject,draft);await banner('');await type(body,details);
     await key('Escape');await closedEditor();
     await wait(ev,650);await shortcut();
     assert.equal(await modalOpen(),true);

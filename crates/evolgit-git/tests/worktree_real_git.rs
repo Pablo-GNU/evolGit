@@ -57,7 +57,10 @@ fn git(cwd: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
 #[test]
 fn real_git_porcelain_nul_layout() -> Result<(), Box<dyn Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let path = std::env::temp_dir().join(format!("evolgit-t2-{}-{nonce}", process::id()));
+    static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("evolgit-t2-{}-{nonce}-{sequence}", process::id()));
     fs::create_dir(&path)?;
     let temp = TempDir(path);
     let repo = temp.0.join("main space");

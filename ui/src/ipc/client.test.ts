@@ -2,17 +2,34 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, expect, it, vi } from "vitest";
 import repository from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import commitContexts from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";
+import commitEvents from "../../../src-tauri/tests/fixtures/ipc/commit-events.json";
+import commitPlans from "../../../src-tauri/tests/fixtures/ipc/commit-plan.json";
+import commitPreview from "../../../src-tauri/tests/fixtures/ipc/commit-preview.json";
+import commitStarted from "../../../src-tauri/tests/fixtures/ipc/commit-started.json";
 import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
 import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
 import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import { tauriIpcClient as client } from "./client";
+import type { CommitPlanDto } from "./types";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// A Channel the test can push messages into, like Tauri does for a running command.
+const channels: { onmessage: (message: unknown) => void }[] = [];
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage: (message: unknown) => void = () => undefined;
+    constructor() { channels.push(this); }
+  },
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  channels.length = 0;
+});
 
 it("validates all command results and forwards Tauri's camelCase arguments", async () => {
   const repositoryId = repository.id;
@@ -121,4 +138,164 @@ it("normalizes malformed environment answers and keeps stable errors", async () 
   expect(await client.enableEnvironment("Debian")).toMatchObject({ ok: false, error: { code: "internal_error" } });
   expect(await client.disableEnvironment("Debian")).toMatchObject({ ok: false, error: { code: "internal_error" } });
   expect(await client.rescanEnvironments(false)).toEqual({ ok: false, error });
+});
+
+const plan = commitPlans[1] as CommitPlanDto;
+
+it("sends the commit editor's read commands with Tauri's camelCase arguments and validates the answers", async () => {
+  const [context] = commitContexts;
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(context)
+    .mockResolvedValueOnce(commitPreview)
+    .mockResolvedValueOnce(null);
+  expect(await client.commitContext("r1", "L2E=")).toEqual({ ok: true, value: context });
+  expect(await client.commitPreview("r1", "L2E=", plan)).toEqual({ ok: true, value: commitPreview });
+  expect(await client.cancelCommit("op1")).toEqual({ ok: true, value: undefined });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["commit_context", { repositoryId: "r1", worktreePathRaw: "L2E=" }],
+    ["commit_preview", { repositoryId: "r1", worktreePathRaw: "L2E=", plan }],
+    ["cancel_commit", { operationId: "op1" }],
+  ]);
+});
+
+it("starts a commit with a channel and hands its events over, parsed and in order", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(commitStarted);
+  const received: unknown[] = [];
+  const started = await client.commit("r1", "L2E=", plan, "token", (event) => received.push(event));
+  expect(started).toEqual({ ok: true, value: commitStarted });
+  const [call] = vi.mocked(invoke).mock.calls;
+  expect(call?.[0]).toBe("commit");
+  expect(call?.[1]).toEqual({
+    repositoryId: "r1", worktreePathRaw: "L2E=", plan, snapshotToken: "token", onEvent: channels[0],
+  });
+  expect(channels).toHaveLength(1);
+  await afterAnswer();
+  // The fixture lists every kind of final; the stream ends at the first.
+  const firstFinal = commitEvents.findIndex((event) => event.event === "finished");
+  for (const event of commitEvents) channels[0]?.onmessage(event);
+  expect(received).toEqual(commitEvents.slice(0, firstFinal + 1));
+});
+
+it("turns an event it cannot read into an internal_error final, so a commit never hangs", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(commitStarted);
+  const received: unknown[] = [];
+  await client.commit("r1", "L2E=", plan, "token", (event) => received.push(event));
+  await afterAnswer();
+  channels[0]?.onmessage({ event: "output", seq: "0", stream: "stdout", text: "x" });
+  expect(received).toEqual([{
+    event: "finished",
+    result: { outcome: "error", code: "internal_error", message: "Unexpected IPC event" },
+  }]);
+});
+
+// The client hands events over from a timer once the command has resolved.
+const afterAnswer = () => new Promise<void>((done) => setTimeout(done, 0));
+const finishedEvent = commitEvents.find((event) => event.event === "finished");
+const outputEvent = commitEvents.find((event) => event.event === "output");
+
+it("delivers at most one terminal event: a malformed one stands for it and everything after is ignored", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(commitStarted);
+  const received: { event: string }[] = [];
+  await client.commit("r1", "L2E=", plan, "token", (event) => received.push(event));
+  await afterAnswer();
+  channels[0]?.onmessage(outputEvent);
+  channels[0]?.onmessage({ event: "finished", result: { outcome: "squashed" } });
+  channels[0]?.onmessage(finishedEvent);
+  channels[0]?.onmessage(outputEvent);
+  expect(received.map((event) => event.event)).toEqual(["output", "finished"]);
+  expect(received[1]).toMatchObject({ result: { outcome: "error", code: "internal_error" } });
+});
+
+it("lets an exception of the caller's callback through instead of turning it into a commit result", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(commitStarted);
+  const seen: string[] = [];
+  await client.commit("r1", "L2E=", plan, "token", (event) => {
+    seen.push(event.event);
+    throw new Error("caller bug");
+  });
+  await afterAnswer();
+  expect(() => channels[0]?.onmessage(outputEvent)).toThrow("caller bug");
+  // The throw produced no synthetic terminal, and the stream goes on.
+  expect(seen).toEqual(["output"]);
+  expect(() => channels[0]?.onmessage(finishedEvent)).toThrow("caller bug");
+  expect(seen).toEqual(["output", "finished"]);
+});
+
+it("holds events that arrive before the command resolves, so the caller never sees one without the operation id", async () => {
+  let resolve: (value: unknown) => void = () => undefined;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  const order: string[] = [];
+  const pending = client.commit("r1", "L2E=", plan, "token", (event) => order.push(event.event));
+  // A refusal found at once (stale snapshot, index lock) can reach the channel first.
+  channels[0]?.onmessage(outputEvent);
+  channels[0]?.onmessage(finishedEvent);
+  expect(order).toEqual([]);
+  resolve(commitStarted);
+  const started = await pending.then((result) => { order.push("resolved"); return result; });
+  expect(started).toEqual({ ok: true, value: commitStarted });
+  // The caller has its answer first; the held events follow in order, once.
+  expect(order).toEqual(["resolved"]);
+  await afterAnswer();
+  channels[0]?.onmessage(outputEvent);
+  expect(order).toEqual(["resolved", "output", "finished"]);
+});
+
+it("drops the held events when the command itself was refused", async () => {
+  vi.mocked(invoke).mockImplementationOnce(() => {
+    channels[0]?.onmessage(outputEvent);
+    return Promise.reject({ code: "commit_busy", message: "busy" });
+  });
+  const seen: string[] = [];
+  const result = await client.commit("r1", "L2E=", plan, "token", (event) => seen.push(event.event));
+  expect(result).toMatchObject({ ok: false, error: { code: "commit_busy" } });
+  expect(seen).toEqual([]);
+});
+
+it("keeps delivering held events when the callback throws on one, so the terminal is never lost", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(invoke).mockImplementationOnce(() => {
+      channels[0]?.onmessage(outputEvent);
+      channels[0]?.onmessage(finishedEvent);
+      return Promise.resolve(commitStarted);
+    });
+    const seen: string[] = [];
+    await client.commit("r1", "L2E=", plan, "token", (event) => {
+      seen.push(event.event);
+      if (event.event === "output") throw new Error("caller bug");
+    });
+    // The error surfaces once the drain is done, and the finished event was delivered after it.
+    expect(() => vi.advanceTimersByTime(0)).toThrow("caller bug");
+    expect(seen).toEqual(["output", "finished"]);
+    channels[0]?.onmessage(finishedEvent);
+    expect(seen).toEqual(["output", "finished"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps delivery closed after a failed start (refused or malformed), for late events too", async () => {
+  vi.mocked(invoke).mockRejectedValueOnce({ code: "commit_busy", message: "busy" }).mockResolvedValueOnce({});
+  const seen: string[] = [];
+  for (const index of [0, 1]) {
+    expect(await client.commit("r1", "L2E=", plan, "token", (event) => seen.push(event.event))).toMatchObject({ ok: false });
+    await afterAnswer();
+    channels[index]?.onmessage(outputEvent);
+    channels[index]?.onmessage(finishedEvent);
+  }
+  expect(seen).toEqual([]);
+});
+
+it("keeps stable commit errors and normalizes malformed commit answers", async () => {
+  const busy = { code: "commit_busy", message: "Another commit of this repository is still running" };
+  vi.mocked(invoke)
+    .mockRejectedValueOnce(busy)
+    .mockResolvedValueOnce({ operationId: 1 })
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce(true);
+  expect(await client.commit("r1", "L2E=", plan, "token", () => undefined)).toEqual({ ok: false, error: busy });
+  expect(await client.commit("r1", "L2E=", plan, "token", () => undefined))
+    .toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.commitPreview("r1", "L2E=", plan)).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.cancelCommit("op1")).toMatchObject({ ok: false, error: { code: "internal_error" } });
 });

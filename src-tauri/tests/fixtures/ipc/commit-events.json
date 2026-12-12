@@ -1,0 +1,186 @@
+[
+  {
+    "attempt": 1,
+    "event": "waitingForLock",
+    "max": 5,
+    "path": "/repo/.git/index.lock"
+  },
+  {
+    "event": "output",
+    "seq": 0,
+    "stream": "stdout",
+    "text": "running pre-commit\n"
+  },
+  {
+    "event": "output",
+    "seq": 1,
+    "stream": "stderr",
+    "text": "lint: 2 problems\n"
+  },
+  {
+    "event": "output",
+    "seq": 2,
+    "stream": "stdout",
+    "text": "neve"
+  },
+  {
+    "event": "outputCapped",
+    "limitBytes": 40
+  },
+  {
+    "event": "finished",
+    "result": {
+      "head": {
+        "oid": "0123456789abcdef0123456789abcdef01234567",
+        "state": "commit"
+      },
+      "headMoved": false,
+      "indexChanged": true,
+      "outcome": "cancelled"
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "cancelIncomplete": false,
+      "head": {
+        "oid": "0123456789abcdef0123456789abcdef01234567",
+        "state": "commit"
+      },
+      "outcome": "committed",
+      "treeCheckFailed": true
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "cancelIncomplete": false,
+      "head": {
+        "oid": "0123456789abcdef0123456789abcdef01234567",
+        "state": "commit"
+      },
+      "outcome": "committed",
+      "treeCheckFailed": false
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "cancelIncomplete": true,
+      "head": {
+        "state": "unreadable"
+      },
+      "outcome": "committed",
+      "treeCheckFailed": false
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "code": 1,
+      "outcome": "failed",
+      "output": {
+        "stderr": "lint: 2 problems\n",
+        "stdout": "running pre-commit\n",
+        "truncated": false
+      }
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "outcome": "failed",
+      "output": {
+        "stderr": "lint: 2 problems\n",
+        "stdout": "running pre-commit\n",
+        "truncated": false
+      }
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "head": {
+        "oid": "0123456789abcdef0123456789abcdef01234567",
+        "state": "commit"
+      },
+      "headMoved": false,
+      "outcome": "cancelled"
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "head": {
+        "state": "unborn"
+      },
+      "outcome": "cancelIncomplete"
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "newHead": "0123456789abcdef0123456789abcdef01234567",
+      "outcome": "rewordChangedTree"
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "code": "identity_unset",
+      "message": "Git has no user.email configured in the repository's environment, so it cannot record an author. Configure it there, for example: git config --global user.email \"you@example.com\"",
+      "outcome": "error"
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "code": "index_locked",
+      "lockPath": "/repo/.git/index.lock",
+      "message": "Another Git process holds the index lock /repo/.git/index.lock. EvolGit does not remove it; wait for that process to finish, then retry",
+      "outcome": "error"
+    }
+  },
+  {
+    "event": "finished",
+    "result": {
+      "code": "stale_snapshot",
+      "drift": {
+        "head": {
+          "after": {
+            "head": {
+              "kind": "detached"
+            }
+          },
+          "before": {
+            "head": {
+              "kind": "named",
+              "name": "main"
+            },
+            "oid": "0123456789abcdef0123456789abcdef01234567"
+          }
+        },
+        "stagedAdded": [
+          {
+            "display": "new.txt",
+            "raw": "bmV3LnR4dA=="
+          }
+        ],
+        "stagedChanged": [
+          {
+            "display": "changed.txt",
+            "raw": "Y2hhbmdlZC50eHQ="
+          }
+        ],
+        "stagedRemoved": [
+          {
+            "display": "gone.txt",
+            "raw": "Z29uZS50eHQ="
+          }
+        ]
+      },
+      "message": "HEAD or the staged changes changed since you reviewed them; review them again before committing",
+      "outcome": "error"
+    }
+  }
+]

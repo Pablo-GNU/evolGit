@@ -24,6 +24,7 @@ use evolgit_core::{
 use evolgit_wire::input::{check_repository_path, decode_worktree_path};
 
 use super::{
+    commit::CommitState,
     dto::{EnvironmentDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     environments::{Environments, DEFAULT_SCAN_BUDGET},
     error::IpcError,
@@ -99,18 +100,24 @@ pub(super) struct WslProgram {
 
 /// Who serves an open repository.
 #[derive(Clone)]
-enum Entry {
+pub(super) enum Entry {
     Native(Repository),
     /// The handle names the agent's id and the agent process that issued it.
     Wsl {
         distro: String,
         client: Arc<AgentClient>,
         remote: RepositoryHandle,
+        /// The repository's common Git directory as the agent reported it (raw
+        /// path bytes in base64): with the distribution, what makes one repository
+        /// the same one however it was opened.
+        common_dir: String,
     },
 }
 
 pub struct AppState {
-    service: RepositoryService,
+    pub(super) service: RepositoryService,
+    /// Reviewed snapshots and running commits.
+    pub(super) commits: CommitState,
     pub(super) wsl: WslAgents,
     pub(super) host: Host,
     pub(super) wsl_program: WslProgram,
@@ -140,6 +147,7 @@ impl AppState {
     pub fn with_service(service: RepositoryService) -> Self {
         Self {
             service,
+            commits: CommitState::default(),
             wsl: WslAgents::default(),
             host: Host::current(),
             wsl_program: WslProgram {
@@ -218,6 +226,19 @@ impl AppState {
         Ok(())
     }
 
+    /// Tests: makes the native repository `id` look like one reached through the
+    /// WSL share of `distro`, which no native open can produce on Linux.
+    #[cfg(test)]
+    pub(super) fn insert_unc_for_test(&self, id: &str, distro: &str) {
+        if let Some(Entry::Native(repository)) =
+            self.repos().ok().as_mut().and_then(|r| r.get_mut(id))
+        {
+            repository.location = evolgit_core::LocationKind::WslUnc {
+                distro: distro.into(),
+            };
+        }
+    }
+
     fn repos(&self) -> Result<MutexGuard<'_, HashMap<RepositoryId, Entry>>, IpcError> {
         self.repos
             .lock()
@@ -225,7 +246,7 @@ impl AppState {
     }
 
     // Do not hold the map lock while performing blocking Git operations.
-    fn repository(&self, id: &str) -> Result<Entry, IpcError> {
+    pub(super) fn repository(&self, id: &str) -> Result<Entry, IpcError> {
         self.repos()?
             .get(id)
             .cloned()
@@ -256,6 +277,7 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
                 distro: distro.clone(),
                 client: Arc::clone(&client),
                 remote: opened.handle,
+                common_dir: opened.repository.common_dir.raw.clone(),
             };
             let mut dto = opened.repository;
             dto.environment = EnvironmentDto::Wsl { distro };
@@ -269,6 +291,7 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
         distro,
         client,
         remote,
+        ..
     } = &entry
     {
         let enabled = state.wsl.get(distro);
@@ -324,6 +347,7 @@ pub fn close_repository(state: &AppState, repository_id: String) -> Result<(), I
         .repos()?
         .remove(&repository_id)
         .ok_or_else(IpcError::unknown_repository)?;
+    state.commits.forget_repository(&repository_id)?;
     if let Entry::Wsl { client, remote, .. } = entry {
         // Best effort: if the agent is gone, so is its handle on the repository,
         // and a handle of an earlier agent process never reaches the new one.

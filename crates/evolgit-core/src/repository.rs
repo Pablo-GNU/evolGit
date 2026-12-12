@@ -10,18 +10,26 @@ use std::{
 
 use evolgit_git::{
     path::GitPath,
-    status::{parse_status, BranchInfo, StatusGroups},
+    status::{parse_status, BranchInfo, StatusGroups, StatusReport},
     worktree::{parse_worktree_list, Worktree, WorktreeKind},
-    GitCapabilities, GitRunner, RevParseQuery,
+    CommitRunner, GitCapabilities, GitRunner, RevParseQuery,
 };
 
 use crate::{
-    classify_location, parse_input_path, warnings, CoreError, Environment, LocationKind,
-    LocationWarning,
+    classify_location,
+    commit_context::{AuthorIdentity, CommitContext, IdentityUnset, StagedSummary},
+    parse_input_path, warnings,
+    write_guard::WriteSnapshot,
+    CoreError, Environment, LocationKind, LocationWarning,
 };
+
+mod commit_write;
+pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
 
 pub struct RepositoryService {
     runner: GitRunner,
+    /// Runs the same Git program as `runner`.
+    commit_runner: CommitRunner,
     environment: Environment,
 }
 
@@ -70,6 +78,7 @@ impl RepositoryService {
 
     pub fn with_runner(runner: GitRunner) -> Self {
         Self {
+            commit_runner: CommitRunner::new().with_program(runner.program().to_path_buf()),
             runner,
             environment: Environment::Native,
         }
@@ -211,6 +220,21 @@ impl RepositoryService {
         repo: &Repository,
         worktree_path: &GitPath,
     ) -> Result<WorktreeStatus, CoreError> {
+        let (report, entry) = self.read_status(repo, worktree_path)?;
+        Ok(WorktreeStatus {
+            groups: report.groups(),
+            branch: report.branch,
+            unknown_headers: report.unknown_headers,
+            entry,
+        })
+    }
+
+    /// The listed, available, non-bare worktree at `worktree_path`.
+    fn resolve_worktree(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+    ) -> Result<WorktreeEntry, CoreError> {
         let requested = normalize_git_path(worktree_path.as_bytes());
         let entry = self
             .list_worktrees(repo)?
@@ -225,14 +249,64 @@ impl RepositoryService {
                 path: entry.worktree.path,
             });
         }
+        Ok(entry)
+    }
 
+    fn read_status(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+    ) -> Result<(StatusReport, WorktreeEntry), CoreError> {
+        let entry = self.resolve_worktree(repo, worktree_path)?;
         let output = self.runner.status(native_git_path(&entry.worktree.path)?)?;
         let report = parse_status(&output.stdout).map_err(CoreError::ParseStatus)?;
-        Ok(WorktreeStatus {
-            groups: report.groups(),
+        Ok((report, entry))
+    }
+
+    /// The author Git would record (`git var`), or why there is none. With
+    /// Git unable to determine it, the config tells which part to ask for.
+    pub(crate) fn git_identity(
+        &self,
+        dir: &Path,
+    ) -> Result<Result<AuthorIdentity, IdentityUnset>, CoreError> {
+        if let Some(ident) = self.runner.effective_identity(dir)? {
+            return Ok(Ok(AuthorIdentity {
+                name: ident.name,
+                email: ident.email,
+            }));
+        }
+        let configured = self.runner.identity(dir)?;
+        let (missing_name, missing_email) = (configured.name.is_none(), configured.email.is_none());
+        // Both configured but Git still refuses (a blank or invalid value): ask for both.
+        let both = !missing_name && !missing_email;
+        Ok(Err(IdentityUnset {
+            missing_name: missing_name || both,
+            missing_email: missing_email || both,
+        }))
+    }
+
+    /// Reads what the commit editor shows for a worktree: the staged set, the
+    /// tip, Git's identity and the signing configuration. Read-only.
+    ///
+    /// An unset `user.name` or `user.email` does not fail the call: it is the
+    /// `identity` field's [`IdentityUnset`], so the editor can still show the
+    /// rest. A commit attempt is refused with it as [`CoreError::IdentityUnset`].
+    pub fn commit_context(
+        &self,
+        repo: &Repository,
+        worktree_path: &GitPath,
+    ) -> Result<CommitContext, CoreError> {
+        let (report, entry) = self.read_status(repo, worktree_path)?;
+        let snapshot = WriteSnapshot::from_status(&report);
+        let dir = native_git_path(&entry.worktree.path)?;
+        let identity = self.git_identity(&dir)?;
+        Ok(CommitContext {
+            staged: StagedSummary::new(report.groups().staged),
             branch: report.branch,
-            unknown_headers: report.unknown_headers,
-            entry,
+            tip: self.runner.tip_commit(&dir)?,
+            identity,
+            signing: self.runner.signing_config(&dir)?,
+            snapshot,
         })
     }
 }

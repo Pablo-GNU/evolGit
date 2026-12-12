@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{ipc::Channel, State};
 
 use crate::ipc::{
+    commit as commit_ops,
     dto::{
+        CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto,
         EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, RepositoryDto, WorktreeDto,
         WorktreeStatusDto,
     },
@@ -105,4 +107,65 @@ pub(crate) async fn disable_environment(
 ) -> Result<(), IpcError> {
     let state = Arc::clone(state.inner());
     blocking(move || environments::disable_environment(&state, name)).await
+}
+
+#[tauri::command]
+pub(crate) async fn commit_context(
+    state: State<'_, Arc<AppState>>,
+    repository_id: String,
+    worktree_path_raw: String,
+) -> Result<CommitContextDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || commit_ops::commit_context(&state, repository_id, worktree_path_raw)).await
+}
+
+#[tauri::command]
+pub(crate) async fn commit_preview(
+    state: State<'_, Arc<AppState>>,
+    repository_id: String,
+    worktree_path_raw: String,
+    plan: CommitPlanDto,
+) -> Result<CommitPreviewDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || commit_ops::commit_preview(&state, repository_id, worktree_path_raw, plan))
+        .await
+}
+
+/// Answers with the operation id once the commit has started; it runs on its own
+/// thread and sends its output and its final result through `on_event`, in order.
+/// Starting waits for the agent on a WSL repository, so it runs off the UI thread.
+#[tauri::command]
+pub(crate) async fn commit(
+    state: State<'_, Arc<AppState>>,
+    repository_id: String,
+    worktree_path_raw: String,
+    plan: CommitPlanDto,
+    snapshot_token: String,
+    on_event: Channel<CommitEventDto>,
+) -> Result<CommitStartedDto, IpcError> {
+    let state = Arc::clone(state.inner());
+    blocking(move || {
+        commit_ops::commit(
+            &state,
+            repository_id,
+            worktree_path_raw,
+            plan,
+            snapshot_token,
+            move |event| {
+                // The window may be gone; the commit itself is not affected.
+                let _ = on_event.send(event);
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_commit(
+    state: State<'_, Arc<AppState>>,
+    operation_id: String,
+) -> Result<(), IpcError> {
+    // Asking a WSL agent to stop a commit waits for its answer.
+    let state = Arc::clone(state.inner());
+    blocking(move || commit_ops::cancel_commit(&state, operation_id)).await
 }

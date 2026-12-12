@@ -416,6 +416,8 @@
     #commit-composer .dialog-head { border-bottom: 1px solid var(--line); }
     #commit-title { font-size: 16px; }
     #commit-form { display: flex; flex-direction: column; height: 100%; }
+    .commit-banner { display: flex; align-items: flex-start; margin: 8px 13px 0; padding: 6px 8px; border: 1px solid var(--red); border-inline-start-width: 3px; border-radius: 4px; background: var(--del-bg); font-weight: 650; }
+    .commit-banner .icon { color: var(--red); }
     .commit-scroll { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 16px; padding: 10px 13px; }
     .commit-message, .commit-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
     #commit-composer h3 { margin: 0; font-size: 13px; }
@@ -1324,6 +1326,7 @@
   <dialog id="commit-composer" aria-labelledby="commit-title">
     <form id="commit-form">
       <header class="dialog-head"><h2 id="commit-title">Commit</h2></header>
+      <div id="commit-banner" role="status" aria-atomic="true"></div>
       <div class="commit-scroll" id="commit-scroll">
         <section class="commit-message" aria-labelledby="commit-message-title">
           <h3 id="commit-message-title">Message</h3>
@@ -2346,7 +2349,7 @@
           current: '', confirming: null, undo: null, discardSerial: 0, undoEnded: false }, historyExpanded: true,
         ref: '', worktree: '', query: '', closedGroups: new Set(['Remotes', 'Tags']),
         hiddenRefs: new Set(), previousHiddenRefs: null, visibilityStatus: '',
-        commit: freshComposer(), nextHook: '', commitSerial: data.revisions.length,
+        commit: freshComposer(), nextHook: '', nextSigning: '', commitSerial: data.revisions.length,
         pr: { head: '', result: null, drafts: new Map(), records: new Map(data.pullRequest?.existing ? [[data.pullRequest.existing.head, { ...data.pullRequest.existing }]] : []),
           number: 57, next: '', conflictView: '', template: 'loaded', fetched: '12 min ago' },
         stash: { list: [...(data.stashes || [])], serial: 0, selected: null, draft: freshStashDraft(), index: stashDefaults.restoreIndex,
@@ -4127,7 +4130,7 @@
     function freshComposer() {
       return { message: emptyMessage(), draft: null, target: null, reword: false, resetAuthor: false,
         skip: false, skipConfirmed: false, confirming: '', signoff: false, signing: 'follow',
-        allowEmpty: false, options: false, hookRun: null, hook: null };
+        allowEmpty: false, options: false, hookRun: null, hook: null, seeded: false, refusal: '' };
     }
     const composer = $('commit-composer');
     const commitForm = $('commit-form');
@@ -4139,7 +4142,11 @@
     const commitOpen = $('commit-open');
     const headCommit = (data) => data.revisions.find((item) => item.sha && item.sha === branchTip(data).sha);
     const commitLocked = (data) => Boolean(data.state.commit.hookRun || data.state.external.writeNotice?.operation);
-    const confirmBeforeSkipping = true;
+    // The Settings "Commits" group (02-settings.html) with its defaults. The prototype keeps them on the board and the Demo events
+    // "Settings: …" change them; sign-off and signing only seed a draft the first time its editor opens.
+    const commitDefaults = { confirmSkip: true, hookOutput: 'failure', warnAmend: true, signoff: false, signing: 'follow' };
+    const commitSettings = { ...commitDefaults };
+    const showsHookOutput = (hook) => commitSettings.hookOutput === 'always' || commitSettings.hookOutput === 'failure' && Boolean(hook?.failed);
     const commitCheckboxes = {
       'commit-reset-author': 'resetAuthor', 'commit-signoff': 'signoff', 'commit-allow-empty': 'allowEmpty',
     };
@@ -4164,7 +4171,7 @@
       const commit = data.state.commit;
       if (enabled && !data.hooks?.length) return;
       if (!recover) commit.skip = enabled;
-      commit.confirming = recover ? 'commit' : enabled && confirmBeforeSkipping && !commit.skipConfirmed ? 'skip' : '';
+      commit.confirming = recover ? 'commit' : enabled && commitSettings.confirmSkip && !commit.skipConfirmed ? 'skip' : '';
       syncComposer();
       if (commit.confirming) {
         guard.arm($('commit-confirm'), () => $('commit-confirm'));
@@ -4177,13 +4184,15 @@
       const { commit, staged } = data.state;
       return !commit.target && !staged.size && commit.allowEmpty;
     }
+    // The reason a commit is refused and the control in the editor that fixes it ('' when none does).
     function commitBlock(data) {
       const { commit, staged } = data.state;
-      if (commitLocked(data)) return commit.hookRun ? 'Commit in progress' : 'A repository write is pending';
-      if (commit.confirming) return 'Confirm whether to skip hooks';
-      if (commit.target && commit.target !== headCommit(data)) return 'Branch tip changed. Turn Amend off and on to load the new commit.';
-      if (!commit.target && !staged.size && !effectiveAllowEmpty(data)) return 'Stage changes to commit';
-      return commit.message.title.trim() ? '' : 'Enter a commit subject';
+      if (commitLocked(data)) return { reason: commit.hookRun ? 'Commit in progress' : 'A repository write is pending' };
+      if (commit.confirming) return { reason: 'Confirm whether to skip hooks', focus: 'commit-confirm-skip' };
+      if (commit.target && commit.target !== headCommit(data))
+        return { reason: 'Branch tip changed. Turn Amend off and on to load the new commit.', focus: 'commit-amend' };
+      if (!commit.target && !staged.size && !effectiveAllowEmpty(data)) return { reason: 'Stage changes to commit' };
+      return commit.message.title.trim() ? { reason: '' } : { reason: 'Enter a commit subject', focus: 'commit-message' };
     }
     const shellQuote = (data, text) => "'" + text.replaceAll("'", data.environment === 'Windows' ? "''" : "'\\''") + "'";
     function commitCommand(data) {
@@ -4230,7 +4239,10 @@
       $('commit-draft').classList.toggle('meta', !subject);
       const label = (amend ? 'Amend commit' : 'Commit') + (commit.skip ? ' · hooks skipped' : '');
       const submit = $('commit-submit');
-      const blocked = commitBlock(data);
+      const { reason: blocked } = commitBlock(data);
+      if (commit.refusal !== blocked) commit.refusal = '';
+      updateChildren($('commit-banner'), commit.refusal
+        ? [node('p', { class: 'status-note commit-banner' }, icon('alert'), document.createTextNode(commit.refusal))] : []);
       submit.setAttribute('aria-disabled', Boolean(blocked));
       updateChildren(submit, [...(commit.skip ? [icon('alert')] : []), document.createTextNode(label)]);
       const notice = external.writeNotice;
@@ -4254,12 +4266,13 @@
       if (amend) {
         const upstream = branchTip(data).upstream;
         const published = upstreamCommits(data).has(commit.target.sha);
+        const warned = published && commitSettings.warnAmend;
         updateChildren($('commit-replaces'), [node('span', { class: 'acquire-live' }, 'Replaces '),
           node('span', { class: 'commit-target-verb', 'aria-hidden': 'true' }), node('code', {}, commit.target.sha),
           node('span', { class: 'acquire-live' }, ' · '),
           node('span', { class: 'commit-target-title', title: commit.target.title }, commit.target.title)]);
-        updateChildren($('commit-upstream'), [icon(published ? 'alert' : 'info'), document.createTextNode(published
-          ? 'This commit is already on ' + upstream + '. Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking.'
+        updateChildren($('commit-upstream'), [icon(warned ? 'alert' : 'info'), document.createTextNode(published
+          ? 'This commit is already on ' + upstream + '.' + (warned ? ' Amending replaces it; pushing it afterwards needs a force push, which EvolGit never does without asking.' : '')
           : upstream ? 'Not on ' + upstream : 'No upstream configured')]);
       }
       $('commit-confirm').hidden = !commit.confirming;
@@ -4297,7 +4310,7 @@
       $('commit-preview').title = $('commit-command').textContent = commitCommand(data);
       $('commit-hook-status').hidden = !hook;
       updateChildren($('commit-hook-status'), hook ? [icon(hook.icon), document.createTextNode(hook.status)] : []);
-      $('commit-hooks').hidden = !hook?.lines.length;
+      $('commit-hooks').hidden = !hook?.lines.length || !showsHookOutput(hook);
       const log = $('commit-hook-log');
       const hookOutput = hook?.lines.join('\n') || '';
       if (log.textContent !== hookOutput) log.textContent = hookOutput;
@@ -4306,7 +4319,7 @@
       $('commit-hook-actions').hidden = (!hook?.failed && !hook?.long) || Boolean(commit.confirming);
       $('commit-hook-stop').hidden = !hook?.long;
       $('commit-hook-retry').hidden = !hook?.failed;
-      $('commit-hook-skip').hidden = !hook?.failed || !data.hooks?.length;
+      $('commit-hook-skip').hidden = !hook?.failed || hook.signing || !data.hooks?.length;
     }
     function openComposer(mode) {
       const data = repo();
@@ -4318,6 +4331,8 @@
       if (!local()) inspectRef('');
       else syncStash();
       const commit = data.state.commit;
+      commit.refusal = '';
+      if (!commit.seeded) Object.assign(commit, { seeded: true, signoff: commitSettings.signoff, signing: commitSettings.signing });
       if (mode === 'amend' || mode === 'reword') {
         changeAmend(data, true);
         commit.reword = mode === 'reword';
@@ -4337,10 +4352,16 @@
       if (!commitTrigger.hidden) commitOpen.focus({ preventScroll: true });
     }
     commitOpen.addEventListener('click', () => openComposer());
-    $('commit-cancel').addEventListener('click', closeComposer);
+    // While a signed commit waits for its signature, Cancel and Escape stop it instead of closing the editor.
+    function cancelComposer() {
+      const data = repo();
+      if (data?.state.commit.hookRun?.signing) stopHook(data);
+      else closeComposer();
+    }
+    $('commit-cancel').addEventListener('click', cancelComposer);
     composer.addEventListener('cancel', (event) => {
       event.preventDefault();
-      closeComposer();
+      cancelComposer();
     });
     $('commit-options').querySelector('summary').addEventListener('click', (event) => {
       event.preventDefault();
@@ -4436,8 +4457,16 @@
       const data = repo();
       const key = commitKey(data);
       if (!composer.open || cooldown.blocked(key)) return;
-      const blocked = commitBlock(data);
-      if (blocked) { cooldown.arm(key); announce(data, blocked); return; }
+      const { reason: blocked, focus } = commitBlock(data);
+      if (blocked) {
+        cooldown.arm(key);
+        data.state.commit.refusal = blocked;
+        // The banner is the announcement; emptying it first makes a repeated refusal speak again.
+        $('commit-banner').replaceChildren();
+        syncComposer();
+        if (focus) $(focus).focus();
+        return;
+      }
       const { commit } = data.state;
       const { title, body, coauthors } = commit.message;
       const attempt = { title: title.trim(), body: body.trim(), coauthors: [...coauthors], amend: commit.target,
@@ -4462,7 +4491,10 @@
       const commit = state.commit;
       const outcome = state.nextHook;
       state.nextHook = '';
-      if (!hooks?.length || attempt.skip) { completeCommit(data, attempt); return; }
+      const signing = attempt.signing ? state.nextSigning : '';
+      if (signing) state.nextSigning = '';
+      const finish = (run, changed) => signing ? signCommit(data, attempt, run, signing, changed) : completeCommit(data, attempt, changed);
+      if (!hooks?.length || attempt.skip) { finish({ head: branchTip(data).sha, key }, false); return; }
       const run = { head: branchTip(data).sha, key };
       commit.hookRun = run;
       commit.hook = { lines: [] };
@@ -4489,11 +4521,29 @@
               commit.hookRun = null;
               cooldown.arm(key);
               reportHook(data, 'The branch tip changed during the hooks.', 'alert', { consequence: 'Nothing was committed' });
-            } else completeCommit(data, attempt, outcome === 'changes');
+            } else finish(run, outcome === 'changes');
           }
         }, outcome === 'long' ? 3200 : 600);
       }
       runHook(0);
+    }
+    function signCommit(data, attempt, run, signing, hookChangedFiles) {
+      const commit = data.state.commit;
+      run.signing = true;
+      commit.hookRun = run;
+      commit.hook ??= { lines: [] };
+      reportHook(data, 'Waiting for signing. If Git needs a passphrase or key, Cancel stops the commit.', 'info');
+      if (signing === 'waits') return;
+      setTimeout(() => {
+        if (commit.hookRun !== run) return;
+        if (signing === 'fails') {
+          commit.hookRun = null;
+          commit.hook.lines.push('error: gpg failed to sign the data', 'fatal: failed to write commit object');
+          cooldown.arm(run.key);
+          reportHook(data, 'Git refused the commit (exit 128)', 'alert', { failed: true, signing: true,
+            consequence: 'Nothing was committed. Signing was on: check the output for the signature error.' });
+        } else completeCommit(data, attempt, hookChangedFiles);
+      }, 600);
     }
     function stopHook(data, report = true) {
       const commit = data.state.commit;
@@ -4501,7 +4551,7 @@
       commit.hookRun = null;
       if (report && run) {
         cooldown.arm(run.key);
-        reportHook(data, 'Hook stopped. Nothing was committed.', 'alert', { long: false });
+        reportHook(data, (run.signing ? 'Commit stopped' : 'Hook stopped') + '. Nothing was committed.', 'alert', { long: false });
       }
       else commit.hook = null;
     }
@@ -4985,6 +5035,24 @@
           data.state.nextHook = outcome;
           announce(data, 'Demo: ' + label + ' on the next commit.', 'info');
         }, { needsHooks: true }]),
+      ...[['Signing waits for a key', 'waits'], ['Signing fails', 'fails']].map(([label, outcome]) =>
+        [label, (data) => {
+          data.state.nextSigning = outcome;
+          announce(data, 'Demo: ' + label + ' on the next signed commit.', 'info');
+        }]),
+      ...[['Settings: Confirm before skipping hooks · Off', 'Confirm before skipping hooks', 'Off', { confirmSkip: false }],
+        ['Settings: Show hook output · Always', 'Show hook output', 'Always', { hookOutput: 'always' }],
+        ['Settings: Show hook output · Never', 'Show hook output', 'Never', { hookOutput: 'never' }],
+        ['Settings: Warn before amending · Off', 'Warn before amending a commit that is already on the remote', 'Off', { warnAmend: false }],
+        ['Settings: Add Signed-off-by by default · On', 'Add Signed-off-by to commits by default', 'On', { signoff: true }],
+        ['Settings: Sign commits · Always', 'Sign commits', 'Always', { signing: 'on' }],
+        ['Settings: Sign commits · Never', 'Sign commits', 'Never', { signing: 'off' }],
+        ['Settings: Commits · Defaults', 'Commits', 'back to the defaults', commitDefaults]].map(([label, title, value, change]) =>
+        [label, (data) => {
+          Object.assign(commitSettings, change);
+          syncComposer();
+          announce(data, 'Demo: ' + title + ': ' + value + '.', 'info');
+        }]),
       ['Stash pop conflicts', (data) => {
         data.state.stash.nextConflict = true;
         announce(data, 'Demo: The next stash pop or apply will conflict.', 'info');

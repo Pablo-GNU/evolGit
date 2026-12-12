@@ -3,15 +3,16 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 900px; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", system-ui, sans-serif; }
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 h1, h2, h3, p { margin: 0; }
 h2 { font-size: 13px; font-weight: 650; }
 code, kbd, .mono { font-family: var(--mono); }
 kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px; white-space: nowrap; font-size: 11px; color: var(--muted); }
-button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .muted { color: var(--muted); }
 .mono { font-size: 12px; }
+.acquire-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #app { display: contents; }
 
@@ -22,8 +23,10 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2
 .global-actions, .path-form { display: flex; align-items: center; gap: 4px; }
 .control { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 30px; min-width: 24px; padding: 3px 9px; border: 1px solid transparent; border-radius: 4px; background: transparent; white-space: nowrap; }
 .control:hover { background: var(--selection); }
+.control:disabled { cursor: default; color: var(--muted); background: transparent; opacity: .8; }
 .control.outline { border-color: var(--line); }
 .control.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 650; }
+.control.primary:hover { box-shadow: inset 0 0 0 1px var(--on-accent); }
 .path-input { width: 280px; min-height: 30px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); }
 .path-input::placeholder { color: var(--muted); }
 
@@ -48,6 +51,111 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2
 .badge { padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; font-size: 11px; }
 .badge-locked, .badge-prunable, .badge-missing { border-color: var(--amber); }
 .path { overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+
+/* Commits column: the Working tree row and the trigger of design/evolgit-desktop/01-workbench.html (.history, .revision, .commit-dock). */
+.workspace:has(> .history:not([hidden])) { grid-template-columns: 260px 328px minmax(0, 1fr); }
+@media (max-width: 1130px) { .workspace:has(> .history:not([hidden])) { grid-template-columns: 260px 273px minmax(0, 1fr); } }
+.history { min-width: 0; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; }
+.history > :not(.revision-list) { flex-shrink: 0; }
+@media (min-width: 961px) { .history { container-type: size; } }
+.meta { display: block; font-size: 12px; color: var(--muted); }
+.status-note { display: inline-flex; align-items: center; gap: 4px; color: var(--text); }
+.pane-label { min-height: 43px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 7px 13px; border-bottom: 1px solid var(--line); }
+.history:has(.commit-dock:not([hidden])) .pane-label { min-height: 32px; padding-block: 4px; }
+.revision-list { flex: 1; min-height: 0; overflow: auto; scroll-padding-block-start: 46px; list-style: none; margin: 0; padding: 0; }
+.revision-list > [data-revision="working"] { position: sticky; inset-block-start: 0; z-index: 1; background: var(--panel); }
+.revision-list > [data-revision="working"] .revision-content { padding-block: 4px; }
+.revision { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 5px; width: 100%; padding: 0 10px 0 5px; background: transparent; border: 0; border-left: 3px solid transparent; text-align: left; }
+.revision:hover { background: var(--selection); }
+.revision[aria-pressed="true"] { background: var(--selection); border-left-color: var(--accent); }
+.revision-content { min-width: 0; padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.revision-title { font-weight: 600; display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 6px; }
+.revision-meta { margin-top: 3px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px; font-size: 11px; }
+.graph { position: relative; align-self: stretch; color: var(--accent); }
+.graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dot { position: absolute; top: 35%; width: 9px; height: 9px; border: 2px solid currentColor; border-radius: 50%; background: var(--panel); transform: translate(-50%, -50%); }
+.lane-1 { color: var(--green); }
+.dot.lane-1 { left: 18px; }
+.dot.local { border-radius: 1px; transform: translate(-50%, -50%) rotate(45deg); background: currentColor; }
+.commit-dock { flex: none; display: grid; gap: 5px; min-width: 0; padding: 8px 10px 10px; border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+#commit-draft { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#commit-open { width: 100%; min-height: 30px; white-space: normal; }
+.commit-count { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); }
+.commit-count .icon { flex: none; align-self: start; width: 13px; height: 13px; }
+@media (961px <= width <= 1130px) and (max-height: 700px) {
+  .workspace:has(> .history:not([hidden])) { grid-template-columns: 260px 293px minmax(0, 1fr); }
+  .history:has(.commit-dock:not([hidden])) .pane-label { min-height: 23px; padding-block: 1px; }
+  .revision-list > [data-revision="working"] .revision-content { padding-block: 1px; }
+  .revision-list > [data-revision="working"] .revision-meta { margin-top: 0; line-height: 1.15; }
+}
+
+/* Commit composer: the rules of #commit-composer in design/evolgit-desktop/01-workbench.html, for the groups slice 3 has so far. */
+.commit-staged-path, .commit-target-title, #commit-preview { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#commit-composer .status-note .icon { flex: none; align-self: start; width: 13px; height: 13px; }
+#commit-composer { width: min(880px, 94vw); height: min(708px, 92dvh); max-height: 92dvh; margin: auto; padding: 0; overflow: clip; overflow-wrap: anywhere; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 18px 58px #0006; font-size: 12px; line-height: 1.25; }
+#commit-composer::backdrop { background: #10172570; }
+#commit-composer .dialog-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 8px 13px; background: var(--raised); border-bottom: 1px solid var(--line); }
+#commit-title { font-size: 16px; }
+.commit-banner { display: flex; align-items: flex-start; margin: 8px 13px 0; padding: 6px 8px; border: 1px solid var(--red); border-inline-start-width: 3px; border-radius: 4px; background: var(--del-bg); font-weight: 650; }
+.commit-banner .icon { color: var(--red); }
+#commit-form { display: flex; flex-direction: column; height: 100%; }
+.commit-scroll { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 16px; padding: 10px 13px; }
+.commit-message, .commit-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+#commit-composer h3 { margin: 0; font-size: 13px; }
+.commit-subject { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 3px 6px; }
+.commit-subject label, #commit-length { color: var(--muted); }
+#commit-length { justify-self: end; text-align: end; }
+#commit-length .icon { width: 12px; height: 12px; vertical-align: text-bottom; }
+#commit-message { grid-column: 1 / -1; }
+#commit-expanded { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 3px; }
+#commit-composer :is(input:not([type="checkbox"]), textarea, select) { min-width: 0; max-width: 100%; min-height: 26px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--text); font: inherit; }
+#commit-composer #commit-body { flex: 1; width: 100%; resize: none; line-height: 1.5; }
+#commit-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#commit-composer input::placeholder { color: var(--muted); opacity: 1; }
+#commit-composer fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.commit-sidebar > * { flex: none; }
+.commit-sidebar > :not(:first-child) { border-top: 1px solid var(--line); padding-top: 5px; }
+.commit-staged-group { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 3px; }
+#commit-staged-list { margin: 0; padding: 0; list-style: none; min-height: 22px; max-height: 110px; overflow: auto; }
+#commit-staged-list li { display: flex; align-items: center; gap: 5px; min-height: 22px; border-bottom: 1px solid var(--line); }
+.commit-staged-path { flex: 1; }
+#commit-amend-target { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--raised); }
+.commit-target-verb::before { content: "Amending "; }
+.commit-target-title { display: block; }
+#commit-upstream, .commit-quick .meta { font-size: 11px; }
+#commit-amend-options, .commit-option { display: grid; gap: 2px; }
+.commit-check { display: flex; align-items: center; gap: 4px; min-height: 24px; padding-block: 3px; }
+.commit-check input { flex: none; width: 13px; height: 13px; margin: 0; }
+.commit-inline, #commit-coauthors { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 4px; }
+#commit-composer .control { min-height: 24px; padding: 2px 8px; white-space: normal; }
+.commit-footer { flex: none; display: grid; gap: 4px; padding: 5px 13px 8px; border-top: 1px solid var(--line); background: var(--raised); }
+.commit-hook-feedback { display: grid; gap: 3px; }
+.commit-hook-feedback:not(:has(> :not([hidden]))) { display: none; }
+.commit-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#commit-composer .commit-actions .control { min-height: 28px; }
+#commit-submit:focus-visible { outline: 2px solid var(--on-accent); outline-offset: -3px; }
+#commit-submit[aria-disabled="true"] { border-color: var(--line); background: var(--panel); color: var(--text); cursor: default; }
+#commit-submit[aria-disabled="true"]:focus-visible { outline-color: var(--accent); }
+#commit-composer summary { min-height: 24px; padding: 4px 2px; cursor: pointer; font-weight: 650; }
+#commit-options:not([open]) .commit-options-list, #commit-command-details:not([open]) #commit-preview { display: none; }
+.commit-coauthor { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+#commit-coauthors:empty { display: none; }
+#commit-coauthors .control { max-width: 100%; overflow-wrap: anywhere; }
+#commit-command-details { min-width: 0; min-height: 41px; }
+#commit-preview, #commit-hook-log { color: var(--muted); font: 11px/1.3 var(--mono); }
+#commit-hook-log { min-height: 24px; max-height: 4lh; overflow: auto; margin: 0; padding: 3px 5px; border: 1px solid var(--line); background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+#commit-confirm { margin-block: 3px; padding: 3px 5px; border-inline-start: 2px solid var(--line); }
+#commit-confirm .meta { font-size: 11px; }
+#commit-confirm > div { flex-basis: 100%; }
+.profile-person { display: inline-flex; align-items: center; vertical-align: top; min-width: 0; max-width: 100%; }
+.profile-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.profile-avatar { position: relative; flex: none; width: var(--avatar-size); height: 0; margin-inline-end: 4px; pointer-events: none; }
+.profile-avatar::before { content: attr(data-initials); position: absolute; inset: 0 auto auto 0; display: grid; place-items: center; width: var(--avatar-size); height: var(--avatar-size); transform: translateY(-50%); border-radius: 50%; color: var(--avatar-ink); background: var(--avatar-bg); font: 700 9px/1 system-ui, sans-serif; }
+#commit-coauthors .profile-name { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .commit-scroll { grid-template-columns: minmax(0, 1fr) minmax(0, 46%); gap: 8px; }
+  .commit-coauthor { grid-template-columns: minmax(0, 1fr); }
+}
 
 .main { min-width: 0; overflow: auto; outline-offset: -2px; }
 .branch-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -102,6 +210,18 @@ ul { padding: 0; list-style: none; }
 .category-rail button:hover { background: var(--raised); }
 .category-rail button[aria-current="true"] { background: var(--selection); border-inline-start: 2px solid var(--text); padding-inline-start: 9px; font-weight: 650; }
 .category-rail .icon { color: var(--muted); }
+.setting-input { min-width: 0; max-width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid var(--muted); border-radius: 4px; background: var(--bg); }
+.refresh-toggle { cursor: pointer; }
+.refresh-toggle > .group-title, .refresh-toggle > .commit-signoff-copy { flex: 1 1 220px; }
+.refresh-control { display: inline-flex; align-items: center; gap: 7px; }
+.refresh-state { min-width: 3ch; }
+.refresh-control input:checked ~ .refresh-off, .refresh-control input:not(:checked) ~ .refresh-on { display: none; }
+.refresh-track { position: relative; display: inline-flex; align-items: center; width: 36px; height: 22px; padding: 3px; border: 1px solid var(--muted); border-radius: 12px; background: var(--bg); }
+.refresh-track::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--text); }
+.refresh-control input:checked + .refresh-track { justify-content: flex-end; background: var(--selection); }
+.refresh-control input:focus-visible + .refresh-track { outline: 2px solid var(--text); outline-offset: 3px; }
+#commit-environment-help { margin: 6px 0 20px; }
+#commit-signoff-help:not([hidden]) { display: block; }
 .settings-content { --settings-block-padding: 23px; overflow: auto; overscroll-behavior: contain; padding: var(--settings-block-padding) 26px; scrollbar-color: var(--muted) var(--panel); }
 .settings-content:focus-visible { outline-offset: -3px; }
 .section-heading { font-size: 22px; line-height: 1.25; font-weight: 650; }

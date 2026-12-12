@@ -1,0 +1,34 @@
+[
+  {
+    "allowEmpty": false,
+    "coAuthors": [],
+    "message": "Add the parser",
+    "mode": "new",
+    "resetAuthor": false,
+    "signOff": false,
+    "signing": "followConfig",
+    "skipHooks": false
+  },
+  {
+    "allowEmpty": true,
+    "coAuthors": [
+      "Example User <user@example.invalid>"
+    ],
+    "message": "Reword the parser\n\nWith a body.\n",
+    "mode": "reword",
+    "resetAuthor": true,
+    "signOff": true,
+    "signing": "sign",
+    "skipHooks": true
+  },
+  {
+    "allowEmpty": false,
+    "coAuthors": [],
+    "message": "Amend the parser",
+    "mode": "amend",
+    "resetAuthor": false,
+    "signOff": false,
+    "signing": "noSign",
+    "skipHooks": false
+  }
+]

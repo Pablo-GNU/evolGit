@@ -1,11 +1,11 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseRepositoryDto, parseWorktreeDto,
+  parseCommitContextDto, parseCommitEventDto, parseCommitPreviewDto, parseCommitStartedDto, parseEnableEnvironmentDto, parseEnvironmentEntryDto, parseInstallAgentDto, parseIpcError, parseRepositoryDto, parseWorktreeDto,
   parseWorktreeStatusDto,
 } from "./guards";
 import type {
-  EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto,
+  CommitContextDto, CommitEventDto, CommitPlanDto, CommitPreviewDto, CommitStartedDto, EnableEnvironmentDto, EnvironmentEntryDto, InstallAgentDto, IpcError, RepositoryDto, WorktreeDto, WorktreeStatusDto,
 } from "./types";
 
 // Command failures are data, not rejected promises. The picker returns null on
@@ -25,6 +25,21 @@ export interface IpcClient {
   // its own confirmations.
   installAgent(name: string, confirmation?: string): Promise<IpcResult<InstallAgentDto>>;
   disableEnvironment(name: string): Promise<IpcResult<void>>;
+  // Commit editor: native repositories and those of an enabled WSL distribution (through its agent); a WSL path of a
+  // distribution that is not enabled answers wsl_commit_unavailable.
+  // Reads what the editor shows and issues the snapshot token that commit sends back.
+  commitContext(repositoryId: string, worktreePathRaw: string): Promise<IpcResult<CommitContextDto>>;
+  // The command and final message the plan would use, for display only; nothing runs.
+  commitPreview(repositoryId: string, worktreePathRaw: string, plan: CommitPlanDto): Promise<IpcResult<CommitPreviewDto>>;
+  // Answers at once with the operation id once the plan and token pass. Hook output and the result then
+  // arrive at `onEvent` in order, the "finished" event last; refusals found while writing (identity_unset,
+  // index_locked, stale_snapshot) are that event's `error` result.
+  commit(
+    repositoryId: string, worktreePathRaw: string, plan: CommitPlanDto, snapshotToken: string,
+    onEvent: (event: CommitEventDto) => void,
+  ): Promise<IpcResult<CommitStartedDto>>;
+  // Asks the running commit to stop; what happened to HEAD arrives as its final event.
+  cancelCommit(operationId: string): Promise<IpcResult<void>>;
   pickFolder(): Promise<string | null>;
 }
 
@@ -38,7 +53,7 @@ function ipcError(error: unknown): IpcError {
 
 async function command<T>(
   name: string,
-  args: Record<string, string | boolean>,
+  args: Record<string, unknown>,
   parse: (value: unknown) => T,
 ): Promise<IpcResult<T>> {
   try {
@@ -54,6 +69,13 @@ const parseEntries = (value: unknown): EnvironmentEntryDto[] => {
 };
 const parseAcknowledgement = (value: unknown): void => {
   if (value !== null) throw new TypeError("Invalid IPC acknowledgement");
+};
+
+// An event that does not parse becomes an internal_error final: an unreadable "finished" would otherwise
+// leave the commit dialog waiting forever. A later real "finished" is the caller's to ignore.
+const unreadableEvent: CommitEventDto = {
+  event: "finished",
+  result: { outcome: "error", code: "internal_error", message: "Unexpected IPC event" },
 };
 
 export const tauriIpcClient: IpcClient = {
@@ -74,6 +96,62 @@ export const tauriIpcClient: IpcClient = {
   installAgent: (name, confirmation) => command(
     "install_agent", confirmation === undefined ? { name } : { name, confirmation }, parseInstallAgentDto),
   disableEnvironment: (name) => command("disable_environment", { name }, parseAcknowledgement),
+  commitContext: (repositoryId, worktreePathRaw) =>
+    command("commit_context", { repositoryId, worktreePathRaw }, parseCommitContextDto),
+  commitPreview: (repositoryId, worktreePathRaw, plan) =>
+    command("commit_preview", { repositoryId, worktreePathRaw, plan }, parseCommitPreviewDto),
+  commit(repositoryId, worktreePathRaw, plan, snapshotToken, onEvent) {
+    // Only decoding is guarded: an exception of the caller's callback is the caller's and passes through.
+    // At most one terminal event reaches the caller, and none before the caller has the answer with the
+    // operation id (a refusal found at once can reach the channel ahead of it): events are held until the
+    // caller's continuation has run, then delivered in order.
+    const channel = new Channel<unknown>();
+    const held: CommitEventDto[] = [];
+    let live = false;
+    let terminal = false;
+    const deliver = (event: CommitEventDto) => {
+      if (terminal) return;
+      terminal = event.event === "finished";
+      onEvent(event);
+    };
+    channel.onmessage = (message) => {
+      let event: CommitEventDto;
+      try {
+        event = parseCommitEventDto(message);
+      } catch {
+        event = unreadableEvent;
+      }
+      if (live) deliver(event);
+      else held.push(event);
+    };
+    // One event at a time: a caller exception on one never stops the later ones (the terminal) from being
+    // delivered; the first such exception is thrown when the drain is done.
+    const drain = () => {
+      live = true;
+      let failure: { error: unknown } | undefined;
+      for (let event = held.shift(); event; event = held.shift()) {
+        try {
+          deliver(event);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (failure) throw failure.error;
+    };
+    return command(
+      "commit", { repositoryId, worktreePathRaw, plan, snapshotToken, onEvent: channel }, parseCommitStartedDto,
+    ).then((result) => {
+      if (result.ok) {
+        setTimeout(drain, 0);
+      } else {
+        // Refused or malformed: nothing started, so held and late events are ignored.
+        live = terminal = true;
+        held.length = 0;
+      }
+      return result;
+    });
+  },
+  cancelCommit: (operationId) => command("cancel_commit", { operationId }, parseAcknowledgement),
   async pickFolder() {
     try {
       const path: unknown = await open({ directory: true, multiple: false });

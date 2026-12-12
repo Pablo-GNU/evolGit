@@ -28,7 +28,9 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = env::temp_dir().join(format!("evolgit-t6-{}-{nonce}", process::id()));
+        static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("evolgit-t6-{}-{nonce}-{sequence}", process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -86,11 +88,11 @@ fn git_command(cwd: &Path) -> Command {
     command
 }
 
-fn git_output(cwd: &Path, args: &[&str]) -> Output {
+pub(super) fn git_output(cwd: &Path, args: &[&str]) -> Output {
     git_command(cwd).args(args).output().unwrap()
 }
 
-fn git(cwd: &Path, args: &[&str]) {
+pub(super) fn git(cwd: &Path, args: &[&str]) {
     let output = git_output(cwd, args);
     assert!(
         output.status.success(),
@@ -350,6 +352,10 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-enable-environment",
             "allow-install-agent",
             "allow-disable-environment",
+            "allow-commit-context",
+            "allow-commit-preview",
+            "allow-commit",
+            "allow-cancel-commit",
             "dialog:allow-open",
         ])
     );
@@ -358,6 +364,19 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
     let config: serde_json::Value =
         serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     assert_eq!(config["app"]["withGlobalTauri"], false);
+    // The main window is created in `lib.rs`, so that the WebView's own accelerator keys (print, find, reload...)
+    // are off in release builds only; a debug build keeps them (F12 opens DevTools). The config must neither
+    // switch them off for every build nor create the window by itself. It must not touch zoom either: with
+    // `zoomHotkeysEnabled` unset Tauri passes false to WebView2's IsZoomControlEnabled, as before.
+    let window = &config["app"]["windows"][0];
+    assert_eq!(window["label"], "main");
+    assert_eq!(window["create"], false);
+    assert!(window.get("browserAcceleratorKeys").is_none());
+    assert!(window.get("zoomHotkeysEnabled").is_none());
+    assert_eq!(crate::browser_accelerator_keys(), cfg!(debug_assertions));
+    // The UI keeps its DevTools keys in the same debug builds: the script that flags them is the one `main.ts` reads.
+    assert!(crate::DEBUG_BUILD_SCRIPT.contains("__EVOLGIT_DEBUG__"));
+    assert!(include_str!("../../../ui/src/main.ts").contains("__EVOLGIT_DEBUG__"));
     assert!(config.get("plugins").is_none());
     let csp = config["app"]["security"]["csp"].as_str().unwrap();
     for required in [
@@ -370,6 +389,18 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
     for forbidden in ["unsafe-eval", "unsafe-inline", "*"] {
         assert!(!csp.contains(forbidden), "CSP contains {forbidden}");
     }
+}
+
+#[test]
+fn setup_builds_the_windows_tauri_does_not_create() {
+    let window = |label: &str| tauri::utils::config::WindowConfig {
+        label: label.into(),
+        create: label.starts_with("auto"),
+        ..Default::default()
+    };
+    let windows = [window("main"), window("auto"), window("second")];
+    let built: Vec<_> = crate::manual_windows(&windows).map(|w| &*w.label).collect();
+    assert_eq!(built, ["main", "second"]);
 }
 
 /// WSL routing. The "distribution" is a fake launcher; one of them `exec`s the
@@ -413,8 +444,24 @@ pub(super) mod wsl {
         AgentClient::new(launcher).with_timeouts(Duration::from_secs(10), Duration::from_secs(10))
     }
 
-    fn real_agent() -> AgentClient {
+    pub(in crate::ipc) fn real_agent() -> AgentClient {
         client(Launcher::new(agent_binary(), ["--stdio"]))
+    }
+
+    /// The real agent with the user's and the system's Git configuration out of
+    /// its way (the identity is whatever the repository sets), launched by a script
+    /// that records its pid in `temp/agent.pid` (`exec` keeps it).
+    pub(in crate::ipc) fn isolated_agent(temp: &TempDir) -> AgentClient {
+        let script = temp.0.join("launch-agent.sh");
+        fs::write(
+            &script,
+            "echo $$ > \"$1\"\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexec \"$2\" --stdio\n",
+        )
+        .unwrap();
+        client(Launcher::new(
+            "/bin/sh",
+            [script, temp.0.join("agent.pid"), agent_binary()],
+        ))
     }
 
     /// A launcher that runs `body` under `/bin/sh`; the script is an argument,
@@ -425,11 +472,11 @@ pub(super) mod wsl {
         client(Launcher::new("/bin/sh", [path]))
     }
 
-    fn unc(host: &str, distro: &str, path: &Path) -> String {
+    pub(in crate::ipc) fn unc(host: &str, distro: &str, path: &Path) -> String {
         format!(r"\\{host}\{distro}{}", path_string(path).replace('/', r"\"))
     }
 
-    fn debian(client: AgentClient) -> AppState {
+    pub(in crate::ipc) fn debian(client: AgentClient) -> AppState {
         let agents = WslAgents::default();
         agents.enable("Debian", client);
         AppState::default().with_wsl_agents(agents)
@@ -629,7 +676,7 @@ pub(super) mod wsl {
         let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
         let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
         let body = format!(
-            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":2}}'\n\
+            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":3}}'\n\
              read -r line\nprintf '%s\\n' \"$line\" > '{log}'\n{reply} \"{id}\" \"$(cat '{result}')\"\n\
              read -r line\n",
             log = log.display(),
@@ -684,7 +731,7 @@ n=0
 while read -r line; do
   id="$(rid "$line")"
   case "$line" in
-    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":2}}' ;;
+    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":3}}' ;;
     *open_repository*)
       n=$((n + 1))
       reply "$id" "$(tr -d '\n' < '{}' | sed "s/\"id\": \"r3\"/\"id\": \"r$n\"/")" ;;

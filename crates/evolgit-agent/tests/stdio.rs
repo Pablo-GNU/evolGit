@@ -53,7 +53,7 @@ fn stdio_session_answers_each_line_and_exits_zero_at_eof() {
     }
     assert_eq!(
         hello,
-        json!({"jsonrpc":"2.0","id":1,"result":{"agentVersion":VERSION,"protocolVersion":2}})
+        json!({"jsonrpc":"2.0","id":1,"result":{"agentVersion":VERSION,"protocolVersion":3}})
     );
     assert_eq!(
         got[1],

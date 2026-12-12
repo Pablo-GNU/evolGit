@@ -202,6 +202,22 @@ export const ipcErrorCodes = [
   "wsl_list_failed",
   // The result of one request does not fit in a response line; only that request fails.
   "response_too_large",
+  // The commit editor (src-tauri/tests/fixtures/ipc/errors.json).
+  // Git has no user.name / user.email in the repository's environment; the message says how to set them.
+  "identity_unset",
+  // The plan broke a rule of Git or a limit of the boundary; nothing ran.
+  "invalid_commit_plan",
+  // HEAD or the staged set differ from what was reviewed, or the token was never issued for this worktree:
+  // refresh the context and review again. Nothing was written.
+  "stale_snapshot",
+  // Another Git process holds .git/index.lock; EvolGit never removes it.
+  "index_locked",
+  // Another commit of this repository is still running.
+  "commit_busy",
+  // Repositories served by a WSL distribution's agent cannot commit yet.
+  "wsl_commit_unavailable",
+  // cancel_commit named a commit that is not running (finished, or never started).
+  "unknown_operation",
 ] as const;
 
 export type IpcErrorCode = (typeof ipcErrorCodes)[number];
@@ -210,3 +226,132 @@ export interface IpcError {
   code: IpcErrorCode;
   message: string;
 }
+
+// Commit editor (src-tauri/tests/fixtures/ipc/commit-*.json). Optional fields are absent, never null.
+export type CommitModeDto = "new" | "amend" | "reword";
+// "followConfig" passes no signing flag; "sign" is -S; "noSign" is --no-gpg-sign.
+export type SigningDto = "followConfig" | "sign" | "noSign";
+
+// What commit_preview and commit take. Checked again in Rust: a rule broken answers invalid_commit_plan.
+export interface CommitPlanDto {
+  message: string;
+  mode: CommitModeDto;
+  // Only with "amend" or "reword".
+  resetAuthor: boolean;
+  skipHooks: boolean;
+  signOff: boolean;
+  signing: SigningDto;
+  allowEmpty: boolean;
+  // Each "Name <email>".
+  coAuthors: string[];
+}
+
+export interface StagedCountsDto {
+  total: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+  copied: number;
+  typeChanged: number;
+}
+
+export interface StagedSummaryDto {
+  files: FileChangeDto[];
+  counts: StagedCountsDto;
+}
+
+export interface TipCommitDto {
+  sha: string;
+  subject: string;
+  body: string;
+  // The tip is on the branch's upstream: amending it needs a force push EvolGit never does.
+  published: boolean;
+}
+
+export type IdentityDto =
+  | { status: "ok"; name: string; email: string }
+  // `message` explains how to configure Git; a commit attempt is refused with the same code.
+  | { status: "unset"; code: "identity_unset"; message: string; missingName: boolean; missingEmail: boolean };
+
+export type GpgFormatDto =
+  | { kind: "openpgp" | "x509" | "ssh" }
+  | { kind: "other"; value: string };
+
+export interface SigningConfigDto {
+  gpgsign: boolean;
+  format: GpgFormatDto;
+  hasSigningKey: boolean;
+}
+
+export interface CommitContextDto {
+  branch: BranchDto;
+  staged: StagedSummaryDto;
+  // Absent on an unborn branch.
+  tip?: TipCommitDto;
+  identity: IdentityDto;
+  signing: SigningConfigDto;
+  // Opaque; send it back to commit. A newer commit_context of the same worktree replaces it.
+  snapshotToken: string;
+}
+
+// For display only; nothing runs it.
+export interface CommitPreviewDto {
+  command: string;
+  // What goes to Git's stdin: the message with its Co-authored-by lines.
+  message: string;
+}
+
+export interface CommitStartedDto {
+  operationId: string;
+}
+
+// HEAD after the run; "unreadable" means Git could not be asked, which is not an unborn branch.
+export type HeadDto =
+  | { state: "commit"; oid: string }
+  | { state: "unborn" | "unreadable" };
+
+export interface OutputTailDto {
+  stdout: string;
+  stderr: string;
+  // Older bytes were dropped.
+  truncated: boolean;
+}
+
+export interface HeadSnapshotDto {
+  head: BranchHeadDto;
+  oid?: string;
+}
+
+export interface SnapshotDriftDto {
+  head?: { before: HeadSnapshotDto; after: HeadSnapshotDto };
+  stagedAdded: PathDto[];
+  stagedRemoved: PathDto[];
+  stagedChanged: PathDto[];
+}
+
+export type CommitFinalDto =
+  // cancelIncomplete: Cancel was requested but part of the process tree may still run.
+  // treeCheckFailed: a reword was committed but the tree could not be read afterwards, so whether a hook
+  // changed it is unknown.
+  | { outcome: "committed"; head: HeadDto; cancelIncomplete: boolean; treeCheckFailed: boolean }
+  // Git or a hook refused. `code` is its exit code; absent when a signal ended Git.
+  | { outcome: "failed"; code?: number; output: OutputTailDto }
+  // Cancel stopped the process tree; `headMoved` is absent when HEAD could not be read. `indexChanged`: the
+  // staged set differs from the review (a hook staged files); absent when it could not be read.
+  | { outcome: "cancelled" | "cancelIncomplete"; head: HeadDto; headMoved?: boolean; indexChanged?: boolean }
+  // A reword committed but a hook changed the tree. Nothing is undone.
+  | { outcome: "rewordChangedTree"; newHead: string }
+  // Refused before anything was written (or Git failed to start); `code` is a stable IpcErrorCode.
+  | { outcome: "error"; code: IpcErrorCode; message: string; lockPath?: string; drift?: SnapshotDriftDto };
+
+// Sent in order while a commit runs; "finished" is always the last. Hook stdout comes as stderr:
+// Git redirects it there.
+export type CommitEventDto =
+  | { event: "output"; seq: number; stream: "stdout" | "stderr"; text: string }
+  // Streaming stopped after limitBytes; a failed commit still carries the tail of the output.
+  | { event: "outputCapped"; limitBytes: number }
+  // index.lock exists: attempt `attempt` of `max` to find it gone (a visible retry counter). The last one is
+  // followed by the index_locked refusal; EvolGit never removes the file.
+  | { event: "waitingForLock"; attempt: number; max: number; path: string }
+  | { event: "finished"; result: CommitFinalDto };

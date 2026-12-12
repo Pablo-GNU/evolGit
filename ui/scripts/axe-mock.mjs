@@ -26,7 +26,11 @@ const open = async (ev, path) => {
     document.querySelector("#repo-path").value = p;
     document.querySelector(".path-form").requestSubmit();
   }, path);
-  await until(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened") || document.querySelector(".banner.error"));
+  // "Opened" is announced with the status; the commit trigger arrives after the commit context. It is replaced by the
+  // error banner, or silently by the location note when that note already explains why a WSL path cannot commit.
+  await until(ev, () => (document.querySelector("#status")?.textContent.startsWith("Opened")
+    && (!document.querySelector("#commit-trigger")?.hidden || document.querySelector("[data-banner]")))
+    || document.querySelector(".banner.error"));
 };
 // Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
 const environments = async (ev) => {
@@ -40,6 +44,30 @@ const accept = (ev) => ev(() => [...document.querySelectorAll("#enable-confirm b
 const settled = (ev) => until(ev, () => !document.querySelector("#enable-confirm").open);
 const rowHas = (ev, name, text) => until(ev, (n, t) =>
   [...document.querySelectorAll(".wsl-row")].find((r) => r.querySelector("h4")?.textContent === n)?.textContent.includes(t), name, text);
+
+// The commit composer opens from the trigger the board has; text is typed by setting the value and sending `input`.
+const composer = async (ev, path) => {
+  await open(ev, path);
+  await click(ev, "#commit-open");
+  await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
+};
+const typeInto = (ev, selector, text) => ev((s, t) => {
+  const field = document.querySelector(s); field.value = t; field.dispatchEvent(new Event("input", { bubbles: true }));
+}, selector, text);
+
+const choose = (ev, selector, value) => ev((s, v) => {
+  const field = document.querySelector(s); field.value = v; field.dispatchEvent(new Event("change", { bubbles: true }));
+}, selector, value);
+
+// Show hook output is in Settings › Git; "Only when a hook fails" is the default, so a log that shows while a hook runs needs Always.
+const showHookOutput = async (ev, option) => {
+  await click(ev, "#settings-link");
+  await until(ev, () => document.querySelector("#settings")?.open);
+  await click(ev, '#settings .category-rail [aria-controls="git"]');
+  await choose(ev, "#hook-output", option);
+  await click(ev, "#close-settings");
+  await until(ev, () => !document.querySelector("#settings").open);
+};
 
 const scenarios = [
   ["empty", "", async () => {}],
@@ -128,6 +156,255 @@ const scenarios = [
     await rowHas(ev, "Ubuntu-24.04", "Git: Found");
     await click(ev, "#close-settings");
     await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
+  }],
+  ["commit composer open, nothing typed (blocked on the subject)", "", async (ev) => { await composer(ev, "/demo/main"); }],
+  ["commit composer, a refused commit shows its banner (empty subject)", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-banner").textContent === "Enter a commit subject");
+  }],
+  ["commit composer, a refused commit shows its banner (nothing staged)", "", async (ev) => {
+    await composer(ev, "/demo/clean");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-banner").textContent === "Stage changes to commit");
+  }],
+  ["commit composer with a subject, body, co-author chip and Command open", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await typeInto(ev, "#commit-body", "Keep fractional values until rendering.");
+    await typeInto(ev, "#commit-coauthor", "Example User <user@example.invalid>");
+    await click(ev, "#commit-add-coauthor");
+    await typeInto(ev, "#commit-message", "x".repeat(80));
+    await click(ev, "#commit-command-details summary");
+    await until(ev, () => document.querySelector("#commit-command").textContent.includes("commit -F -"));
+  }],
+  ["commit composer with an invalid co-author", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await typeInto(ev, "#commit-coauthor", "Not an email");
+    await click(ev, "#commit-add-coauthor");
+  }],
+  ["commit composer with forty staged files (the list scrolls)", "", async (ev) => { await composer(ev, "/demo/commit/many"); }],
+  ["commit composer, Amend on a local tip, reword only with Reset author", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-amend");
+    await choose(ev, "#commit-amend-mode", "reword");
+    await click(ev, "#commit-reset-author");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--amend --only --reset-author"));
+  }],
+  ["commit composer, Amend on a published tip (force-push warning)", "", async (ev) => {
+    await composer(ev, "/demo/commit/published");
+    await click(ev, "#commit-amend");
+    await until(ev, () => document.querySelector("#commit-upstream")?.textContent.includes("force push"));
+  }],
+  ["commit composer, no commit to amend", "", async (ev) => { await composer(ev, "/demo/commit/unborn"); }],
+  ["commit composer, skip-hooks question open", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-amend");
+    await click(ev, "#commit-skip-hooks");
+    await until(ev, () => !document.querySelector("#commit-confirm").hidden);
+  }],
+  ["commit composer, hooks skipped and signing forced on, Advanced open", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-skip-hooks");
+    await click(ev, "#commit-confirm-skip");
+    await click(ev, "#commit-signoff");
+    await choose(ev, "#commit-sign", "on");
+    await click(ev, "#commit-options summary");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--no-verify -s -S"));
+  }],
+  ["commit composer, Advanced open with Allow empty (nothing staged)", "", async (ev) => {
+    await composer(ev, "/demo/clean");
+    await click(ev, "#commit-options summary");
+    await click(ev, "#commit-allow-empty");
+    await typeInto(ev, "#commit-message", "chore: mark the release");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--allow-empty"));
+  }],
+  ["commit composer, the signature failed", "", async (ev) => {
+    await composer(ev, "/demo/commit/signing");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("exit 128"));
+  }],
+  ["commit composer, waiting for signing with Cancel", "", async (ev) => {
+    await composer(ev, "/demo/commit/slow");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await choose(ev, "#commit-sign", "on");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Waiting for signing"));
+  }],
+  ["commit composer, a hook running with Stop and its streamed output", "", async (ev) => {
+    await open(ev, "/demo/commit/slow");
+    await showHookOutput(ev, "Always");
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("Waiting for lint checks") && !document.querySelector("#commit-hook-stop").hidden);
+  }],
+  ["commit composer, the hook was stopped", "", async (ev) => {
+    await composer(ev, "/demo/commit/slow");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Hook stopped. Nothing was committed."));
+  }],
+  ["commit composer, the hook refused with Retry and Commit without hooks…", "", async (ev) => {
+    await composer(ev, "/demo/commit/hook");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-retry").hidden && !document.querySelector("#commit-hook-skip").hidden);
+  }],
+  ["commit composer, the Commit without hooks… question open", "", async (ev) => {
+    await composer(ev, "/demo/commit/hook");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-skip").hidden);
+    // After a failure the same action waits 600 ms (the cooldown).
+    await ev(() => new Promise((r) => setTimeout(r, 650)));
+    await click(ev, "#commit-hook-skip");
+    await until(ev, () => !document.querySelector("#commit-confirm").hidden);
+  }],
+  ["commit composer, the index lock stayed busy (Retry only)", "", async (ev) => {
+    await composer(ev, "/demo/commit/locked");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-retry").hidden);
+  }],
+  ["commit composer, output past the stream's cap while it runs", "", async (ev) => {
+    await open(ev, "/demo/commit/capped");
+    await showHookOutput(ev, "Always");
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("live output stopped after 60 bytes"));
+  }],
+  ["commit composer, a refusal after a cap shows the end of the output", "", async (ev) => {
+    await composer(ev, "/demo/commit/cappedfail");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-log")?.textContent.includes("showing the end of the output"));
+  }],
+  ["commit composer, a hook modified files (notice kept when the editor opens again)", "", async (ev) => {
+    await open(ev, "/demo/commit/hookedit");
+    await showHookOutput(ev, "Always");
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-command") !== null);
+    await click(ev, "#commit-amend");
+    await choose(ev, "#commit-amend-mode", "reword");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-composer").open);
+    await until(ev, () => !document.querySelector("#commit-trigger").hidden);
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-hook-status")?.textContent.includes("A hook modified files"));
+  }],
+  ["commit composer, Amend with the pointer-confirmation hint showing", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-amend");
+    await ev(() => document.querySelector("#commit-submit").dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true })));
+    await until(ev, () => document.querySelector(".commit-actions [data-confirm-hint]")?.textContent === "Press again to confirm.");
+  }],
+  ["commit composer, the Skip hooks question with its hint after an early pointer yes", "", async (ev) => {
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-skip-hooks");
+    await ev(() => document.querySelector("#commit-confirm-skip").dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true })));
+    await until(ev, () => document.querySelector("#commit-confirm [data-confirm-hint]")?.textContent === "Press again to confirm.");
+  }],
+  ["commit composer, the stop ended with HEAD moved", "", async (ev) => {
+    await composer(ev, "/demo/commit/moved");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-consequence")?.textContent.includes("HEAD moved"));
+  }],
+  ["commit composer, the stop left the staged files changed", "", async (ev) => {
+    await composer(ev, "/demo/commit/indexchanged");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-consequence")?.textContent.includes("staged files changed"));
+  }],
+  ["commit composer, the stop left Git not fully stopped", "", async (ev) => {
+    await composer(ev, "/demo/commit/stuck");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-hook-stop").hidden);
+    await click(ev, "#commit-hook-stop");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("may not have stopped completely"));
+  }],
+  ["commit composer, a reword whose tree could not be checked (notice kept when the editor opens again)", "", async (ev) => {
+    await composer(ev, "/demo/commit/unchecked");
+    await click(ev, "#commit-amend");
+    await choose(ev, "#commit-amend-mode", "reword");
+    await click(ev, "#commit-submit");
+    await until(ev, () => !document.querySelector("#commit-composer").open);
+    await until(ev, () => !document.querySelector("#commit-trigger").hidden);
+    await click(ev, "#commit-open");
+    await until(ev, () => document.querySelector("#commit-composer")?.open && document.querySelector("#commit-hook-status")?.textContent.includes("could not check"));
+  }],
+  ["commit composer, another commit is still running", "", async (ev) => {
+    await composer(ev, "/demo/commit/busy");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("A commit is already running"));
+  }],
+  ["commit composer, the command preview could not be made", "", async (ev) => {
+    await composer(ev, "/demo/commit/nopreview");
+    await click(ev, "#commit-command-details summary");
+    await until(ev, () => document.querySelector("#commit-command").textContent.startsWith("Unavailable:"));
+  }],
+  ["commit composer, nothing staged", "", async (ev) => { await composer(ev, "/demo/clean"); }],
+  ["commit composer after the hook refused", "", async (ev) => {
+    await composer(ev, "/demo/commit/hook");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Git refused the commit"));
+  }],
+  ["commit composer, identity unset", "", async (ev) => {
+    await composer(ev, "/demo/commit/identity");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-hook-status")?.textContent.includes("Git does not know who you are"));
+  }],
+  ["commit composer while a commit runs", "", async (ev) => {
+    await composer(ev, "/demo/commit/slow");
+    await typeInto(ev, "#commit-message", "fix: round course progress");
+    await click(ev, "#commit-submit");
+    await until(ev, () => document.querySelector("#commit-blocked")?.textContent.includes("Commit in progress"));
+  }],
+  ["Settings › Git, the Commits group with its defaults", "", async (ev) => {
+    await click(ev, "#settings-link");
+    await until(ev, () => document.querySelector("#settings")?.open);
+    await click(ev, '#settings .category-rail [aria-controls="git"]');
+    await until(ev, () => !document.querySelector("#git").hidden && document.querySelector("#commit-settings"));
+  }],
+  ["Settings › Git, the Commits group with every setting changed", "", async (ev) => {
+    await click(ev, "#settings-link");
+    await until(ev, () => document.querySelector("#settings")?.open);
+    await click(ev, '#settings .category-rail [aria-controls="git"]');
+    await ev(() => {
+      for (const id of ["confirm-skip-hooks", "warn-amend-remote", "signoff-default"]) document.querySelector(`#${id}`).click();
+      for (const [id, value] of [["hook-output", "Never"], ["sign-commits", "Always"]]) {
+        const field = document.querySelector(`#${id}`); field.value = value; field.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    await until(ev, () => document.querySelector("#commit-settings-status").textContent === "Sign commits: Always.");
+  }],
+  ["commit composer after Commits settings were changed (sign-off and signing preset, no skip question)", "", async (ev) => {
+    await click(ev, "#settings-link");
+    await until(ev, () => document.querySelector("#settings")?.open);
+    await click(ev, '#settings .category-rail [aria-controls="git"]');
+    await ev(() => {
+      for (const id of ["confirm-skip-hooks", "signoff-default"]) document.querySelector(`#${id}`).click();
+      const field = document.querySelector("#sign-commits"); field.value = "Always"; field.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector("#close-settings").click();
+    });
+    await composer(ev, "/demo/main");
+    await click(ev, "#commit-skip-hooks");
+    await until(ev, () => document.querySelector("#commit-command").textContent.endsWith("--no-verify -s -S"));
   }],
   ["Linux host", "&host=linux", async (ev) => { await environments(ev); }],
   ["Windows without WSL (Install WSL disabled)", "&host=nowsl", async (ev) => {

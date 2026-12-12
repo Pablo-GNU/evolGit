@@ -60,7 +60,7 @@ it("prefixes UNC paths with %(prefix)/ in single quotes, as Git itself instructs
 it("gives distinct titles and actionable hints for the remaining codes", () => {
   const titles = new Set(ipcErrorCodes.map((code) => errorMessage({ code, message: "m" }).title));
   expect(titles.size).toBe(ipcErrorCodes.length);
-  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path", "wsl_unavailable", "distro_not_found", "agent_not_installed", "agent_failed", "protocol_mismatch", "linux_path_on_windows", "tool_owned_distribution", "wsl_list_failed", "response_too_large"] as const) {
+  for (const code of ["not_a_repository", "worktree_missing", "timeout", "unknown_repository", "bare_repository_has_no_work_tree", "invalid_path", "wsl_unavailable", "distro_not_found", "agent_not_installed", "agent_failed", "protocol_mismatch", "linux_path_on_windows", "tool_owned_distribution", "wsl_list_failed", "response_too_large", "identity_unset", "invalid_commit_plan", "stale_snapshot", "index_locked", "commit_busy", "wsl_commit_unavailable", "unknown_operation"] as const) {
     expect(errorMessage({ code, message: "m" }).hint, code).toBeTruthy();
   }
 });
@@ -82,6 +82,45 @@ it("explains each WSL agent transport failure with its own title and next step",
     expect(message.hint, code).toMatch(hint);
     expect(message.detail, code).toBe(forCode(code as IpcError["code"]).message);
   }
+});
+
+it("explains each commit error with its own title and next step", () => {
+  const expected = {
+    identity_unset: ["Git does not know who you are", /user\.name.*user\.email|configure/i],
+    invalid_commit_plan: ["The commit cannot be made as written", /fix.*commit|message.*co-author/i],
+    stale_snapshot: ["The staged changes changed", /review.*again/i],
+    index_locked: ["Another Git process is using this repository", /does not remove.*lock|wait.*retry/i],
+    commit_busy: ["A commit is already running", /wait.*cancel/i],
+    wsl_commit_unavailable: ["Enable this WSL distribution to commit here", /enable the distribution|windows git/i],
+    unknown_operation: ["That commit is no longer running", /already finished|nothing to cancel/i],
+  } as const;
+  for (const [code, [title, hint]] of Object.entries(expected)) {
+    const error = forCode(code as IpcError["code"]);
+    const message = errorMessage(error);
+    expect(message.title).toBe(title);
+    expect(message.hint, code).toMatch(hint);
+    // The core's own text stays as the detail, except that the commands to run get a line each.
+    expect(message.detail.replaceAll("\n", " "), code).toBe(error.message);
+  }
+  expect(forCode("identity_unset").message).toContain("git config --global user.name");
+});
+
+it("puts each git config command of identity_unset on its own line", () => {
+  const detail = errorMessage(forCode("identity_unset")).detail.split("\n");
+  expect(detail).toHaveLength(3);
+  expect(detail[0]).toMatch(/for example:$/);
+  expect(detail[1]).toBe('git config --global user.name "Your Name"');
+  expect(detail[2]).toBe('git config --global user.email "you@example.com"');
+  const onlyName = errorMessage({
+    code: "identity_unset",
+    message: 'Git has no user.name configured. Configure it there, for example: git config --global user.name "Your Name"',
+  }).detail.split("\n");
+  expect(onlyName).toEqual([
+    "Git has no user.name configured. Configure it there, for example:",
+    'git config --global user.name "Your Name"',
+  ]);
+  // A message without commands is left alone.
+  expect(errorMessage({ code: "identity_unset", message: "odd" }).detail).toBe("odd");
 });
 
 it("tells the user how to write a Linux path on Windows, keeping the core message as detail", () => {

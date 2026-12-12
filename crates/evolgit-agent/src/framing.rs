@@ -89,6 +89,22 @@ fn finish(line: &[u8], oversize: bool, terminated: bool) -> Option<Frame> {
     })
 }
 
+/// Writes `message` as one line and flushes; a line longer than `max_line`
+/// bytes (terminator excluded) is not written and is not an error.
+pub fn write_line<W: Write>(
+    writer: &mut W,
+    message: &impl serde::Serialize,
+    max_line: usize,
+) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(message).map_err(io::Error::other)?;
+    if bytes.len() > max_line {
+        return Ok(());
+    }
+    bytes.push(b'\n');
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
 /// Writes the response as one line and flushes. A line longer than `max_line`
 /// bytes (terminator excluded) is never written: that request is answered with
 /// the stable `response_too_large` error instead, so the client keeps the
