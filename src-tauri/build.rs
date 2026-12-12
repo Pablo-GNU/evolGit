@@ -11,11 +11,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
 
+    // The Windows app bundles the static Linux agent from `resources/agent/`
+    // (see the README); the directory is empty unless it was built, so that a
+    // build without the agent works.
+    let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/agent");
+    println!("cargo:rerun-if-changed={}", agent.display());
+    fs::create_dir_all(&agent)?;
+
     let manifest = tauri_build::AppManifest::new().commands(&[
         "open_repository",
         "list_worktrees",
         "worktree_status",
         "close_repository",
+        "list_environments",
+        "rescan_environments",
+        "enable_environment",
+        "install_agent",
+        "disable_environment",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

@@ -1,0 +1,40 @@
+//! Limits and validation for untrusted input at the IPC and agent boundaries.
+
+use evolgit_git::path::GitPath;
+
+use crate::{base64, error::IpcError};
+
+pub const MAX_PATH_BYTES: usize = 4096;
+pub const MAX_RAW_BYTES: usize = 16 * 1024;
+/// Longest response line (terminator excluded) the agent writes and the client
+/// accepts. The agent answers `response_too_large` instead of exceeding it, so
+/// a line over it is a protocol violation.
+pub const MAX_RESPONSE_LINE_BYTES: usize = 32 * 1024 * 1024;
+
+pub fn check_repository_path(path: &str) -> Result<(), IpcError> {
+    if path.len() > MAX_PATH_BYTES {
+        return Err(IpcError::new(
+            "invalid_path",
+            "Repository path exceeds 4096 bytes",
+        ));
+    }
+    Ok(())
+}
+
+pub fn decode_worktree_path(raw: &str) -> Result<GitPath, IpcError> {
+    if raw.len() > MAX_RAW_BYTES {
+        return Err(IpcError::new(
+            "invalid_path",
+            "Encoded worktree path exceeds 16 KiB",
+        ));
+    }
+    base64::decode(raw)
+        .filter(|bytes| !bytes.is_empty() && !bytes.contains(&0))
+        .map(GitPath::from)
+        .ok_or_else(|| {
+            IpcError::new(
+                "invalid_path",
+                "Expected a non-empty base64 path without NUL bytes",
+            )
+        })
+}

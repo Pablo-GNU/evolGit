@@ -54,5 +54,41 @@
   {
     "code": "internal_error",
     "message": "Repository state is unavailable"
+  },
+  {
+    "code": "wsl_unavailable",
+    "message": "WSL launcher was not found: wsl.exe"
+  },
+  {
+    "code": "distro_not_found",
+    "message": "There is no distribution with the supplied name."
+  },
+  {
+    "code": "agent_not_installed",
+    "message": "The EvolGit agent is not installed: No such file or directory"
+  },
+  {
+    "code": "agent_failed",
+    "message": "The EvolGit agent did not answer within 30s"
+  },
+  {
+    "code": "protocol_mismatch",
+    "message": "The EvolGit agent speaks protocol version 1; this app needs version 2"
+  },
+  {
+    "code": "linux_path_on_windows",
+    "message": "The Linux path /home/u/repo cannot be opened directly on Windows. Write it as \\\\wsl.localhost\\<distro>\\home\\u\\repo, with the name of an enabled distribution."
+  },
+  {
+    "code": "tool_owned_distribution",
+    "message": "docker-desktop is managed by Docker Desktop and cannot be used with EvolGit"
+  },
+  {
+    "code": "wsl_list_failed",
+    "message": "wsl.exe --list --verbose: failed: the service is not running"
+  },
+  {
+    "code": "response_too_large",
+    "message": "The response is larger than the 33554432 byte limit of one line"
   }
 ]

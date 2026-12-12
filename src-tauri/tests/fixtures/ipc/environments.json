@@ -1,0 +1,80 @@
+[
+  {
+    "enabled": true,
+    "hiddenToolOwned": 1,
+    "isDefault": false,
+    "kind": "native",
+    "name": "Windows",
+    "state": "running",
+    "toolOwned": false
+  },
+  {
+    "agent": {
+      "status": "ready"
+    },
+    "agentUpdateAvailable": false,
+    "agentVersion": "0.0.0",
+    "enabled": true,
+    "git": {
+      "supportsPathFormatAbsolute": true,
+      "supportsWorktreeListZ": true,
+      "version": "git version 2.47.3"
+    },
+    "isDefault": true,
+    "kind": "wsl",
+    "name": "Debian",
+    "state": "running",
+    "toolOwned": false,
+    "wslVersion": 2
+  },
+  {
+    "agent": {
+      "status": "not_enabled"
+    },
+    "enabled": false,
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "Ubuntu-24.04",
+    "state": "stopped",
+    "toolOwned": false,
+    "wslVersion": 2
+  },
+  {
+    "agent": {
+      "status": "install_needed"
+    },
+    "enabled": true,
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "kali-linux",
+    "state": "stopped",
+    "toolOwned": false,
+    "wslVersion": 1
+  },
+  {
+    "agent": {
+      "status": "starting"
+    },
+    "enabled": false,
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "Alpine",
+    "state": "running",
+    "toolOwned": false,
+    "wslVersion": 2
+  },
+  {
+    "agent": {
+      "code": "agent_failed",
+      "message": "The EvolGit agent did not answer within 30s",
+      "status": "failed"
+    },
+    "enabled": true,
+    "isDefault": false,
+    "kind": "wsl",
+    "name": "Arch",
+    "state": "other",
+    "toolOwned": false,
+    "wslVersion": 2
+  }
+]

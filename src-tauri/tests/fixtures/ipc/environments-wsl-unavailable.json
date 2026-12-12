@@ -1,0 +1,15 @@
+[
+  {
+    "enabled": true,
+    "hiddenToolOwned": 0,
+    "isDefault": false,
+    "kind": "native",
+    "name": "Windows",
+    "state": "running",
+    "toolOwned": false,
+    "wslProblem": {
+      "code": "wsl_unavailable",
+      "message": "WSL launcher was not found: wsl.exe"
+    }
+  }
+]

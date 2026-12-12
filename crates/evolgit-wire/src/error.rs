@@ -1,0 +1,69 @@
+use evolgit_core::CoreError;
+use serde::Serialize;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct IpcError {
+    pub code: String,
+    pub message: String,
+}
+
+impl IpcError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn unknown_repository() -> Self {
+        Self::new("unknown_repository", "Repository is not open")
+    }
+
+    // Transport codes of the WSL agent client. Stable: the UI keys its messages on them.
+
+    /// The launcher (`wsl.exe`) is missing or WSL is not installed.
+    pub fn wsl_unavailable(message: impl Into<String>) -> Self {
+        Self::new("wsl_unavailable", message)
+    }
+
+    /// `wsl.exe` exists but listing the distributions failed or printed
+    /// something unreadable; the message carries what it said.
+    pub fn wsl_list_failed(message: impl Into<String>) -> Self {
+        Self::new("wsl_list_failed", message)
+    }
+
+    pub fn distro_not_found(message: impl Into<String>) -> Self {
+        Self::new("distro_not_found", message)
+    }
+
+    pub fn agent_not_installed(message: impl Into<String>) -> Self {
+        Self::new("agent_not_installed", message)
+    }
+
+    /// The agent did not start, died, timed out or sent something malformed.
+    pub fn agent_failed(message: impl Into<String>) -> Self {
+        Self::new("agent_failed", message)
+    }
+
+    pub fn protocol_mismatch(message: impl Into<String>) -> Self {
+        Self::new("protocol_mismatch", message)
+    }
+
+    /// The result of this request does not fit in one response line. Only this
+    /// request fails; the agent session and the other repositories are intact.
+    pub fn response_too_large(message: impl Into<String>) -> Self {
+        Self::new("response_too_large", message)
+    }
+
+    /// The distribution belongs to another tool (Docker Desktop...) and is
+    /// never enabled for EvolGit.
+    pub fn tool_owned_distribution(message: impl Into<String>) -> Self {
+        Self::new("tool_owned_distribution", message)
+    }
+}
+
+impl From<CoreError> for IpcError {
+    fn from(error: CoreError) -> Self {
+        Self::new(error.code(), error.to_string())
+    }
+}

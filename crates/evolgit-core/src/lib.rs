@@ -7,11 +7,13 @@ pub mod environment;
 pub mod error;
 pub mod location;
 pub mod repository;
+pub mod wsl;
 
 pub use environment::Environment;
 pub use error::CoreError;
 pub use location::{
-    classify_location, parse_input_path, warnings, InputPath, LocationKind, LocationWarning,
+    classify_location, parse_input_path, route_location, route_location_on, warnings, Host,
+    InputPath, LocationKind, LocationWarning, Route,
 };
 pub use repository::{
     Repository, RepositoryKind, RepositoryService, WorktreeEntry, WorktreeStatus,

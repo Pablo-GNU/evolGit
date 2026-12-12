@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, expect, it, vi } from "vitest";
 import repository from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import environments from "../../../src-tauri/tests/fixtures/ipc/environments.json";
+import installAgent from "../../../src-tauri/tests/fixtures/ipc/install-agent.json";
+import enableEnvironment from "../../../src-tauri/tests/fixtures/ipc/enable-environment.json";
 import status from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktrees from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import { tauriIpcClient as client } from "./client";
@@ -70,4 +73,52 @@ it("rejects unexpected picker responses and normalizes plugin failures", async (
   vi.mocked(open).mockResolvedValueOnce(["/repo"]).mockRejectedValueOnce("dialog failed");
   await expect(client.pickFolder()).rejects.toMatchObject({ code: "internal_error" });
   await expect(client.pickFolder()).rejects.toMatchObject({ code: "internal_error" });
+});
+
+it("sends the environment commands with Tauri's camelCase arguments and validates the answers", async () => {
+  const [plan] = enableEnvironment;
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(environments)
+    .mockResolvedValueOnce(environments)
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValueOnce(null);
+  expect(await client.listEnvironments(true)).toEqual({ ok: true, value: environments });
+  expect(await client.rescanEnvironments(false)).toEqual({ ok: true, value: environments });
+  expect(await client.enableEnvironment("Ubuntu-24.04")).toEqual({ ok: true, value: plan });
+  expect(await client.enableEnvironment("Ubuntu-24.04", "token")).toEqual({ ok: true, value: plan });
+  expect(await client.disableEnvironment("Debian")).toEqual({ ok: true, value: undefined });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["list_environments", { includeToolOwned: true }],
+    ["rescan_environments", { includeToolOwned: false }],
+    ["enable_environment", { name: "Ubuntu-24.04" }],
+    ["enable_environment", { name: "Ubuntu-24.04", confirmation: "token" }],
+    ["disable_environment", { name: "Debian" }],
+  ]);
+});
+
+it("sends install_agent with Tauri's camelCase arguments and validates the answer", async () => {
+  const [plan, installed] = installAgent;
+  vi.mocked(invoke).mockResolvedValueOnce(plan).mockResolvedValueOnce(installed).mockResolvedValueOnce({ outcome: "enabled" });
+  expect(await client.installAgent("Ubuntu-24.04")).toEqual({ ok: true, value: plan });
+  expect(await client.installAgent("Ubuntu-24.04", "token")).toEqual({ ok: true, value: installed });
+  expect(await client.installAgent("Debian")).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["install_agent", { name: "Ubuntu-24.04" }],
+    ["install_agent", { name: "Ubuntu-24.04", confirmation: "token" }],
+    ["install_agent", { name: "Debian" }],
+  ]);
+});
+
+it("normalizes malformed environment answers and keeps stable errors", async () => {
+  const error = { code: "wsl_unavailable", message: "WSL launcher was not found: wsl.exe" };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce([{}])
+    .mockResolvedValueOnce({ outcome: "other" })
+    .mockResolvedValueOnce(true)
+    .mockRejectedValueOnce(error);
+  expect(await client.listEnvironments(false)).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.enableEnvironment("Debian")).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.disableEnvironment("Debian")).toMatchObject({ ok: false, error: { code: "internal_error" } });
+  expect(await client.rescanEnvironments(false)).toEqual({ ok: false, error });
 });

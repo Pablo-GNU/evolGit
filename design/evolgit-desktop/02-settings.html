@@ -220,6 +220,7 @@
     .connection-results > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding-block: 4px; border-top: 1px solid var(--line); }
     .wsl-toolbar { justify-content: space-between; margin-block: 8px; }
     .wsl-row .row-controls { gap: 5px 9px; }
+    .wsl-error { display: block; margin-top: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
     .wsl-version { padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px; font-size: 12px; }
     .wsl-state { display: inline-flex; align-items: baseline; gap: 5px; }
     .wsl-state [aria-hidden] { font-size: 10px; }
@@ -635,6 +636,7 @@
                     <option value="normal">Normal</option>
                     <option value="missing-wsl">WSL not installed</option>
                     <option value="no-distributions">No distributions installed</option>
+                    <option value="list-failed">WSL couldn't be listed</option>
                   </select>
                 </div>
                 <button class="action" type="button" id="wsl-rescan">Rescan</button>
@@ -646,6 +648,11 @@
                 <div class="setting-row" id="wsl-missing" hidden>
                   <p><strong>WSL isn't installed on this PC</strong></p>
                   <button class="action" type="button" disabled>Install WSL</button>
+                </div>
+                <div class="setting-row" id="wsl-list-failed" hidden>
+                  <p><strong>WSL couldn't be listed</strong></p>
+                  <p class="help">WSL is installed, but listing its distributions failed. Fix the problem, then use Rescan.</p>
+                  <code class="wsl-error" data-wsl-error></code>
                 </div>
                 <div class="setting-row" id="wsl-none" hidden>
                   <p><strong>No distributions installed</strong></p>
@@ -1017,10 +1024,13 @@
           <span class="muted hint" data-wsl-suggested hidden>Suggested</span>
           <span class="muted hint" data-wsl-owner hidden></span>
         </div>
-        <p class="help">Agent: <span data-wsl-agent></span></p>
+        <p class="help">Agent: <span data-wsl-agent></span><span data-wsl-agent-hint hidden> · Press Rescan while it is running to check it.</span></p>
         <p class="help">Git: <span data-wsl-git></span></p>
       </div>
-      <label class="inline-check"><input class="setting-check" type="checkbox" role="switch" aria-describedby="wsl-disable-help"> <span>Use with EvolGit<span class="sr-only" data-wsl-label></span></span></label>
+      <div class="row-controls">
+        <button class="action" type="button" data-wsl-repair data-write aria-haspopup="dialog" hidden></button>
+        <label class="inline-check"><input class="setting-check" type="checkbox" role="switch" aria-describedby="wsl-disable-help"> <span>Use with EvolGit<span class="sr-only" data-wsl-label></span></span></label>
+      </div>
     </li>
   </template>
 
@@ -2661,7 +2671,8 @@
     const distributions = [
       { name: 'Ubuntu', running: true, wsl: 2, isDefault: true, gitId: 'git-wsl', git: { path: '/usr/bin/git', version: '2.43.0' } },
       { name: 'Debian', running: false, wsl: 2, agentVersion: '0.0.9', gitId: 'git-wsl-debian', git: { path: '/usr/bin/git', version: '2.39.5' } },
-      { name: 'Alpine', running: false, wsl: 1, gitId: 'git-wsl-alpine' },
+      { name: 'Alpine', running: false, wsl: 1, agentFailed: true, gitId: 'git-wsl-alpine' },
+      { name: 'Fedora', running: false, wsl: 2, agentUnchecked: true, gitId: 'git-wsl-fedora' },
       { name: 'docker-desktop', running: true, wsl: 2, owner: 'Docker Desktop' },
     ];
     const wslScenario = document.querySelector('#wsl-scenario');
@@ -2671,6 +2682,8 @@
     const wslShowToolOption = document.querySelector('#wsl-show-tool-option');
     const wslMissing = document.querySelector('#wsl-missing');
     const wslNone = document.querySelector('#wsl-none');
+    const wslListFailed = document.querySelector('#wsl-list-failed');
+    wslListFailed.querySelector('[data-wsl-error]').textContent = 'Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED';
     const wslRescan = document.querySelector('#wsl-rescan');
     const wslScanStatus = document.querySelector('#wsl-scan-status');
     const wslScanResults = document.querySelector('#wsl-scan-results');
@@ -2682,7 +2695,9 @@
       const state = row.querySelector('[data-wsl-state]');
       const stateIcon = row.querySelector('[data-wsl-icon]');
       const agent = row.querySelector('[data-wsl-agent]');
+      const agentHint = row.querySelector('[data-wsl-agent-hint]');
       const suggested = row.querySelector('[data-wsl-suggested]');
+      const repair = row.querySelector('[data-wsl-repair]');
       row.querySelector('[data-wsl-name]').textContent = distro.name;
       row.querySelector('[data-wsl-label]').textContent = ` for ${distro.name}`;
       row.querySelector('[data-wsl-version]').textContent = `WSL ${distro.wsl}`;
@@ -2717,10 +2732,32 @@
             actionLabel: 'Confirm',
             apply: () => {
               distro.running = true;
+              distro.agentUnchecked = false;
               distro.agentVersion = currentAgentVersion;
+              distro.agentFailed = false;
               distro.enabled = true;
               refresh();
               showEnvironments();
+            },
+          });
+        });
+      }
+      if (!distro.owner) {
+        repair.addEventListener('click', () => {
+          const action = repair.textContent;
+          confirmFixture(repair, {
+            key: settingsKey(distro.name, 'wsl.agent'),
+            title: `${action} in ${distro.name}?`,
+            description: `EvolGit will start ${distro.name} if it is stopped and install its agent, version ${currentAgentVersion}, at ~/.local/share/evolgit/agent/${currentAgentVersion}/evolgit-agent (~ is your home folder in ${distro.name}). Confirm only updates this demo.`,
+            actionLabel: 'Confirm',
+            apply: () => {
+              distro.running = true;
+              distro.agentUnchecked = false;
+              distro.agentVersion = currentAgentVersion;
+              distro.agentFailed = false;
+              refresh();
+              wslScanStatus.textContent = `Agent installed in ${distro.name}.`;
+              toggle.focus();
             },
           });
         });
@@ -2729,8 +2766,16 @@
         toggle.checked = Boolean(distro.enabled);
         state.textContent = distro.running ? 'Running' : 'Stopped';
         stateIcon.textContent = distro.running ? '▶' : '■';
-        agent.textContent = !distro.agentVersion ? 'Not installed'
+        agent.textContent = distro.agentUnchecked ? 'Not checked'
+          : distro.agentFailed ? 'Failed · The agent could not be installed'
+          : !distro.agentVersion ? 'Not installed'
           : distro.agentVersion === currentAgentVersion ? `Installed · ${distro.agentVersion}` : 'Update available';
+        agentHint.hidden = !distro.agentUnchecked;
+        if (!distro.owner) {
+          repair.hidden = Boolean(distro.agentUnchecked) || (!distro.agentFailed && distro.agentVersion === currentAgentVersion);
+          repair.textContent = !distro.agentFailed && !distro.agentVersion ? 'Install agent' : 'Reinstall agent';
+          repair.setAttribute('aria-label', `${repair.textContent} (${distro.name})`);
+        }
         suggested.hidden = !distro.isDefault || !!distro.enabled;
       }
       refresh();
@@ -2749,6 +2794,7 @@
       const detected = detectedDistributions();
       wslMissing.hidden = wslScenario.value !== 'missing-wsl';
       wslNone.hidden = wslScenario.value !== 'no-distributions';
+      wslListFailed.hidden = wslScenario.value !== 'list-failed';
       wslList.hidden = wslShowToolOption.hidden = !detected.length;
       let hidden = 0;
       for (const { distro, row } of wslRows) {
@@ -2759,6 +2805,7 @@
       if (!wslRescan.hasAttribute('aria-disabled')) {
         wslScanStatus.textContent = wslScenario.value === 'missing-wsl'
           ? 'No distributions scanned.'
+          : wslScenario.value === 'list-failed' ? 'WSL couldn\'t list distributions.'
           : `Found ${detected.length} distributions${hidden ? ` · ${hidden} hidden` : ''}`;
       }
     }

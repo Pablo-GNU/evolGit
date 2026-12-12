@@ -34,5 +34,7 @@ it("keeps mock scenarios and fixtures out of the whole production app bundle", a
   expect(code).toContain("open_repository");
   expect(code).not.toContain("/demo/");
   expect(code).not.toContain("portable drive");
+  expect(code).not.toContain("docker-desktop");
+  expect(code).not.toContain("mock-token");
   expect(code).not.toContain("Y2Fm6S50eHQ=");
 });

@@ -738,11 +738,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "evolgit-app"
+name = "evolgit-agent"
 version = "0.0.0"
 dependencies = [
  "evolgit-core",
+ "evolgit-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "evolgit-agent-client"
+version = "0.0.0"
+dependencies = [
+ "evolgit-core",
+ "evolgit-wire",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "evolgit-app"
+version = "0.0.0"
+dependencies = [
+ "evolgit-agent-client",
+ "evolgit-core",
  "evolgit-git",
+ "evolgit-wire",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "tauri",
@@ -760,6 +784,16 @@ dependencies = [
 [[package]]
 name = "evolgit-git"
 version = "0.0.0"
+
+[[package]]
+name = "evolgit-wire"
+version = "0.0.0"
+dependencies = [
+ "evolgit-core",
+ "evolgit-git",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "fastrand"

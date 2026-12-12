@@ -1,11 +1,16 @@
 // Headless mock IPC (build:mock / dev:mock only). The typed repository path selects the scenario:
-// /demo/main, /demo/clean, /demo/conflict, /demo/many, /demo/wsl and /demo/errors/<code>.
+// /demo/main, /demo/clean, /demo/conflict, /demo/many, /demo/errors/<code>, C:\demo\main (Windows indicator),
+// /demo/wsl (served by the Debian agent) and /demo/wsl-unc (\\wsl.localhost\Ubuntu-24.04\..., Windows Git until
+// that distribution is enabled in the environments view). `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
+// `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import errorFixtures from "../../../src-tauri/tests/fixtures/ipc/errors.json";
 import linkedFixture from "../../../src-tauri/tests/fixtures/ipc/repository-linked.json";
 import repositoryFixture from "../../../src-tauri/tests/fixtures/ipc/repository-main.json";
+import wslFixture from "../../../src-tauri/tests/fixtures/ipc/repository-wsl.json";
 import statusFixture from "../../../src-tauri/tests/fixtures/ipc/status.json";
 import worktreeFixtures from "../../../src-tauri/tests/fixtures/ipc/worktrees.json";
 import type { IpcClient, IpcResult } from "./client";
+import { createMockEnvironments, type MockEnvironments } from "./mock-environments";
 import { parseIpcError, parseRepositoryDto, parseWorktreeDto, parseWorktreeStatusDto } from "./guards";
 import { conflictKinds, type GroupsDto, type IpcError, type PathDto, type RepositoryDto, type WorktreeDto, type WorktreeStatusDto } from "./types";
 
@@ -69,6 +74,28 @@ function manyStatus(worktree: WorktreeDto): IpcResult<WorktreeStatusDto> {
   return ok(withGroups(worktree, { ...emptyGroups(), untracked }));
 }
 
+// Created on first use: a module-level call would keep the mock in the production bundle.
+let mockEnvironments: MockEnvironments | undefined;
+function environments(): MockEnvironments {
+  const host = typeof location === "undefined" ? null : new URLSearchParams(location.search).get("host");
+  mockEnvironments ??= createMockEnvironments(host === "linux" || host === "nowsl" || host === "listfailed" || host === "nodistros" ? host : "windows");
+  return mockEnvironments;
+}
+
+// A path inside a WSL distribution: the agent serves it once the distribution is enabled, Windows Git otherwise (D8).
+function wslScenario(distro: string, all: WorktreeDto[]): Scenario {
+  const served = environments().isEnabled(distro);
+  const raw = parseRepositoryDto(served ? wslFixture : linkedFixture);
+  const root = served ? pathDto("/home/u/repo") : pathDto(`\\\\wsl.localhost\\${distro}\\home\\u\\repo`);
+  const repository: RepositoryDto = {
+    ...raw, root, commonDir: pathDto(`${root.display}/.git`),
+    ...(served
+      ? { environment: { kind: "wsl", distro } }
+      : { location: { kind: "wslUnc", distro }, warnings: [{ code: "wsl_unc_path", distro }] }),
+  };
+  return { repository, worktrees: all.slice(0, 2), status: mainStatus };
+}
+
 function scenario(typed: string): IpcResult<Scenario> {
   const path = typed.replace(/[\\/]+$/, "");
   if (!/^(\/|[A-Za-z]:|\\\\)/.test(path)) return fail(errorFor("invalid_path"));
@@ -79,12 +106,16 @@ function scenario(typed: string): IpcResult<Scenario> {
     ...parseRepositoryDto(fixture), root: pathDto(path), commonDir: pathDto(`${path}/.git`),
   });
   const first = all.slice(0, 2);
+  const unc = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i.exec(path)?.[1];
+  if (unc) return ok(wslScenario(unc, all));
   switch (path) {
+    case "C:\\demo\\main": return ok({ repository: repository(repositoryFixture), worktrees: all, status: mainStatus });
     case "/demo/main": return ok({ repository: repository(repositoryFixture), worktrees: all, status: mainStatus });
     case "/demo/clean": return ok({ repository: repository(repositoryFixture), worktrees: first, status: (w) => ok(withGroups(w, emptyGroups())) });
     case "/demo/conflict": return ok({ repository: repository(repositoryFixture), worktrees: first, status: conflictStatus });
     case "/demo/many": return ok({ repository: repository(repositoryFixture), worktrees: first.slice(0, 1), status: manyStatus });
-    case "/demo/wsl": return ok({ repository: repository(linkedFixture), worktrees: first, status: mainStatus });
+    case "/demo/wsl": return ok(wslScenario("Debian", all));
+    case "/demo/wsl-unc": return ok(wslScenario("Ubuntu-24.04", all));
     default: return fail(errorFor("not_a_repository"));
   }
 }
@@ -121,6 +152,11 @@ export const mockIpcClient: IpcClient = {
     await delay();
     return open.delete(repositoryId) ? ok(undefined) : fail(errorFor("unknown_repository"));
   },
+  listEnvironments: (includeToolOwned) => environments().listEnvironments(includeToolOwned),
+  rescanEnvironments: (includeToolOwned) => environments().rescanEnvironments(includeToolOwned),
+  enableEnvironment: (name, confirmation) => environments().enableEnvironment(name, confirmation),
+  installAgent: (name, confirmation) => environments().installAgent(name, confirmation),
+  disableEnvironment: (name) => environments().disableEnvironment(name),
   async pickFolder() {
     await delay();
     return "/demo/main";

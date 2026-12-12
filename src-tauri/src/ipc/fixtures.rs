@@ -18,7 +18,11 @@ use evolgit_git::{
 use serde::Serialize;
 
 use super::{
-    dto::{BranchDto, BranchHeadDto, RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto},
+    dto::{
+        AgentStatusDto, BranchDto, BranchHeadDto, EnableEnvironmentDto, EnvironmentDto,
+        EnvironmentEntryDto, EnvironmentKindDto, EnvironmentStateDto, GitDto, InstallAgentDto,
+        RepositoryDto, WarningDto, WorktreeDto, WorktreeStatusDto, WslProblemDto,
+    },
     error::IpcError,
     handlers::{close_repository, AppState},
 };
@@ -83,6 +87,18 @@ fn repository_fixtures() {
         }],
         ..main.clone()
     };
+    // Served by the agent of Debian: what the agent reports as native, the
+    // desktop names `wsl`.
+    let served = Repository {
+        root: path(b"/home/u/repo/main"),
+        common_dir: path(b"/home/u/repo/main/.git"),
+        ..main.clone()
+    };
+    let mut wsl = RepositoryDto::from_repository("r3".into(), served);
+    wsl.environment = EnvironmentDto::Wsl {
+        distro: "Debian".into(),
+    };
+    assert_fixture("repository-wsl.json", wsl);
     assert_fixture(
         "repository-main.json",
         RepositoryDto::from_repository("r1".into(), main),
@@ -221,7 +237,250 @@ fn error_fixture() {
         "internal_error",
         "Repository state is unavailable",
     ));
+    errors.extend([
+        IpcError::wsl_unavailable("WSL launcher was not found: wsl.exe"),
+        IpcError::distro_not_found("There is no distribution with the supplied name."),
+        IpcError::agent_not_installed(
+            "The EvolGit agent is not installed: No such file or directory",
+        ),
+        IpcError::agent_failed("The EvolGit agent did not answer within 30s"),
+        IpcError::protocol_mismatch(
+            "The EvolGit agent speaks protocol version 1; this app needs version 2",
+        ),
+        IpcError::from(CoreError::LinuxPathOnWindows {
+            path: "/home/u/repo".into(),
+        }),
+        IpcError::tool_owned_distribution(
+            "docker-desktop is managed by Docker Desktop and cannot be used with EvolGit",
+        ),
+        IpcError::wsl_list_failed("wsl.exe --list --verbose: failed: the service is not running"),
+        IpcError::response_too_large(
+            "The response is larger than the 33554432 byte limit of one line",
+        ),
+    ]);
     assert_fixture("errors.json", errors);
+}
+
+fn wsl_entry(
+    name: &str,
+    state: EnvironmentStateDto,
+    version: u8,
+    is_default: bool,
+    enabled: bool,
+    agent: AgentStatusDto,
+) -> EnvironmentEntryDto {
+    EnvironmentEntryDto {
+        name: name.into(),
+        kind: EnvironmentKindDto::Wsl,
+        state,
+        wsl_version: Some(version),
+        is_default,
+        enabled,
+        agent: Some(agent),
+        tool_owned: false,
+        owner: None,
+        git: None,
+        agent_version: None,
+        agent_update_available: None,
+        hidden_tool_owned: None,
+        wsl_problem: None,
+    }
+}
+
+/// A ready agent: its Git comes from `hello`, its version is the bundled one.
+fn with_agent(
+    entry: EnvironmentEntryDto,
+    agent_version: &str,
+    update_available: bool,
+    git: Option<&str>,
+) -> EnvironmentEntryDto {
+    EnvironmentEntryDto {
+        git: git.map(|version| GitDto {
+            version: version.into(),
+            supports_path_format_absolute: true,
+            supports_worktree_list_z: true,
+        }),
+        agent_version: Some(agent_version.into()),
+        agent_update_available: Some(update_available),
+        ..entry
+    }
+}
+
+fn debian() -> EnvironmentEntryDto {
+    with_agent(
+        wsl_entry(
+            "Debian",
+            EnvironmentStateDto::Running,
+            2,
+            true,
+            true,
+            AgentStatusDto::Ready,
+        ),
+        "0.0.0",
+        false,
+        Some("git version 2.47.3"),
+    )
+}
+
+#[test]
+fn environment_fixtures() {
+    use AgentStatusDto::{Failed, InstallNeeded, NotChecked, NotEnabled, Ready, Starting};
+    use EnvironmentStateDto::{Other, Running, Stopped};
+    let host = EnvironmentEntryDto {
+        name: "Windows".into(),
+        kind: EnvironmentKindDto::Native,
+        state: Running,
+        wsl_version: None,
+        is_default: false,
+        enabled: true,
+        agent: None,
+        tool_owned: false,
+        owner: None,
+        git: None,
+        agent_version: None,
+        agent_update_available: None,
+        hidden_tool_owned: Some(1),
+        wsl_problem: None,
+    };
+    let environments = vec![
+        host.clone(),
+        debian(),
+        wsl_entry("Ubuntu-24.04", Stopped, 2, false, false, NotEnabled),
+        wsl_entry("kali-linux", Stopped, 1, false, true, InstallNeeded),
+        wsl_entry("Alpine", Running, 2, false, false, Starting),
+        wsl_entry(
+            "Arch",
+            Other,
+            2,
+            false,
+            true,
+            Failed {
+                code: "agent_failed".into(),
+                message: "The EvolGit agent did not answer within 30s".into(),
+            },
+        ),
+    ];
+    assert_fixture("environments.json", environments);
+    // The answer when tool-owned distributions are asked for.
+    assert_fixture(
+        "environments-tool-owned.json",
+        vec![
+            EnvironmentEntryDto {
+                hidden_tool_owned: Some(0),
+                ..host.clone()
+            },
+            debian(),
+            // Disabled, but this app installed its agent there.
+            with_agent(
+                wsl_entry("Ubuntu-24.04", Stopped, 2, false, false, NotEnabled),
+                "0.0.0",
+                false,
+                None,
+            ),
+            // Ready with an agent older than the bundled one.
+            with_agent(
+                wsl_entry("Alpine", Running, 2, false, true, Ready),
+                "0.0.0-older",
+                true,
+                Some("git version 2.43.0"),
+            ),
+            EnvironmentEntryDto {
+                tool_owned: true,
+                owner: Some("Docker Desktop".into()),
+                ..wsl_entry("docker-desktop", Running, 2, false, false, NotEnabled)
+            },
+        ],
+    );
+    // What the read-only check reports for distributions that are not enabled.
+    assert_fixture(
+        "environments-checked.json",
+        vec![
+            EnvironmentEntryDto {
+                hidden_tool_owned: Some(0),
+                ..host.clone()
+            },
+            // Running, checked, nothing installed: not enabled and no version.
+            wsl_entry("Debian", Running, 2, true, false, NotEnabled),
+            // Running, checked, an older agent installed.
+            with_agent(
+                wsl_entry("Ubuntu-24.04", Running, 2, false, false, NotEnabled),
+                "0.0.0-older",
+                true,
+                None,
+            ),
+            // Stopped: not checked, because checking would start it.
+            wsl_entry("Gentoo", Stopped, 2, false, false, NotChecked),
+        ],
+    );
+    // WSL could not be listed: the host is still listed, with the reason on its entry.
+    assert_fixture(
+        "environments-wsl-problem.json",
+        vec![
+            EnvironmentEntryDto {
+                hidden_tool_owned: Some(0),
+                wsl_problem: Some(WslProblemDto {
+                    code: "wsl_list_failed".into(),
+                    message: "wsl.exe --list --verbose: failed: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED".into(),
+                }),
+                ..host.clone()
+            },
+            // Enabled earlier, so still listed (and still able to be turned off).
+            EnvironmentEntryDto {
+                wsl_version: None,
+                ..wsl_entry("Debian", Other, 2, false, true, Ready)
+            },
+        ],
+    );
+    assert_fixture(
+        "environments-wsl-unavailable.json",
+        vec![EnvironmentEntryDto {
+            hidden_tool_owned: Some(0),
+            wsl_problem: Some(WslProblemDto {
+                code: "wsl_unavailable".into(),
+                message: "WSL launcher was not found: wsl.exe".into(),
+            }),
+            ..host
+        }],
+    );
+    // Installing the agent enables nothing: the environment stays not enabled.
+    assert_fixture(
+        "install-agent.json",
+        [
+            InstallAgentDto::Plan {
+                distro: "Ubuntu-24.04".into(),
+                will_start: true,
+                agent_version: "0.0.0".into(),
+                agent_path: "~/.local/share/evolgit/agent/0.0.0/evolgit-agent".into(),
+                confirmation: "8d2b6f41c07e93a5b1d4e6f208c5a739".into(),
+            },
+            InstallAgentDto::Installed {
+                environment: EnvironmentEntryDto {
+                    state: Running,
+                    ..with_agent(
+                        wsl_entry("Ubuntu-24.04", Stopped, 2, false, false, NotEnabled),
+                        "0.0.0",
+                        false,
+                        None,
+                    )
+                },
+            },
+        ],
+    );
+    assert_fixture(
+        "enable-environment.json",
+        [
+            EnableEnvironmentDto::Plan {
+                distro: "Ubuntu-24.04".into(),
+                will_start: true,
+                agent_version: "0.0.0".into(),
+                agent_path: "~/.local/share/evolgit/agent/0.0.0/evolgit-agent".into(),
+                confirmation: "3f9c1e7a52b84d06a1e5c7d2b9f40836".into(),
+            },
+            EnableEnvironmentDto::Enabled {
+                environment: debian(),
+            },
+        ],
+    );
 }
 
 #[test]

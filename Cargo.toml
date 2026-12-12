@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/evolgit-git", "crates/evolgit-core", "src-tauri"]
+members = ["crates/evolgit-git", "crates/evolgit-core", "crates/evolgit-agent", "crates/evolgit-wire", "crates/evolgit-agent-client", "src-tauri"]
 
 [workspace.package]
 edition = "2021"
@@ -10,6 +10,8 @@ publish = false
 authors = ["Pablo-GNU"]
 
 [workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri-plugin-dialog = "2"
 
 [workspace.lints.rust]

@@ -1,3 +1,6 @@
+import { createEnableDialog } from "./components/enable-dialog";
+import { createEnvironmentsView } from "./components/environments";
+import { createSettings } from "./components/settings";
 import { createHeader } from "./components/header";
 import { createMainPanel } from "./components/main-panel";
 import { createSidebar } from "./components/sidebar";
@@ -6,6 +9,7 @@ import { h } from "./dom";
 import { ipc } from "./ipc";
 import { parseIpcError } from "./ipc/guards";
 import type { IpcError, RepositoryDto, WorktreeDto } from "./ipc/types";
+import { environmentLabel } from "./view/environments";
 import { changeSummary } from "./view/status";
 import { errorMessage, locationBanners } from "./view/messages";
 import { directoryName, initialSelection, worktreeItems } from "./view/worktrees";
@@ -15,6 +19,8 @@ export function startApp(root: HTMLElement) {
   let worktrees: WorktreeDto[] = [];
   let selected: string | undefined;
   let opening = false;
+  // Distributions known to be enabled (from the environments view), for the repository notes.
+  let enabledDistros: string[] = [];
   // Stale-response guards: a newer open/refresh supersedes list work; any newer status request supersedes status work.
   let listEpoch = 0;
   let statusEpoch = 0;
@@ -23,17 +29,34 @@ export function startApp(root: HTMLElement) {
     onPick: () => void pick(),
     onOpenPath: (path) => void open(path),
     onRefresh: () => void refresh(),
+    onSettings: () => settings.toggle(header.settingsButton),
   });
   const sidebar = createSidebar((key) => void select(key));
   const panel = createMainPanel();
   const locations = h("section", { class: "banners", "aria-label": "Notices" });
   const errors = h("div", { class: "banners" });
+  const dialog = createEnableDialog();
+  const environments = createEnvironmentsView({
+    api: ipc,
+    ask: (plan, purpose, opener) => dialog.ask(plan, purpose, opener),
+    onEntries: (entries) => {
+      enabledDistros = entries.filter((entry) => entry.kind === "wsl" && entry.enabled).map((entry) => entry.name);
+      renderNotes();
+    },
+  });
+  const settings = createSettings({ section: environments.element, onOpen: () => void environments.refresh() });
+  const workspace = h("div", { class: "workspace" }, sidebar.element, panel.element);
   const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
   root.replaceChildren(
-    header.element, locations, errors,
-    h("div", { class: "workspace" }, sidebar.element, panel.element), live);
+    header.element, locations, errors, workspace, live, settings.element, dialog.element);
 
   const announce = (text: string) => { live.textContent = text; };
+  const renderNotes = () => {
+    renderLocationBanners(
+      locations,
+      repository ? locationBanners(repository.warnings, repository.environment, enabledDistros) : [],
+      (opener) => settings.open(opener, true));
+  };
   const dismissError = () => renderError(errors, undefined, dismissError);
   function showError(error: IpcError, path?: string) {
     renderError(errors, errorMessage(error, path), dismissError);
@@ -90,7 +113,8 @@ export function startApp(root: HTMLElement) {
     repository = opened.value;
     if (previous && previous.id !== repository.id) void ipc.closeRepository(previous.id);
     header.setRepository(directoryName(repository.root.display));
-    renderLocationBanners(locations, locationBanners(repository.warnings));
+    header.setEnvironment(environmentLabel(repository.environment, repository.root.display));
+    renderNotes();
     worktrees = [];
     selected = undefined;
     const listed = await ipc.listWorktrees(repository.id);
@@ -145,13 +169,17 @@ export function startApp(root: HTMLElement) {
   }
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "F5") {
+    if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.key === ",") {
+      // Ctrl+, opens and closes Settings, as on the board.
+      event.preventDefault();
+      if (!event.repeat) settings.toggle(header.settingsButton);
+    } else if (event.key === "F5") {
       event.preventDefault();
       void refresh();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
       event.preventDefault();
       void pick();
-    } else if (event.key === "Escape" && errors.firstChild) {
+    } else if (event.key === "Escape" && errors.firstChild && !document.querySelector("dialog[open]")) {
       event.preventDefault();
       dismissError();
     }

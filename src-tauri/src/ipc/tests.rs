@@ -7,20 +7,23 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use evolgit_core::RepositoryService;
+use evolgit_agent_client::{AgentClient, Launcher};
+use evolgit_core::{Host, RepositoryService};
 use evolgit_git::GitRunner;
 
 use super::{
     base64,
-    dto::{BranchHeadDto, LocationDto},
+    dto::{BranchHeadDto, LocationDto, WarningDto},
     error::IpcError,
-    handlers::{close_repository, list_worktrees, open_repository, worktree_status, AppState},
+    handlers::{
+        close_repository, list_worktrees, open_repository, worktree_status, AppState, WslAgents,
+    },
 };
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -30,7 +33,7 @@ impl TempDir {
         Self(path)
     }
 
-    fn committed_repo(&self) -> PathBuf {
+    pub(super) fn committed_repo(&self) -> PathBuf {
         git(&self.0, &["init", "--template=", "-b", "main", "main repo"]);
         let repo = self.0.join("main repo");
         git(&repo, &["config", "core.autocrlf", "false"]);
@@ -96,11 +99,11 @@ fn git(cwd: &Path, args: &[&str]) {
     );
 }
 
-fn path_string(path: &Path) -> String {
+pub(super) fn path_string(path: &Path) -> String {
     path.to_str().unwrap().into()
 }
 
-fn assert_code<T: std::fmt::Debug>(result: Result<T, IpcError>, expected: &str) {
+pub(super) fn assert_code<T: std::fmt::Debug>(result: Result<T, IpcError>, expected: &str) {
     let value = serde_json::to_value(result.unwrap_err()).unwrap();
     assert_eq!(value["code"], expected);
     assert!(!value["message"].as_str().unwrap().is_empty());
@@ -331,26 +334,6 @@ fn non_utf8_worktree_path_round_trips_through_ipc() {
 }
 
 #[test]
-fn base64_standard_padded_and_strict() {
-    for (bytes, encoded) in [
-        (b"".as_slice(), ""),
-        (b"f", "Zg=="),
-        (b"fo", "Zm8="),
-        (b"foo", "Zm9v"),
-    ] {
-        assert_eq!(base64::encode(bytes), encoded);
-        assert_eq!(base64::decode(encoded).as_deref(), Some(bytes));
-    }
-    let bytes = (0..=u8::MAX).collect::<Vec<_>>();
-    assert_eq!(base64::decode(&base64::encode(&bytes)).unwrap(), bytes);
-    for invalid in [
-        "Zg", "Zg=", "Zg===", "Zg=A", "Zg==AAAA", "=AAA", "Zm9=", "Zh==", "AAAA\n", "____", "éé",
-    ] {
-        assert_eq!(base64::decode(invalid), None, "accepted {invalid:?}");
-    }
-}
-
-#[test]
 fn shell_only_allows_read_only_app_commands_and_folder_open() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
@@ -362,6 +345,11 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-list-worktrees",
             "allow-worktree-status",
             "allow-close-repository",
+            "allow-list-environments",
+            "allow-rescan-environments",
+            "allow-enable-environment",
+            "allow-install-agent",
+            "allow-disable-environment",
             "dialog:allow-open",
         ])
     );
@@ -381,5 +369,354 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
     }
     for forbidden in ["unsafe-eval", "unsafe-inline", "*"] {
         assert!(!csp.contains(forbidden), "CSP contains {forbidden}");
+    }
+}
+
+/// WSL routing. The "distribution" is a fake launcher; one of them `exec`s the
+/// real `evolgit-agent` on this machine, so the repositories are Linux paths
+/// reached through a `\\wsl.localhost\...` location. This is NOT WSL proof.
+#[cfg(unix)]
+pub(super) mod wsl {
+    use std::time::Duration;
+
+    use super::*;
+
+    pub(in crate::ipc) fn agent_binary() -> PathBuf {
+        // Built through this test run's own cargo and target directory, once, so
+        // that no earlier build decides the result.
+        static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+                let output = Command::new(cargo)
+                    .args("build -p evolgit-agent --offline --message-format=json".split(' '))
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let binary = stdout
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|message| message["target"]["name"] == "evolgit-agent")
+                    .find_map(|message| message["executable"].as_str().map(PathBuf::from));
+                match binary {
+                    Some(binary) if output.status.success() => binary,
+                    _ => panic!(
+                        "building evolgit-agent: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    ),
+                }
+            })
+            .clone()
+    }
+
+    fn client(launcher: Launcher) -> AgentClient {
+        AgentClient::new(launcher).with_timeouts(Duration::from_secs(10), Duration::from_secs(10))
+    }
+
+    fn real_agent() -> AgentClient {
+        client(Launcher::new(agent_binary(), ["--stdio"]))
+    }
+
+    /// A launcher that runs `body` under `/bin/sh`; the script is an argument,
+    /// never executed directly.
+    fn script(temp: &TempDir, body: &str) -> AgentClient {
+        let path = temp.0.join("fake-wsl.sh");
+        fs::write(&path, body).unwrap();
+        client(Launcher::new("/bin/sh", [path]))
+    }
+
+    fn unc(host: &str, distro: &str, path: &Path) -> String {
+        format!(r"\\{host}\{distro}{}", path_string(path).replace('/', r"\"))
+    }
+
+    fn debian(client: AgentClient) -> AppState {
+        let agents = WslAgents::default();
+        agents.enable("Debian", client);
+        AppState::default().with_wsl_agents(agents)
+    }
+
+    #[test]
+    fn an_enabled_distribution_serves_its_repositories_through_the_agent() {
+        let temp = TempDir::new();
+        let main = temp.committed_repo();
+        fs::write(main.join("tracked.txt"), "dirty\n").unwrap();
+        let state = debian(real_agent());
+
+        let native = open_repository(&state, path_string(&main)).unwrap();
+        let via_agent = open_repository(&state, unc("wsl.localhost", "Debian", &main)).unwrap();
+        // Ids are the app's own, not the agent's (which would also be "r1").
+        assert_eq!((&*native.id, &*via_agent.id), ("r1", "r2"));
+        assert_eq!(via_agent.root, native.root);
+        assert_eq!(via_agent.common_dir, native.common_dir);
+        // The slow-path note is gone once the agent serves the path (D8).
+        assert!(matches!(via_agent.location, LocationDto::Native));
+        assert!(via_agent.warnings.is_empty());
+
+        let native_entries = list_worktrees(&state, native.id.clone()).unwrap();
+        let agent_entries = list_worktrees(&state, via_agent.id.clone()).unwrap();
+        assert_eq!(agent_entries, native_entries);
+        let raw = agent_entries[0].path.raw.clone();
+        let native_status = worktree_status(&state, native.id, raw.clone()).unwrap();
+        let agent_status = worktree_status(&state, via_agent.id.clone(), raw).unwrap();
+        assert_eq!(
+            serde_json::to_value(&agent_status).unwrap(),
+            serde_json::to_value(&native_status).unwrap()
+        );
+        assert_eq!(agent_status.groups.unstaged.len(), 1);
+
+        // The distribution name matches case-insensitively, `\\wsl$` too.
+        let again = open_repository(&state, unc("wsl$", "debian", &main)).unwrap();
+        assert_eq!(again.id, "r3");
+
+        close_repository(&state, via_agent.id.clone()).unwrap();
+        assert_code(
+            list_worktrees(&state, via_agent.id.clone()),
+            "unknown_repository",
+        );
+        assert_code(close_repository(&state, via_agent.id), "unknown_repository");
+        assert!(list_worktrees(&state, again.id).is_ok());
+    }
+
+    #[test]
+    fn core_errors_from_the_agent_keep_their_codes() {
+        let temp = TempDir::new();
+        let state = debian(real_agent());
+        assert_code(
+            open_repository(&state, unc("wsl.localhost", "Debian", &temp.0)),
+            "not_a_repository",
+        );
+        assert_code(
+            open_repository(&state, unc("wsl.localhost", "Debian", &temp.0.join("nope"))),
+            "invalid_path",
+        );
+    }
+
+    #[test]
+    fn a_distribution_that_is_not_enabled_keeps_the_native_behaviour() {
+        let temp = TempDir::new();
+        let main = temp.committed_repo();
+        let launched = temp.0.join("launched");
+        let marker = format!("touch '{}'\n", launched.display());
+        let state = debian(script(&temp, &marker));
+        let path = unc("wsl.localhost", "Ubuntu", &main);
+        let expected = open_repository(&AppState::default(), path.clone()).unwrap_err();
+        assert_eq!(open_repository(&state, path).unwrap_err(), expected);
+        // Native paths do not touch the agent either.
+        open_repository(&state, path_string(&main)).unwrap();
+        assert!(!launched.exists(), "the agent was launched");
+    }
+
+    #[test]
+    fn ids_of_a_previous_agent_process_never_reach_the_new_one() {
+        let alpha_dir = TempDir::new();
+        let beta_dir = TempDir::new();
+        let alpha = alpha_dir.committed_repo();
+        let beta = beta_dir.committed_repo();
+        let pid = alpha_dir.0.join("agent.pid");
+        let launcher = alpha_dir.0.join("launch.sh");
+        // `exec` keeps the pid: the file names the agent process itself.
+        fs::write(&launcher, "echo $$ > \"$1\"\nexec \"$2\" --stdio\n").unwrap();
+        let agent = AgentClient::new(Launcher::new(
+            "/bin/sh",
+            [
+                launcher.into_os_string(),
+                pid.clone().into_os_string(),
+                agent_binary().into_os_string(),
+            ],
+        ))
+        .with_timeouts(Duration::from_secs(10), Duration::from_secs(10))
+        .with_backoff(Duration::from_millis(20), Duration::from_millis(100));
+        let state = debian(agent);
+
+        let first = open_repository(&state, unc("wsl.localhost", "Debian", &alpha)).unwrap();
+        assert!(list_worktrees(&state, first.id.clone()).is_ok());
+        let status = Command::new("kill")
+            .arg("-9")
+            .arg(fs::read_to_string(&pid).unwrap().trim())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::thread::sleep(Duration::from_millis(100));
+        // The agent died: its repositories are gone, and nothing restarts for them.
+        assert_code(
+            list_worktrees(&state, first.id.clone()),
+            "unknown_repository",
+        );
+        std::thread::sleep(Duration::from_millis(200));
+
+        // The new agent numbers its repositories from r1 again, like the old one.
+        let second = open_repository(&state, unc("wsl.localhost", "Debian", &beta)).unwrap();
+        assert_ne!(second.id, first.id);
+        assert_code(
+            list_worktrees(&state, first.id.clone()),
+            "unknown_repository",
+        );
+        assert_code(
+            worktree_status(&state, first.id.clone(), second.root.raw.clone()),
+            "unknown_repository",
+        );
+        // Closing the stale id must leave the new process's repository alone.
+        close_repository(&state, first.id).unwrap();
+        let trees = list_worktrees(&state, second.id).unwrap();
+        assert_eq!(trees[0].path, second.root);
+    }
+
+    #[test]
+    fn one_distribution_cannot_get_two_clients_by_spelling() {
+        let temp = TempDir::new();
+        let agents = WslAgents::default();
+        agents.enable("Debian", script(&temp, ""));
+        agents.enable("debian", script(&temp, ""));
+        assert_eq!(agents.enabled().len(), 1);
+        assert!(agents.get("DEBIAN").is_some());
+    }
+
+    fn windows(client: AgentClient) -> AppState {
+        debian(client).with_host(Host::Windows)
+    }
+
+    #[test]
+    fn a_windows_host_refuses_bare_linux_paths_and_never_starts_the_agent() {
+        let temp = TempDir::new();
+        let main = temp.committed_repo();
+        let launched = temp.0.join("launched");
+        let state = windows(script(&temp, &format!("touch '{}'\n", launched.display())));
+        // Even a path that exists and is a repository: the host decides.
+        for path in [
+            path_string(&main),
+            "/home/user/dev/sample-repo".into(),
+            "/mnt/c/Users/user/evolGit".into(),
+            " '/home/u/with space' ".into(),
+        ] {
+            let error = open_repository(&state, path.clone()).unwrap_err();
+            assert_eq!(error.code, "linux_path_on_windows", "{path}");
+            assert!(
+                error.message.contains(r"\\wsl.localhost\<distro>\"),
+                "{}",
+                error.message
+            );
+        }
+        assert!(!launched.exists(), "the agent was launched");
+    }
+
+    #[test]
+    fn a_linux_host_keeps_bare_paths_native() {
+        let temp = TempDir::new();
+        let main = temp.committed_repo();
+        let launched = temp.0.join("launched");
+        let state = debian(script(&temp, &format!("touch '{}'\n", launched.display())))
+            .with_host(Host::Linux);
+        let opened = open_repository(&state, path_string(&main)).unwrap();
+        assert_eq!(opened.root.display, path_string(&main));
+        assert_code(
+            open_repository(&state, "/evolgit-no-such-directory".into()),
+            "invalid_path",
+        );
+        assert!(!launched.exists(), "the agent was launched");
+    }
+
+    #[test]
+    fn a_windows_mount_behind_wsl_unc_reaches_the_agent_with_its_linux_path_and_warning() {
+        let temp = TempDir::new();
+        let log = temp.0.join("request.json");
+        let result = temp.0.join("result.json");
+        let mut dto: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/ipc/repository-main.json"
+        ))
+        .unwrap();
+        dto["warnings"] = serde_json::json!([{ "code": "slow_windows_mount" }]);
+        fs::write(&result, dto.to_string()).unwrap();
+        let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
+        let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
+        let body = format!(
+            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":2}}'\n\
+             read -r line\nprintf '%s\\n' \"$line\" > '{log}'\n{reply} \"{id}\" \"$(cat '{result}')\"\n\
+             read -r line\n",
+            log = log.display(),
+            result = result.display(),
+        );
+        let state = windows(script(&temp, &body));
+        let opened = open_repository(
+            &state,
+            r"\\wsl.localhost\Debian\mnt\c\Users\user\evolGit".into(),
+        )
+        .unwrap();
+        let request: serde_json::Value =
+            serde_json::from_str(fs::read_to_string(&log).unwrap().trim()).unwrap();
+        assert_eq!(request["method"], "open_repository");
+        assert_eq!(
+            request["params"],
+            serde_json::json!({ "path": "/mnt/c/Users/user/evolGit" })
+        );
+        assert!(matches!(
+            opened.warnings.as_slice(),
+            [WarningDto::SlowWindowsMount]
+        ));
+        assert!(matches!(opened.location, LocationDto::Native));
+    }
+
+    #[test]
+    fn transport_failures_surface_with_their_code_and_never_fall_back_to_native() {
+        let temp = TempDir::new();
+        let main = temp.committed_repo();
+        let state = debian(script(
+            &temp,
+            "echo 'There is no distribution with the supplied name.' >&2\nexit 1\n",
+        ));
+        assert_code(
+            open_repository(&state, unc("wsl.localhost", "Debian", &main)),
+            "distro_not_found",
+        );
+    }
+
+    #[test]
+    fn a_response_too_large_fails_only_that_request_and_keeps_the_other_repositories() {
+        let temp = TempDir::new();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ipc/repository-wsl.json");
+        // The agent hands out distinct handles (r1, r2), answers only for the
+        // handles it opened, and refuses a status whose reply would not fit in
+        // a line, as the real agent does.
+        let script_body = format!(
+            r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
+reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
+n=0
+while read -r line; do
+  id="$(rid "$line")"
+  case "$line" in
+    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":2}}' ;;
+    *open_repository*)
+      n=$((n + 1))
+      reply "$id" "$(tr -d '\n' < '{}' | sed "s/\"id\": \"r3\"/\"id\": \"r$n\"/")" ;;
+    *'"repositoryId":"r1"'*|*'"repositoryId":"r2"'*)
+      case "$line" in
+        *worktree_status*) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"The response is larger than the 33554432 byte limit of one line","data":{{"code":"response_too_large"}}}}}}\n' "$id" ;;
+        *) reply "$id" '[]' ;;
+      esac ;;
+    *) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"unknown repository","data":{{"code":"unknown_repository"}}}}}}\n' "$id" ;;
+  esac
+done
+"#,
+            fixture.display()
+        );
+        let state = debian(script(&temp, &script_body));
+        let first = open_repository(&state, unc("wsl.localhost", "Debian", &temp.0)).unwrap();
+        let second = open_repository(&state, unc("wsl.localhost", "Debian", &temp.0)).unwrap();
+        assert_ne!(first.id, second.id);
+
+        assert_code(
+            worktree_status(&state, first.id.clone(), first.root.raw.clone()),
+            "response_too_large",
+        );
+        // The session and every handle survived.
+        assert!(list_worktrees(&state, first.id).unwrap().is_empty());
+        assert!(list_worktrees(&state, second.id.clone())
+            .unwrap()
+            .is_empty());
+        assert_code(
+            worktree_status(&state, second.id.clone(), second.root.raw.clone()),
+            "response_too_large",
+        );
+        assert!(list_worktrees(&state, second.id).unwrap().is_empty());
     }
 }

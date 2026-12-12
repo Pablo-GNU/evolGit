@@ -3,6 +3,9 @@
     "display": "/repo/main/.git",
     "raw": "L3JlcG8vbWFpbi8uZ2l0"
   },
+  "environment": {
+    "kind": "native"
+  },
   "git": {
     "supportsPathFormatAbsolute": true,
     "supportsWorktreeListZ": true,

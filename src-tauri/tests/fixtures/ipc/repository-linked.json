@@ -3,6 +3,9 @@
     "display": "//wsl.localhost/Debian/repo/main/.git",
     "raw": "Ly93c2wubG9jYWxob3N0L0RlYmlhbi9yZXBvL21haW4vLmdpdA=="
   },
+  "environment": {
+    "kind": "native"
+  },
   "git": {
     "supportsPathFormatAbsolute": true,
     "supportsWorktreeListZ": true,

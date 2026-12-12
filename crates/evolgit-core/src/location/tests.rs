@@ -124,3 +124,244 @@ fn derives_location_warnings() {
         assert_eq!(warnings(kind), expected);
     }
 }
+
+fn enabled(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).into()).collect()
+}
+
+fn wsl(distro: &str, linux_path: &str) -> Route {
+    Route::Wsl {
+        distro: distro.into(),
+        linux_path: linux_path.into(),
+    }
+}
+
+fn native(path: &str) -> Route {
+    Route::Native { path: path.into() }
+}
+
+#[test]
+fn routes_enabled_wsl_unc_paths_to_the_distro() {
+    let enabled = enabled(&["Debian", "Ubuntu-24.04"]);
+    for (path, expected) in [
+        (r"\\wsl$\Debian\home\u\repo", wsl("Debian", "/home/u/repo")),
+        (
+            r"\\wsl.localhost\Debian\home\u\repo",
+            wsl("Debian", "/home/u/repo"),
+        ),
+        (r"\\WSL.LocalHost\Debian\a\b", wsl("Debian", "/a/b")),
+        (r"\\WSL$\Debian\a", wsl("Debian", "/a")),
+        (r"\\wsl$\Debian\home\u\", wsl("Debian", "/home/u")),
+        (r"\\wsl$\Debian\", wsl("Debian", "/")),
+        (r"\\wsl$\Debian", wsl("Debian", "/")),
+        (
+            r"\\wsl.localhost\Ubuntu-24.04\srv",
+            wsl("Ubuntu-24.04", "/srv"),
+        ),
+        // The enabled spelling wins over the spelling typed in the path.
+        (r"\\wsl$\DEBIAN\home", wsl("Debian", "/home")),
+        (r"\\wsl$\ubuntu-24.04\x", wsl("Ubuntu-24.04", "/x")),
+    ] {
+        assert_eq!(route_location(path, &enabled), expected, "{path:?}");
+    }
+}
+
+#[test]
+fn routes_forward_slash_unc_only_on_windows() {
+    let enabled = enabled(&["Debian"]);
+    for path in [
+        "//wsl$/Debian/home/u/repo",
+        "//WSL.localhost/Debian/home/u/repo",
+    ] {
+        let expected = if cfg!(windows) {
+            wsl("Debian", "/home/u/repo")
+        } else {
+            native(path)
+        };
+        assert_eq!(route_location(path, &enabled), expected, "{path:?}");
+    }
+}
+
+#[test]
+fn keeps_not_enabled_distros_native() {
+    for path in [r"\\wsl$\Debian\home", r"\\wsl.localhost\Ubuntu\home"] {
+        assert_eq!(route_location(path, &[]), native(path), "{path:?}");
+        assert_eq!(
+            route_location(path, &enabled(&["Fedora"])),
+            native(path),
+            "{path:?}"
+        );
+    }
+    // A prefix of an enabled name is not that distro.
+    assert_eq!(
+        route_location(r"\\wsl$\Deb\home", &enabled(&["Debian"])),
+        native(r"\\wsl$\Deb\home")
+    );
+}
+
+#[test]
+fn keeps_drive_posix_and_other_unc_paths_native() {
+    let enabled = enabled(&["Debian"]);
+    for path in [
+        r"C:\repo",
+        "D:/repo",
+        "/home/u/repo",
+        "/mnt/c/repo",
+        "/Debian/home",
+        r"\\server\share\repo",
+        r"\\server\Debian\repo",
+        r"\\wsl$",
+        "//server/share/repo",
+    ] {
+        assert_eq!(route_location(path, &enabled), native(path), "{path:?}");
+    }
+}
+
+fn on(host: Host, path: &str, names: &[&str]) -> Result<Route, CoreError> {
+    route_location_on(host, path, &enabled(names))
+}
+
+#[test]
+fn a_windows_host_refuses_bare_linux_paths_whatever_is_enabled() {
+    for path in [
+        "/home/user/dev/sample-repo",
+        "/mnt/c/Users/user/evolGit",
+        "/mnt/C/x",
+        "/",
+        "/Debian/home",
+        "/tmp",
+        "//home",
+    ] {
+        for names in [&[][..], &["Debian"][..]] {
+            assert!(
+                matches!(
+                    on(Host::Windows, path, names),
+                    Err(CoreError::LinuxPathOnWindows { .. })
+                ),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_linux_path_error_explains_how_to_write_the_path() {
+    let Err(error) = on(Host::Windows, "/home/user/dev/sample-repo", &["Debian"]) else {
+        panic!("a bare Linux path must be refused");
+    };
+    assert_eq!(error.code(), "linux_path_on_windows");
+    let message = error.to_string();
+    assert!(
+        message.contains(r"\\wsl.localhost\<distro>\home\user\dev\sample-repo"),
+        "{message}"
+    );
+    assert!(message.contains("/home/user/dev/sample-repo"), "{message}");
+}
+
+#[test]
+fn a_windows_host_still_routes_drive_and_unc_paths() {
+    let names = ["Debian"];
+    for path in [
+        r"C:\Users\user\evolGit",
+        "D:/repo",
+        r"\\server\share\repo",
+        "//server/share/repo",
+        // Not enabled: the slice 1 behaviour, Windows Git over the UNC path.
+        r"\\wsl$\Ubuntu\home",
+    ] {
+        assert_eq!(
+            on(Host::Windows, path, &names).unwrap(),
+            native(path),
+            "{path:?}"
+        );
+    }
+    assert_eq!(
+        on(Host::Windows, r"\\wsl.localhost\Debian\home\u\repo", &names).unwrap(),
+        wsl("Debian", "/home/u/repo")
+    );
+}
+
+#[test]
+fn a_linux_host_keeps_linux_paths_native_as_in_slice_1() {
+    for path in ["/home/u/repo", "/mnt/c/repo", "/", "//home"] {
+        assert_eq!(
+            on(Host::Linux, path, &["Debian"]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Linux, path, &[]).unwrap(),
+            route_location(path, &[])
+        );
+    }
+}
+
+#[test]
+fn a_windows_mount_seen_through_wsl_unc_keeps_the_slow_mount_warning() {
+    let names = ["Debian"];
+    for unc in [
+        r"\\wsl.localhost\Debian\mnt\c\Users\user\evolGit",
+        r"\\wsl$\Debian\mnt\c\Users\user\evolGit",
+        r"\\WSL$\debian\mnt\c",
+    ] {
+        let Route::Wsl { distro, linux_path } = on(Host::Windows, unc, &names).unwrap() else {
+            panic!("{unc:?} must go to the agent");
+        };
+        assert_eq!(distro, "Debian");
+        assert!(linux_path.starts_with("/mnt/c"), "{linux_path}");
+        // What the agent, a Linux host, says about that path.
+        assert_eq!(
+            warnings(classify_location(&linux_path)),
+            vec![LocationWarning::SlowWindowsMount],
+            "{linux_path}"
+        );
+    }
+    // Only a single drive letter is a Windows mount.
+    assert!(warnings(classify_location("/mnt/cc/x")).is_empty());
+}
+
+#[test]
+fn the_injected_host_decides_whether_forward_slash_unc_is_unc() {
+    for path in [
+        "//wsl$/Debian/home/u/repo",
+        "//WSL.localhost/Debian/home/u/repo",
+    ] {
+        assert_eq!(
+            classify_location_on(Host::Windows, path),
+            LocationKind::WslUnc {
+                distro: "Debian".into()
+            },
+            "{path:?}"
+        );
+        assert_eq!(
+            classify_location_on(Host::Linux, path),
+            LocationKind::Native,
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Windows, path, &["Debian"]).unwrap(),
+            wsl("Debian", "/home/u/repo"),
+            "{path:?}"
+        );
+        assert_eq!(
+            on(Host::Linux, path, &["Debian"]).unwrap(),
+            native(path),
+            "{path:?}"
+        );
+    }
+    // Backslash UNC is UNC on any host; another host name stays a plain path.
+    assert_eq!(
+        classify_location_on(Host::Linux, r"\\wsl$\Debian\repo"),
+        LocationKind::WslUnc {
+            distro: "Debian".into()
+        }
+    );
+    assert_eq!(
+        classify_location_on(Host::Windows, "//server/share/repo"),
+        LocationKind::Native
+    );
+    assert_eq!(
+        classify_location_on(Host::Windows, r"\\server\share\repo"),
+        LocationKind::OtherUnc
+    );
+}

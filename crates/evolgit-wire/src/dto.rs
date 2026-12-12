@@ -1,0 +1,296 @@
+//! Wire types for the desktop UI, independent of Tauri and Git's raw output.
+
+use evolgit_core::{
+    LocationKind, LocationWarning, Repository, RepositoryKind, WorktreeEntry, WorktreeStatus,
+};
+use evolgit_git::{
+    path::GitPath,
+    status::{BranchHead, ChangeKind, Conflict, ConflictKind, FileChange, StatusGroups},
+    worktree::WorktreeKind,
+    GitCapabilities,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{base64, environments::EnvironmentDto};
+
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PathDto {
+    pub display: String,
+    pub raw: String,
+}
+
+impl From<GitPath> for PathDto {
+    fn from(path: GitPath) -> Self {
+        Self {
+            display: path.to_string_lossy().into_owned(),
+            raw: base64::encode(path.as_bytes()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryDto {
+    pub id: String,
+    pub root: PathDto,
+    pub common_dir: PathDto,
+    pub kind: String,
+    pub is_linked_worktree: bool,
+    pub location: LocationDto,
+    pub environment: EnvironmentDto,
+    pub warnings: Vec<WarningDto>,
+    pub git: GitDto,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LocationDto {
+    Native,
+    WslUnc { distro: String },
+    WindowsMountedInWsl,
+    OtherUnc,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum WarningDto {
+    WslUncPath { distro: String },
+    SlowWindowsMount,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitDto {
+    pub version: String,
+    pub supports_path_format_absolute: bool,
+    pub supports_worktree_list_z: bool,
+}
+
+impl From<GitCapabilities> for GitDto {
+    fn from(git: GitCapabilities) -> Self {
+        Self {
+            version: git.version.raw,
+            supports_path_format_absolute: git.supports_path_format_absolute,
+            supports_worktree_list_z: git.supports_worktree_list_z,
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeDto {
+    pub path: PathDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub kind: String,
+    pub detached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<ReasonDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prunable: Option<ReasonDto>,
+    pub exists_on_disk: bool,
+    pub is_selected_root: bool,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReasonDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorktreeStatusDto {
+    pub branch: BranchDto,
+    pub groups: GroupsDto,
+    pub worktree: WorktreeDto,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oid: Option<String>,
+    pub head: BranchHeadDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead_behind: Option<AheadBehindDto>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BranchHeadDto {
+    Named { name: String },
+    Detached,
+    Unknown,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AheadBehindDto {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GroupsDto {
+    pub staged: Vec<FileChangeDto>,
+    pub unstaged: Vec<FileChangeDto>,
+    pub untracked: Vec<PathDto>,
+    pub conflicted: Vec<ConflictDto>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeDto {
+    pub path: PathDto,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_path: Option<PathDto>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConflictDto {
+    pub path: PathDto,
+    pub kind: String,
+}
+
+impl RepositoryDto {
+    pub fn from_repository(id: String, repository: Repository) -> Self {
+        let location = match repository.location {
+            LocationKind::Native => LocationDto::Native,
+            LocationKind::WslUnc { distro } => LocationDto::WslUnc { distro },
+            LocationKind::WindowsMountedInWsl => LocationDto::WindowsMountedInWsl,
+            LocationKind::OtherUnc => LocationDto::OtherUnc,
+        };
+        let warnings = repository
+            .warnings
+            .into_iter()
+            .map(|warning| match warning {
+                LocationWarning::WslUncPath { distro } => WarningDto::WslUncPath { distro },
+                LocationWarning::SlowWindowsMount => WarningDto::SlowWindowsMount,
+            })
+            .collect();
+        Self {
+            id,
+            root: repository.root.into(),
+            common_dir: repository.common_dir.into(),
+            kind: match repository.kind {
+                RepositoryKind::Normal => "normal",
+                RepositoryKind::Bare => "bare",
+            }
+            .into(),
+            is_linked_worktree: repository.is_linked_worktree,
+            location,
+            environment: EnvironmentDto::Native,
+            warnings,
+            git: repository.git.into(),
+        }
+    }
+}
+
+impl From<WorktreeEntry> for WorktreeDto {
+    fn from(entry: WorktreeEntry) -> Self {
+        let worktree = entry.worktree;
+        Self {
+            path: worktree.path.into(),
+            head: worktree.head,
+            branch: worktree.branch,
+            kind: match worktree.kind {
+                WorktreeKind::Main => "main",
+                WorktreeKind::Linked => "linked",
+                WorktreeKind::Bare => "bare",
+            }
+            .into(),
+            detached: worktree.detached,
+            locked: worktree.locked.map(|note| ReasonDto {
+                reason: note.reason,
+            }),
+            prunable: worktree.prunable.map(|note| ReasonDto {
+                reason: note.reason,
+            }),
+            exists_on_disk: entry.exists_on_disk,
+            is_selected_root: entry.is_selected_root,
+        }
+    }
+}
+
+impl From<WorktreeStatus> for WorktreeStatusDto {
+    fn from(status: WorktreeStatus) -> Self {
+        Self {
+            branch: BranchDto {
+                oid: status.branch.oid,
+                head: match status.branch.head {
+                    BranchHead::Named(name) => BranchHeadDto::Named { name },
+                    BranchHead::Detached => BranchHeadDto::Detached,
+                    BranchHead::Unknown => BranchHeadDto::Unknown,
+                },
+                upstream: status.branch.upstream,
+                ahead_behind: status.branch.ahead_behind.map(|counts| AheadBehindDto {
+                    ahead: counts.ahead,
+                    behind: counts.behind,
+                }),
+            },
+            groups: status.groups.into(),
+            worktree: status.entry.into(),
+        }
+    }
+}
+
+impl From<StatusGroups> for GroupsDto {
+    fn from(groups: StatusGroups) -> Self {
+        Self {
+            staged: groups.staged.into_iter().map(FileChangeDto::from).collect(),
+            unstaged: groups
+                .unstaged
+                .into_iter()
+                .map(FileChangeDto::from)
+                .collect(),
+            untracked: groups.untracked.into_iter().map(PathDto::from).collect(),
+            conflicted: groups
+                .conflicted
+                .into_iter()
+                .map(ConflictDto::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<FileChange> for FileChangeDto {
+    fn from(change: FileChange) -> Self {
+        Self {
+            path: change.path.into(),
+            kind: match change.kind {
+                ChangeKind::Unmodified => "unmodified",
+                ChangeKind::Modified => "modified",
+                ChangeKind::TypeChanged => "typeChanged",
+                ChangeKind::Added => "added",
+                ChangeKind::Deleted => "deleted",
+                ChangeKind::Renamed => "renamed",
+                ChangeKind::Copied => "copied",
+                ChangeKind::UpdatedUnmerged => "updatedUnmerged",
+            }
+            .into(),
+            original_path: change.original_path.map(PathDto::from),
+        }
+    }
+}
+
+impl From<Conflict> for ConflictDto {
+    fn from(conflict: Conflict) -> Self {
+        Self {
+            path: conflict.path.into(),
+            kind: match conflict.kind {
+                ConflictKind::BothDeleted => "bothDeleted",
+                ConflictKind::AddedByUs => "addedByUs",
+                ConflictKind::DeletedByThem => "deletedByThem",
+                ConflictKind::AddedByThem => "addedByThem",
+                ConflictKind::DeletedByUs => "deletedByUs",
+                ConflictKind::BothAdded => "bothAdded",
+                ConflictKind::BothModified => "bothModified",
+            }
+            .into(),
+        }
+    }
+}

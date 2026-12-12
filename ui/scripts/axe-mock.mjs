@@ -1,0 +1,176 @@
+// axe-core run over the mock build (`pnpm --dir ui build:mock` first) in headless Chrome, in all five themes.
+// Reuses the board test harness (tests/design/lib: Chrome over a pipe, the vendored axe-core 4.x), no dependencies.
+// Usage, from the repository root: node ui/scripts/axe-mock.mjs [--only <label substring>]
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { AXE, axeScan } from "../../tests/design/lib/axe.mjs";
+import { inChrome } from "../../tests/design/lib/browser.mjs";
+
+const page = resolve("ui/dist-mock/index.html");
+assert.ok(existsSync(page), "run `pnpm --dir ui build:mock` first");
+const themes = ["evolgit", "latte", "frappe", "macchiato", "mocha"];
+const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : "";
+
+// Steps run inside the page. `until` polls a page predicate (a function) from Node for up to 4 s.
+const until = async (ev, predicate, ...args) => {
+  for (let i = 0; i < 80; i++) {
+    if (await ev(predicate, ...args)) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`timed out waiting for ${predicate}`);
+};
+const click = (ev, selector) => ev((s) => document.querySelector(s).click(), selector);
+const open = async (ev, path) => {
+  await ev((p) => {
+    document.querySelector("#repo-path").value = p;
+    document.querySelector(".path-form").requestSubmit();
+  }, path);
+  await until(ev, () => document.querySelector("#status")?.textContent.startsWith("Opened") || document.querySelector(".banner.error"));
+};
+// Settings opens as an overlay from the title bar, as on the board; its list loads when it opens.
+const environments = async (ev) => {
+  await click(ev, "#settings-link");
+  await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li, #wsl-missing:not([hidden]), #wsl-list-failed:not([hidden]), #wsl-none:not([hidden]), #wsl-linux-note:not([hidden])"));
+};
+const toggle = (ev, name) => ev((n) => document.querySelector(`input[data-name="${n}"]`).click(), name);
+const repair = (ev, name) => click(ev, `[data-repair='${name}']`);
+const dialog = (ev) => until(ev, () => document.querySelector("#enable-confirm")?.open);
+const accept = (ev) => ev(() => [...document.querySelectorAll("#enable-confirm button")].find((b) => b.textContent === "Confirm").click());
+const settled = (ev) => until(ev, () => !document.querySelector("#enable-confirm").open);
+const rowHas = (ev, name, text) => until(ev, (n, t) =>
+  [...document.querySelectorAll(".wsl-row")].find((r) => r.querySelector("h4")?.textContent === n)?.textContent.includes(t), name, text);
+
+const scenarios = [
+  ["empty", "", async () => {}],
+  ["repository /demo/main (Linux)", "", async (ev) => { await open(ev, "/demo/main"); }],
+  ["repository C:\\demo\\main (Windows)", "", async (ev) => { await open(ev, "C:\\demo\\main"); }],
+  ["repository conflicts", "", async (ev) => { await open(ev, "/demo/conflict"); }],
+  ["error banner", "", async (ev) => { await open(ev, "/demo/errors/agent_failed"); }],
+  ["repository served by the Debian agent (WSL · Debian)", "", async (ev) => { await open(ev, "/demo/wsl"); }],
+  ["WSL note with Enable in Settings", "", async (ev) => { await open(ev, "/demo/wsl-unc"); }],
+  ["Settings opened from the note", "", async (ev) => {
+    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+    await until(ev, () => document.querySelector("#settings")?.open && document.querySelector("#wsl-list li"));
+  }],
+  ["Settings, WSL distributions listed (Windows host)", "", async (ev) => { await environments(ev); }],
+  ["tool-owned distributions shown (Managed by, disabled switch)", "", async (ev) => {
+    await environments(ev); await click(ev, "#wsl-show-tool");
+    await rowHas(ev, "docker-desktop", "Managed by Docker Desktop");
+  }],
+  ["rescanning", "", async (ev) => {
+    await environments(ev); await click(ev, "#wsl-rescan");
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.startsWith("Rescanning"));
+  }],
+  ["confirmation, distribution stopped (willStart)", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Ubuntu-24.04"); await dialog(ev);
+  }],
+  ["confirmation, distribution running (no start)", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Fedora"); await dialog(ev);
+  }],
+  ["Not checked with its hint (opening Settings only lists)", "", async (ev) => {
+    await environments(ev);
+    await rowHas(ev, "Gentoo", "Agent: Not checked · Press Rescan while it is running to check it.");
+    await rowHas(ev, "Fedora", "Agent: Not checked");
+    assert.equal(await ev(() => !!document.querySelector("[data-repair='Gentoo'], [data-repair='Fedora']")), false, "no agent button while not checked");
+  }],
+  ["after Rescan the running distribution is looked at, the stopped one is not", "", async (ev) => {
+    await environments(ev); await click(ev, "#wsl-rescan"); await rowHas(ev, "Fedora", "Agent: Not installed");
+    await rowHas(ev, "Gentoo", "Agent: Not checked");
+  }],
+  ["confirmation of Install agent", "", async (ev) => {
+    await environments(ev); await repair(ev, "kali-linux"); await dialog(ev);
+  }],
+  ["confirmation of Reinstall agent on a disabled distribution", "", async (ev) => {
+    await environments(ev); await repair(ev, "Ubuntu-24.04"); await dialog(ev);
+  }],
+  ["fresh plan after confirming", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Fedora"); await dialog(ev); await accept(ev);
+    await settled(ev); await dialog(ev);
+    await until(ev, () => document.querySelector("#enable-description").textContent.includes("is stopped"));
+  }],
+  ["enabling, agent starting", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev);
+    await rowHas(ev, "Ubuntu-24.04", "Starting");
+  }],
+  ["enabled, agent installed with its Git", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev);
+    await rowHas(ev, "Ubuntu-24.04", "Git: Found");
+  }],
+  ["Install agent on a running distribution after Rescan, installed and still off", "", async (ev) => {
+    await environments(ev); await click(ev, "#wsl-rescan"); await rowHas(ev, "Fedora", "Not installed");
+    await repair(ev, "Fedora"); await dialog(ev); await accept(ev);
+    await rowHas(ev, "Fedora", "Installed · 0.1.0");
+    assert.equal(await ev(() => document.querySelector('input[data-name="Fedora"]').checked), false, "Install agent must not enable");
+  }],
+  ["Install agent on an enabled distribution whose agent is missing", "", async (ev) => {
+    await environments(ev); await repair(ev, "kali-linux"); await dialog(ev); await accept(ev);
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("Agent installed in kali-linux"));
+    await rowHas(ev, "kali-linux", "Installed · 0.1.0");
+    assert.equal(await ev(() => document.querySelector('input[data-name="kali-linux"]').checked), true, "stays enabled");
+  }],
+  ["failed with reason", "", async (ev) => {
+    await environments(ev);
+    await rowHas(ev, "Arch", "Failed · The EvolGit agent did not answer");
+  }],
+  ["failed repair shows the error", "", async (ev) => {
+    await environments(ev); await repair(ev, "Arch"); await dialog(ev); await accept(ev);
+    await until(ev, () => document.querySelector("#settings .banner.error"));
+  }],
+  ["disabled", "", async (ev) => {
+    await environments(ev); await toggle(ev, "Debian");
+    await until(ev, () => document.querySelector("#wsl-scan-status").textContent.includes("turned off"));
+  }],
+  ["note after enabling from the note", "", async (ev) => {
+    await open(ev, "/demo/wsl-unc"); await click(ev, ".note-action");
+    await until(ev, () => document.querySelector("#wsl-list li"));
+    await toggle(ev, "Ubuntu-24.04"); await dialog(ev); await accept(ev); await settled(ev);
+    await rowHas(ev, "Ubuntu-24.04", "Git: Found");
+    await click(ev, "#close-settings");
+    await until(ev, () => document.querySelector("[data-banner]")?.textContent.includes("is now enabled"));
+  }],
+  ["Linux host", "&host=linux", async (ev) => { await environments(ev); }],
+  ["Windows without WSL (Install WSL disabled)", "&host=nowsl", async (ev) => {
+    await environments(ev);
+    await until(ev, () => document.querySelector("#wsl-missing:not([hidden])")?.textContent.includes("WSL isn't installed on this PC"));
+  }],
+  ["WSL couldn't be listed (real message, Rescan available)", "&host=listfailed", async (ev) => {
+    await environments(ev);
+    await until(ev, () => document.querySelector("#wsl-list-failed:not([hidden]) .wsl-error")?.textContent.includes("E_UNEXPECTED"));
+    assert.equal(await ev(() => document.querySelector("#wsl-rescan").hasAttribute("aria-disabled")), false);
+  }],
+  ["Windows with no distributions (Install a distribution disabled)", "&host=nodistros", async (ev) => { await environments(ev); }],
+];
+
+const rows = [];
+await inChrome(async ({ open: navigate, size, ev, call, errors }) => {
+  await size(1440, 900);
+  for (const theme of themes) {
+    for (const [label, query, run] of scenarios) {
+      if (only && !label.includes(only)) continue;
+      await navigate(page, `?theme=${theme}${query}`);
+      const { exceptionDetails } = await call("Runtime.evaluate", { expression: AXE });
+      assert.ok(!exceptionDetails, "axe-core injection failed");
+      await run(ev);
+      await ev(() => new Promise((r) => setTimeout(r, 150)));
+      const result = await ev(axeScan, false);
+      rows.push({ label, theme, ...result });
+    }
+  }
+  assert.deepEqual(errors, [], "page errors");
+});
+
+const bad = rows.filter((row) => row.violations.length);
+for (const label of new Set(rows.map((row) => row.label))) {
+  const runs = rows.filter((row) => row.label === label);
+  const violations = runs.reduce((sum, row) => sum + row.violations.length, 0);
+  const incomplete = runs.reduce((sum, row) => sum + row.incomplete.length, 0);
+  console.log(`${violations === 0 ? "ok  " : "FAIL"} ${label}: ${violations} violations in ${runs.length} themes (${incomplete} incomplete)`);
+}
+for (const row of bad) console.log(JSON.stringify(row, null, 1));
+if (process.argv.includes("--incomplete")) for (const row of rows) for (const i of row.incomplete) console.log(row.label, row.theme, i.id, i.nodes, i.targets.join(" ; "));
+const incomplete = rows.filter((row) => row.incomplete.length).map((row) => `${row.label}/${row.theme}: ${row.incomplete.map((i) => i.id).join(",")}`);
+if (incomplete.length) console.log("needs review (incomplete):", incomplete.slice(0, 12).join(" | "));
+console.log(`runs: ${rows.length} | violating runs: ${bad.length}`);
+assert.equal(bad.length, 0, "axe-core found violations");
+console.log(`PASS: axe-core found no violations in ${rows.length} scenario/theme runs`);

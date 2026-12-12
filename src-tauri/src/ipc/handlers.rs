@@ -1,29 +1,132 @@
 //! The only operations available over IPC. The core owns Git and worktree validation.
+//!
+//! A repository is served by the native `RepositoryService`, or, when its
+//! location is `\\wsl.localhost\<distro>\...` (or `\\wsl$`) of an enabled
+//! distribution, by that distribution's agent through `AgentClient`. The
+//! routing is here and not in `evolgit-core` because the client answers with
+//! wire DTOs and `evolgit-wire` already depends on the core.
 
 use std::{
     collections::HashMap,
+    ffi::OsString,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
+    time::Duration,
 };
 
-use evolgit_core::{Repository, RepositoryService};
-use evolgit_git::path::GitPath;
+use evolgit_agent_client::{AgentClient, RepositoryHandle};
+use evolgit_core::{
+    parse_input_path, route_location_on, Host, Repository, RepositoryService, Route,
+};
+use evolgit_wire::input::{check_repository_path, decode_worktree_path};
 
 use super::{
-    base64,
-    dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    dto::{EnvironmentDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
+    environments::{Environments, DEFAULT_SCAN_BUDGET},
     error::IpcError,
 };
 
-const MAX_PATH_BYTES: usize = 4096;
-const MAX_RAW_BYTES: usize = 16 * 1024;
 type RepositoryId = String;
+
+/// One long-lived agent client per enabled WSL distribution. Empty by default:
+/// without an enabled distribution every path is served natively. Distribution
+/// names compare case-insensitively, as `route_location` does. Distributions
+/// are enabled and disabled while the app runs, hence the lock.
+#[derive(Default)]
+pub struct WslAgents {
+    clients: Mutex<Vec<(String, Arc<AgentClient>)>>,
+}
+
+impl WslAgents {
+    fn clients(&self) -> MutexGuard<'_, Vec<(String, Arc<AgentClient>)>> {
+        // A plain list: a panic elsewhere cannot leave it half-updated.
+        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Enabling a distribution again replaces its client, whatever the spelling.
+    pub fn enable(&self, distro: &str, client: AgentClient) {
+        let mut clients = self.clients();
+        clients.retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
+        clients.push((distro.into(), Arc::new(client)));
+    }
+
+    /// Puts `client` in the place of `old`, if `old` is still the client of
+    /// `distro`: a distribution disabled (or enabled again) meanwhile keeps
+    /// what it has. One critical section, like `disable`.
+    pub(super) fn restart(&self, distro: &str, old: &Arc<AgentClient>, client: AgentClient) {
+        let mut clients = self.clients();
+        if let Some((_, current)) = clients
+            .iter_mut()
+            .find(|(name, current)| name.eq_ignore_ascii_case(distro) && Arc::ptr_eq(current, old))
+        {
+            *current = Arc::new(client);
+        }
+    }
+
+    /// Drops the client of `distro`, which ends its agent process once nothing
+    /// else uses it. Returns whether the distribution was enabled.
+    pub(super) fn disable(&self, distro: &str) -> bool {
+        let mut clients = self.clients();
+        let before = clients.len();
+        clients.retain(|(name, _)| !name.eq_ignore_ascii_case(distro));
+        clients.len() != before
+    }
+
+    pub(super) fn get(&self, distro: &str) -> Option<Arc<AgentClient>> {
+        self.clients()
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(distro))
+            .map(|(_, client)| Arc::clone(client))
+    }
+
+    pub(super) fn enabled(&self) -> Vec<String> {
+        self.clients()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
+/// The program that stands for `wsl.exe`, and what goes before its arguments.
+/// Tests point it at a fake.
+pub(super) struct WslProgram {
+    pub(super) program: PathBuf,
+    pub(super) prefix: Vec<OsString>,
+}
+
+/// Who serves an open repository.
+#[derive(Clone)]
+enum Entry {
+    Native(Repository),
+    /// The handle names the agent's id and the agent process that issued it.
+    Wsl {
+        distro: String,
+        client: Arc<AgentClient>,
+        remote: RepositoryHandle,
+    },
+}
 
 pub struct AppState {
     service: RepositoryService,
-    repos: Mutex<HashMap<RepositoryId, Repository>>,
+    pub(super) wsl: WslAgents,
+    pub(super) host: Host,
+    pub(super) wsl_program: WslProgram,
+    /// The agent shipped with the app, installed into a distribution on enabling.
+    pub(super) agent_bundle: Option<PathBuf>,
+    /// Detection cache, pending confirmations, enabling in progress. The set of
+    /// enabled environments lives for the app session only: there is no settings
+    /// store in this repository yet.
+    pub(super) environments: Environments,
+    /// The time a whole rescan may take, probes included.
+    pub(super) scan_budget: Duration,
+    /// Tests: how long a rescan waits right after it began, before its first
+    /// command (time that passes while the scan is not yet running).
+    #[cfg(test)]
+    pub(super) scan_entry_delay: Duration,
+    repos: Mutex<HashMap<RepositoryId, Entry>>,
     next_id: AtomicU64,
 }
 
@@ -37,39 +140,148 @@ impl AppState {
     pub fn with_service(service: RepositoryService) -> Self {
         Self {
             service,
+            wsl: WslAgents::default(),
+            host: Host::current(),
+            wsl_program: WslProgram {
+                program: "wsl.exe".into(),
+                prefix: Vec::new(),
+            },
+            agent_bundle: None,
+            environments: Environments::default(),
+            scan_budget: DEFAULT_SCAN_BUDGET,
+            #[cfg(test)]
+            scan_entry_delay: Duration::ZERO,
             repos: Mutex::default(),
             next_id: AtomicU64::new(1),
         }
     }
 
-    fn repos(&self) -> Result<MutexGuard<'_, HashMap<RepositoryId, Repository>>, IpcError> {
+    /// The host whose path rules apply; tests inject the one they are not on.
+    pub fn with_host(mut self, host: Host) -> Self {
+        self.host = host;
+        self
+    }
+
+    pub fn with_wsl_agents(mut self, wsl: WslAgents) -> Self {
+        self.wsl = wsl;
+        self
+    }
+
+    /// Runs `program prefix... --list --verbose` and the installer commands
+    /// instead of `wsl.exe`; a fake in tests.
+    pub fn with_wsl_program<I, A>(mut self, program: impl Into<PathBuf>, prefix: I) -> Self
+    where
+        I: IntoIterator<Item = A>,
+        A: Into<OsString>,
+    {
+        self.wsl_program = WslProgram {
+            program: program.into(),
+            prefix: prefix.into_iter().map(Into::into).collect(),
+        };
+        self
+    }
+
+    /// How long one `rescan_environments` may take in all (60 s by default).
+    pub fn with_scan_budget(mut self, budget: Duration) -> Self {
+        self.scan_budget = budget;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_scan_entry_delay(mut self, delay: Duration) -> Self {
+        self.scan_entry_delay = delay;
+        self
+    }
+
+    /// The agent binary that enabling a distribution installs.
+    pub fn with_agent_bundle(mut self, path: impl Into<PathBuf>) -> Self {
+        self.agent_bundle = Some(path.into());
+        self
+    }
+
+    /// Forgets the open repositories served by `distro`'s agent, except through
+    /// the client that is enabled now: their ids answer `unknown_repository` from
+    /// now on. Called when the distribution is disabled or enabled again (a new
+    /// client): a handle never outlives the client that issued it.
+    pub(super) fn revoke(&self, distro: &str) -> Result<(), IpcError> {
+        let current = self.wsl.get(distro);
+        self.repos()?.retain(|_, entry| match entry {
+            Entry::Wsl {
+                distro: served,
+                client,
+                ..
+            } if served.eq_ignore_ascii_case(distro) => current
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, client)),
+            _ => true,
+        });
+        Ok(())
+    }
+
+    fn repos(&self) -> Result<MutexGuard<'_, HashMap<RepositoryId, Entry>>, IpcError> {
         self.repos
             .lock()
             .map_err(|_| IpcError::new("internal_error", "Repository state is unavailable"))
     }
 
     // Do not hold the map lock while performing blocking Git operations.
-    fn repository(&self, id: &str) -> Result<Repository, IpcError> {
+    fn repository(&self, id: &str) -> Result<Entry, IpcError> {
         self.repos()?
             .get(id)
             .cloned()
-            .ok_or_else(unknown_repository)
+            .ok_or_else(IpcError::unknown_repository)
     }
-}
-
-fn unknown_repository() -> IpcError {
-    IpcError::new("unknown_repository", "Repository is not open")
 }
 
 pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, IpcError> {
-    if path.len() > MAX_PATH_BYTES {
-        return Err(IpcError::new(
-            "invalid_path",
-            "Repository path exceeds 4096 bytes",
-        ));
-    }
-    let repository = state.service.open_repository(&path)?;
+    check_repository_path(&path)?;
+    // A path that does not parse goes to the native service for its error.
+    let route = match parse_input_path(&path) {
+        Ok(input) => route_location_on(state.host, input.as_str(), &state.wsl.enabled())?,
+        Err(_) => Route::Native { path: path.clone() },
+    };
+    let (entry, mut dto) = match route {
+        Route::Native { .. } => {
+            let repository = state.service.open_repository(&path)?;
+            let dto = RepositoryDto::from_repository(String::new(), repository.clone());
+            (Entry::Native(repository), dto)
+        }
+        Route::Wsl { distro, linux_path } => {
+            let client = state
+                .wsl
+                .get(&distro)
+                .ok_or_else(|| IpcError::agent_failed("The WSL distribution is not enabled"))?;
+            let opened = client.open_repository(&linux_path)?;
+            let entry = Entry::Wsl {
+                distro: distro.clone(),
+                client: Arc::clone(&client),
+                remote: opened.handle,
+            };
+            let mut dto = opened.repository;
+            dto.environment = EnvironmentDto::Wsl { distro };
+            (entry, dto)
+        }
+    };
     let mut repos = state.repos()?;
+    // Disabling removes the client and then revokes under this same lock: a
+    // repository opened meanwhile must not survive it.
+    if let Entry::Wsl {
+        distro,
+        client,
+        remote,
+    } = &entry
+    {
+        let enabled = state.wsl.get(distro);
+        if !enabled.is_some_and(|current| Arc::ptr_eq(&current, client)) {
+            drop(repos);
+            // The agent still holds the repository the app will never use. Best
+            // effort, as in `close_repository`.
+            let _ = client.close_repository(remote);
+            return Err(IpcError::agent_failed(
+                "The WSL distribution was disabled or enabled again while the repository was opening; open it again",
+            ));
+        }
+    }
     let number = state
         .next_id
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |number| {
@@ -77,17 +289,22 @@ pub fn open_repository(state: &AppState, path: String) -> Result<RepositoryDto, 
         })
         .map_err(|_| IpcError::new("internal_error", "Repository IDs are exhausted"))?;
     let id = format!("r{number}");
-    repos.insert(id.clone(), repository.clone());
-    Ok(RepositoryDto::from_repository(id, repository))
+    repos.insert(id.clone(), entry);
+    dto.id = id;
+    Ok(dto)
 }
 
 pub fn list_worktrees(
     state: &AppState,
     repository_id: String,
 ) -> Result<Vec<WorktreeDto>, IpcError> {
-    let repository = state.repository(&repository_id)?;
-    let entries = state.service.list_worktrees(&repository)?;
-    Ok(entries.into_iter().map(WorktreeDto::from).collect())
+    match state.repository(&repository_id)? {
+        Entry::Native(repository) => {
+            let entries = state.service.list_worktrees(&repository)?;
+            Ok(entries.into_iter().map(WorktreeDto::from).collect())
+        }
+        Entry::Wsl { client, remote, .. } => client.list_worktrees(&remote),
+    }
 }
 
 pub fn worktree_status(
@@ -95,33 +312,24 @@ pub fn worktree_status(
     repository_id: String,
     worktree_path_raw: String,
 ) -> Result<WorktreeStatusDto, IpcError> {
-    if worktree_path_raw.len() > MAX_RAW_BYTES {
-        return Err(IpcError::new(
-            "invalid_path",
-            "Encoded worktree path exceeds 16 KiB",
-        ));
+    let path = decode_worktree_path(&worktree_path_raw)?;
+    match state.repository(&repository_id)? {
+        Entry::Native(repository) => Ok(state.service.worktree_status(&repository, &path)?.into()),
+        Entry::Wsl { client, remote, .. } => client.worktree_status(&remote, &worktree_path_raw),
     }
-    let bytes = base64::decode(&worktree_path_raw)
-        .filter(|bytes| !bytes.is_empty() && !bytes.contains(&0))
-        .ok_or_else(|| {
-            IpcError::new(
-                "invalid_path",
-                "Expected a non-empty base64 path without NUL bytes",
-            )
-        })?;
-    let repository = state.repository(&repository_id)?;
-    let status = state
-        .service
-        .worktree_status(&repository, &GitPath::from(bytes))?;
-    Ok(status.into())
 }
 
 pub fn close_repository(state: &AppState, repository_id: String) -> Result<(), IpcError> {
-    state
+    let entry = state
         .repos()?
         .remove(&repository_id)
-        .map(|_| ())
-        .ok_or_else(unknown_repository)
+        .ok_or_else(IpcError::unknown_repository)?;
+    if let Entry::Wsl { client, remote, .. } = entry {
+        // Best effort: if the agent is gone, so is its handle on the repository,
+        // and a handle of an earlier agent process never reaches the new one.
+        let _ = client.close_repository(&remote);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
