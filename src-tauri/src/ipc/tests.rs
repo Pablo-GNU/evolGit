@@ -7,21 +7,22 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(unix)]
 use evolgit_agent_client::{AgentClient, Launcher};
 use evolgit_core::{Host, RepositoryService};
 use evolgit_git::GitRunner;
 use evolgit_wire::environments::EnvironmentDto;
 
+#[cfg(not(windows))]
+use super::dto::WarningDto;
+#[cfg(unix)]
+use super::{base64, handlers::WslAgents};
 use super::{
-    base64,
-    dto::{
-        BranchHeadDto, LocationCheckDto, LocationCheckStateDto, LocationDto, OpenOutcomeDto,
-        WarningDto,
-    },
+    dto::{BranchHeadDto, LocationCheckDto, LocationCheckStateDto, LocationDto, OpenOutcomeDto},
     error::IpcError,
     handlers::{
         check_location, close_repository, list_worktrees, open_repository, recent_repositories,
-        worktree_status, AppState, WslAgents,
+        worktree_status, AppState,
     },
 };
 use crate::recent::RecentStore;
