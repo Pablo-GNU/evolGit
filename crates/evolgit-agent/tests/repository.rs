@@ -669,6 +669,152 @@ fn discard_protocol_5_previews_but_refuses_to_execute_without_proven_recovery() 
 }
 
 #[test]
+fn discard_confirmation_is_refused_for_every_scope_with_a_held_lock_on_a_linked_worktree() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = fixture();
+    let dir = &fixture.non_utf8;
+    let base: String = (1..=24).map(|n| format!("[{n:02}]\n")).collect();
+    fs::write(dir.join("a.txt"), &base).unwrap();
+    fs::write(dir.join("keep.txt"), b"original\n").unwrap();
+    git(dir, &["add", "a.txt", "keep.txt"]);
+    git(dir, &["commit", "-m", "discard base"]);
+    let staged = base.replace("[02]", "top edit");
+    fs::write(dir.join("a.txt"), &staged).unwrap();
+    fs::write(dir.join("keep.txt"), b"staged only\n").unwrap();
+    fs::write(dir.join("new.txt"), b"staged new\n").unwrap();
+    git(dir, &["add", "a.txt", "keep.txt", "new.txt"]);
+    fs::write(dir.join("a.txt"), staged.replace("[22]", "bottom edit")).unwrap();
+    fs::remove_file(dir.join("tracked.txt")).unwrap();
+    fs::write(dir.join("-untracked new.txt"), b"untracked\n").unwrap();
+
+    let git_dir = git_raw(dir, &["rev-parse".as_ref(), "--absolute-git-dir".as_ref()]).stdout;
+    let git_dir = Path::new(OsStr::from_bytes(git_dir.strip_suffix(b"\n").unwrap()));
+    let state = || {
+        let files = [
+            dir.join("a.txt"),
+            dir.join("keep.txt"),
+            dir.join("new.txt"),
+            dir.join("-untracked new.txt"),
+            fixture.main.join("tracked.txt"),
+            fixture.main.join(".git/index"),
+            git_dir.join("index"),
+        ];
+        assert!(!dir.join("tracked.txt").try_exists().unwrap());
+        files.map(|path| (fs::read(&path).unwrap(), fs::metadata(path).unwrap().mode()))
+    };
+    let before = state();
+    let mut agent = Agent::spawn();
+    let opened = agent.result("open_repository", json!({"path": path_str(&fixture.main)}));
+    let target = json!({
+        "repositoryId": opened["id"], "worktreePathRaw": base64::encode(dir.as_os_str().as_bytes()),
+    });
+    let request = |scope: Value| {
+        let mut params = target.clone();
+        params["selection"] = json!({"scope": scope});
+        params
+    };
+    let file = request(json!({"kind": "file", "pathRaw": base64::encode(b"a.txt")}));
+    let file_preview = agent.result("worktree_discard_preview", file.clone());
+    let contract = fixture_json("worktree-discard.json");
+    let restore_args = &contract["preview"]["steps"][0]["args"];
+    assert_eq!(
+        file_preview["steps"],
+        json!([{
+            "action": "restoreHead", "args": restore_args,
+            "paths": [{"display": "a.txt", "raw": base64::encode(b"a.txt")}],
+        }])
+    );
+
+    let mut bulk = request(json!({"kind": "all"}));
+    let excluded = agent.result("worktree_discard_preview", bulk.clone());
+    assert_eq!(excluded["excludedNewFiles"].as_array().unwrap().len(), 2);
+    assert_eq!(excluded["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(excluded["steps"][0]["args"], *restore_args);
+    bulk["selection"]["deleteNewFiles"] = json!(true);
+    let bulk_preview = agent.result("worktree_discard_preview", bulk.clone());
+    let actions: Vec<_> = bulk_preview["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        ["restoreHead", "deleteStagedNew", "deleteUntracked"]
+    );
+
+    let hunk = |agent: &mut Agent, path: &[u8], side: &str| {
+        let mut params = target.clone();
+        params["side"] = json!(side);
+        params["pathRaw"] = json!(base64::encode(path));
+        let diff = agent.result("worktree_diff", params);
+        request(json!({
+            "kind": "hunk", "index": 0, "side": side, "pathRaw": base64::encode(path),
+            "review": diff["hunkReview"].as_str().unwrap(),
+        }))
+    };
+    let unstaged = hunk(&mut agent, b"a.txt", "unstaged");
+    let unstaged_preview = agent.result("worktree_discard_preview", unstaged.clone());
+    assert_eq!(unstaged_preview["steps"].as_array().unwrap().len(), 1);
+    let step = &unstaged_preview["steps"][0];
+    assert_eq!(step["args"], contract["hunkPreview"]["steps"][0]["args"]);
+    let patch = git_raw(
+        dir,
+        &[
+            "diff".as_ref(),
+            "--full-index".as_ref(),
+            "--".as_ref(),
+            "a.txt".as_ref(),
+        ],
+    );
+    assert_eq!(step["patch"].as_str().unwrap().as_bytes(), patch.stdout);
+    let staged = hunk(&mut agent, b"keep.txt", "staged");
+    let staged_preview = agent.result("worktree_discard_preview", staged.clone());
+    assert_eq!(staged_preview["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        staged_preview["steps"][0]["args"],
+        json!([
+            "-c",
+            "apply.ignoreWhitespace=no",
+            "apply",
+            "-R",
+            "--index",
+            "--whitespace=nowarn",
+            "-"
+        ])
+    );
+    let partial = hunk(&mut agent, b"a.txt", "staged");
+    assert_stable_error(
+        &agent.error("worktree_discard_preview", partial),
+        "invalid_path",
+    );
+
+    let lock = git_dir.join("index.lock");
+    fs::write(&lock, b"external writer").unwrap();
+    for (mut params, review) in [
+        (file.clone(), &file_preview["review"]),
+        (bulk, &bulk_preview["review"]),
+        (unstaged, &unstaged_preview["review"]),
+        (staged, &staged_preview["review"]),
+        (file, &json!("forged")),
+    ] {
+        params["review"] = json!(review.as_str().unwrap());
+        params["operationId"] = json!("discard-action");
+        // Agent::error also rejects any notifications, including worktree_discard/event.
+        let error = agent.error("worktree_discard", params);
+        assert_stable_error(&error, "discard_unavailable");
+        assert_eq!(
+            error["message"],
+            contract["preview"]["recoveryUnavailableReason"]
+        );
+        assert_eq!(state(), before);
+        assert_eq!(fs::read(&lock).unwrap(), b"external writer");
+    }
+    assert_eq!(agent.finish().code(), Some(0));
+}
+
+#[test]
 fn control_bytes_at_the_raw_diff_limit_fit_the_agent_response() {
     const RAW_LIMIT: usize = 1024 * 1024;
     let fixture = fixture();
