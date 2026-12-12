@@ -157,6 +157,52 @@ fn staged_and_unstaged_patches_use_their_own_baselines_and_keep_exact_hunks() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn patch_read_and_exact_side_review_do_not_spawn_hash_object() {
+    use common::write_executable;
+    use evolgit_git::GitRunner;
+
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let wrapper = temp.path().join("git-without-hash-object");
+    write_executable(
+        &wrapper,
+        "case \" $* \" in *' hash-object '*) printf '%s\\n' 'hash-object unavailable' >&2; exit 1;; esac\nexec git \"$@\"",
+    );
+    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
+    let repo = service.open_repository(dir.to_str().unwrap()).unwrap();
+    let name = GitPath::from("tracked.txt");
+    let file = dir.join("tracked.txt");
+    let index = dir.join(".git/index");
+    fs::write(&file, b"dirty\n").unwrap();
+    let read = |side| {
+        let before = fs::read(&index).unwrap();
+        let diff = service
+            .worktree_diff(&repo, &repo.root, side, &name)
+            .unwrap();
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(fs::read(&file).unwrap(), b"dirty\n");
+        assert!(diff.hunk_review.is_some());
+        assert_eq!(diff.path, name);
+        assert_eq!(diff.side, side);
+        diff
+    };
+    let unstaged = read(DiffSide::Unstaged);
+    let DiffContent::Patch { header, hunks } = &unstaged.content else {
+        panic!("expected an exact patch, got {:?}", unstaged.content);
+    };
+    assert!(header.ends_with("\n--- a/tracked.txt\n+++ b/tracked.txt\n"));
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].text, "@@ -1 +1 @@\n-base\n+dirty\n");
+    assert_eq!(read(DiffSide::Unstaged), unstaged);
+
+    git(&dir, &["add", "tracked.txt"]);
+    let staged = read(DiffSide::Staged);
+    assert_eq!(staged.content, unstaged.content);
+    assert_ne!(staged.hunk_review, unstaged.hunk_review);
+}
+
 #[test]
 fn separated_hunks_keep_exact_ranges_and_text_even_with_inter_hunk_context_configured() {
     let temp = TempDir::new();

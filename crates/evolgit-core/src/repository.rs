@@ -383,9 +383,9 @@ impl RepositoryService {
 
     fn begin_write(&self, repo: &Repository) -> Result<ActiveWrite, CoreError> {
         let common = native_git_path(&repo.common_dir)?;
-        let common = fs::canonicalize(&common).map_err(|error| CoreError::InvalidPath {
-            reason: format!("{}: {error}", common.display()),
-        })?;
+        // Prefer a key aliases share, but do not refuse a Git-valid checkout
+        // just because the host cannot canonicalize its common directory.
+        let common = fs::canonicalize(&common).unwrap_or(common);
         ActiveWrite::begin(common).ok_or(CoreError::WriteBusy)
     }
 

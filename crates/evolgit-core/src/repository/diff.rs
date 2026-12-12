@@ -2,8 +2,10 @@
 
 use std::{
     fs::{self, File},
+    hash::{BuildHasher, RandomState},
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
 
 use evolgit_git::{
@@ -31,8 +33,9 @@ pub struct WorktreeDiff {
     /// Only present when this side of status is itself a rename or copy.
     pub original_path: Option<GitPath>,
     pub content: DiffContent,
-    /// A compact exact-patch review for this worktree, path and side. Absent
-    /// when a hunk would also change a path or mode or is not available.
+    /// A compact exact-patch review for this worktree, path and side, valid in
+    /// this process. Absent when a hunk would also change a path or mode or is
+    /// not available.
     pub hunk_review: Option<String>,
 }
 
@@ -119,7 +122,13 @@ impl RepositoryService {
                 for hunk in hunks {
                     input.extend_from_slice(hunk.text.as_bytes());
                 }
-                Some(self.runner.patch_review_key(&dir, input)?)
+                // Reviews are only usable alongside a snapshot in the same
+                // process. Use a keyed, 128-bit fingerprint of the exact input,
+                // without relying on a subprocess or the repo's object format.
+                static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+                let first = HASHER.hash_one((0u8, input.as_slice()));
+                let second = HASHER.hash_one((1u8, input.as_slice()));
+                Some(format!("{first:016x}{second:016x}"))
             }
             _ => None,
         };

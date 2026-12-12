@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{git, linked, TempDir};
+use common::{git, linked, write_executable, TempDir};
 use evolgit_core::{CommitEvent, CommitResult, CoreError, Repository, RepositoryService};
 use evolgit_git::{
     path::GitPath, CancelToken, CoAuthor, CommitMode, CommitPlan, GitCapabilities, GitRunner,
@@ -14,9 +14,8 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    os::unix::{ffi::OsStringExt, fs::PermissionsExt},
+    os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
-    process::Command,
     sync::Once,
     thread,
     time::Duration,
@@ -41,33 +40,6 @@ fn isolate_git_config() {
         env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
     });
-}
-
-/// Writes an executable shell script and returns only once the kernel accepts
-/// exec'ing it. A fork in another test thread can hold the write fd open until
-/// its own exec, and exec then fails with ETXTBSY. The script exits at once when
-/// `EVOLGIT_WARMUP` is set; it is run that way until the exec succeeds, which
-/// proves no writer is left, and nothing opens it for writing afterwards.
-fn write_executable(path: &Path, body: &str) {
-    let mut staging = path.as_os_str().to_owned();
-    staging.push(".staging");
-    let staging = PathBuf::from(staging);
-    let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
-    fs::write(&staging, script).unwrap();
-    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::rename(&staging, path).unwrap();
-    for _ in 0..400 {
-        let mut command = Command::new(path);
-        Command::env(&mut command, "EVOLGIT_WARMUP", "1");
-        match command.status() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Ok(_) => return,
-            Err(error) => panic!("run {path:?}: {error}"),
-        }
-    }
-    panic!("{path:?} is still busy for writing after 10 s");
 }
 
 fn text(path: &Path) -> &str {
@@ -470,6 +442,54 @@ fn a_successful_commit_returns_the_new_head_and_records_the_message() {
         String::from_utf8(git(&fixture.repo, &["log", "-1", "--format=%an <%ae>%n%B"])).unwrap(),
         "Example User <user@example.invalid>\nadded new\n\nwith a body\n\n"
     );
+}
+
+#[test]
+fn a_commit_uses_the_reported_common_dir_if_it_cannot_be_canonicalized() {
+    let fixture = Fixture::new();
+    fixture.stage("new.txt", "new\n");
+    let before = fixture.head();
+    let unresolved = fixture.marker("unresolvable-git-dir");
+    assert!(unresolved.canonicalize().is_err());
+    let wrapper = fixture.marker("git-with-unresolvable-dir");
+    // Simulate Git reporting a directory spelling the host cannot canonicalize.
+    // The delegated commit itself still runs against the real checkout.
+    write_executable(
+        &wrapper,
+        &format!(
+            "case \"$*\" in *' rev-parse --path-format=absolute --git-dir'|*' rev-parse --path-format=absolute --git-common-dir') printf '%s\\n' '{}'; exit 0;; esac\nexec git \"$@\"",
+            unresolved.display()
+        ),
+    );
+    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
+    let repo = service.open_repository(text(&fixture.repo)).unwrap();
+    assert_eq!(repo.common_dir, GitPath::from(text(&unresolved)));
+    let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let report = service
+        .commit(
+            &repo,
+            &repo.root,
+            &plan("fallback"),
+            &snapshot,
+            &CancelToken::new(),
+            |_| {},
+        )
+        .unwrap();
+    let after = fixture.head();
+    assert_ne!(before, after);
+    assert_eq!(
+        report.result,
+        CommitResult::Committed {
+            head: Ok(Some(after)),
+            cancel_incomplete: false
+        }
+    );
+    assert_eq!(
+        git(&fixture.repo, &["log", "-1", "--format=%s"]),
+        b"fallback\n"
+    );
+    assert_eq!(git(&fixture.repo, &["show", "HEAD:new.txt"]), b"new\n");
+    assert_eq!(fs::read(fixture.repo.join("new.txt")).unwrap(), b"new\n");
 }
 
 #[test]

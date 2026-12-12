@@ -92,6 +92,37 @@ pub fn git_output(cwd: &Path, args: &[&str]) -> Output {
         .unwrap_or_else(|error| panic!("run git {args:?}: {error}"))
 }
 
+/// Writes an executable shell script and returns only once the kernel accepts
+/// exec'ing it. A fork in another test thread can hold the write fd open until
+/// its own exec, and exec then fails with ETXTBSY. The script exits at once when
+/// `EVOLGIT_WARMUP` is set; it is run that way until the exec succeeds, which
+/// proves no writer is left, and nothing opens it for writing afterwards.
+#[cfg(unix)]
+#[allow(dead_code, clippy::unwrap_used)] // Shared by tests that drive a Git wrapper.
+pub fn write_executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".staging");
+    let staging = PathBuf::from(staging);
+    let script = format!("#!/bin/sh\n[ -z \"$EVOLGIT_WARMUP\" ] || exit 0\n{body}\n");
+    fs::write(&staging, script).unwrap();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&staging, path).unwrap();
+    for _ in 0..400 {
+        let mut command = Command::new(path);
+        command.env("EVOLGIT_WARMUP", "1");
+        match command.status() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(_) => return,
+            Err(error) => panic!("run {path:?}: {error}"),
+        }
+    }
+    panic!("{path:?} is still busy for writing after 10 s");
+}
+
 pub fn linked(repo: &Path, branch: &str) -> PathBuf {
     let path = format!("../{branch} repo");
     git(repo, &["worktree", "add", "-b", branch, &path]);

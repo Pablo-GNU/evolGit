@@ -4,11 +4,11 @@ mod common;
 
 use std::{fs, path::Path};
 
-use common::{git, linked, TempDir};
+use common::{git, git_output, linked, TempDir};
 use evolgit_core::{
     CoreError, DiffContent, DiffSide, Repository, RepositoryService, StageDirection, StageScope,
 };
-use evolgit_git::{path::GitPath, CancelToken, CommitPlan};
+use evolgit_git::{path::GitPath, status::ChangeKind, CancelToken, CommitPlan};
 
 fn index(dir: &Path) -> Vec<u8> {
     git(dir, &["ls-files", "--stage", "-z"])
@@ -104,6 +104,297 @@ fn all_and_literal_file_actions_refresh_only_the_selected_index() {
     assert_eq!(status.unstaged.len(), 1);
     assert_eq!(status.untracked.len(), 2);
     assert_eq!(index(&topic), before_topic);
+}
+
+#[test]
+fn unstaging_one_file_on_an_unborn_branch_preserves_the_other_staged_file() {
+    unstage_on_an_unborn_branch(StageScope::File(GitPath::from("new[1].txt")));
+}
+
+#[test]
+fn unstaging_all_on_an_unborn_branch_clears_the_index() {
+    unstage_on_an_unborn_branch(StageScope::All);
+}
+
+fn unstage_on_an_unborn_branch(scope: StageScope) {
+    let temp = TempDir::new();
+    let dir = temp.path();
+    git(dir, &["init", "--template=", "-b", "main"]);
+    git(dir, &["config", "core.autocrlf", "false"]);
+    let file = GitPath::from("new[1].txt");
+    let other = GitPath::from("new1.txt");
+    fs::write(dir.join("new[1].txt"), b"staged content\n").unwrap();
+    fs::write(dir.join("new1.txt"), b"also staged\n").unwrap();
+    let service = RepositoryService::new();
+    let repo = open(&service, dir);
+    let act = |direction, scope| {
+        let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+        let status = service
+            .worktree_stage(&repo, &repo.root, direction, scope, &snapshot, |_, _| {
+                panic!("the index was not locked")
+            })
+            .unwrap();
+        assert_eq!(status, service.worktree_status(&repo, &repo.root).unwrap());
+        assert!(status.branch.oid.is_none());
+        status.groups
+    };
+    assert_eq!(act(StageDirection::Stage, &StageScope::All).staged.len(), 2);
+    // Neither HEAD nor the checkout has the selected index blob.
+    fs::write(dir.join("new[1].txt"), b"working content\n").unwrap();
+    let after = act(StageDirection::Unstage, &scope);
+    if scope == StageScope::All {
+        assert!(after.staged.is_empty());
+        assert_eq!(after.untracked, vec![other, file]);
+        assert!(index(dir).is_empty());
+    } else {
+        assert_eq!(after.staged.len(), 1);
+        assert_eq!(after.staged[0].path, other);
+        assert_eq!(after.untracked, vec![file]);
+        assert_eq!(git(dir, &["show", ":new1.txt"]), b"also staged\n");
+    }
+    assert!(after.unstaged.is_empty());
+    assert_eq!(
+        fs::read(dir.join("new[1].txt")).unwrap(),
+        b"working content\n"
+    );
+    assert_eq!(fs::read(dir.join("new1.txt")).unwrap(), b"also staged\n");
+}
+
+#[test]
+fn file_actions_move_both_paths_of_a_reviewed_rename_and_no_other_path() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let before = index(&dir);
+    fs::rename(dir.join("tracked.txt"), dir.join("renamed[1].txt")).unwrap();
+    fs::write(dir.join("renamed1.txt"), b"not selected\n").unwrap();
+    // Intent-to-add lets porcelain report the worktree rename as a pair.
+    git(
+        &dir,
+        &["--literal-pathspecs", "add", "-N", "--", "renamed[1].txt"],
+    );
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let name = GitPath::from("renamed[1].txt");
+    let original = GitPath::from("tracked.txt");
+    let sibling = GitPath::from("renamed1.txt");
+    let scope = StageScope::File(name.clone());
+    let assert_rename = |changes: &[evolgit_git::status::FileChange]| {
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].kind, ChangeKind::Renamed);
+        assert_eq!(changes[0].path, name);
+        assert_eq!(changes[0].original_path.as_ref(), Some(&original));
+    };
+    let apply = |direction| {
+        let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+        let status = service
+            .worktree_stage(&repo, &repo.root, direction, &scope, &snapshot, |_, _| {
+                panic!("the index was not locked")
+            })
+            .unwrap();
+        assert_eq!(status, service.worktree_status(&repo, &repo.root).unwrap());
+        assert!(!dir.join("tracked.txt").exists());
+        assert_eq!(fs::read(dir.join("renamed[1].txt")).unwrap(), b"base\n");
+        assert_eq!(
+            fs::read(dir.join("renamed1.txt")).unwrap(),
+            b"not selected\n"
+        );
+        status.groups
+    };
+    assert_rename(
+        &service
+            .worktree_status(&repo, &repo.root)
+            .unwrap()
+            .groups
+            .unstaged,
+    );
+    let staged = apply(StageDirection::Stage);
+    assert_rename(&staged.staged);
+    assert!(staged.unstaged.is_empty());
+    assert_eq!(staged.untracked, vec![sibling.clone()]);
+    assert_eq!(git(&dir, &["ls-files", "-z"]), b"renamed[1].txt\0");
+    assert_eq!(git(&dir, &["show", ":renamed[1].txt"]), b"base\n");
+    let unstaged = apply(StageDirection::Unstage);
+    assert!(unstaged.staged.is_empty());
+    assert_eq!(unstaged.unstaged.len(), 1);
+    assert_eq!(unstaged.unstaged[0].path, original);
+    assert_eq!(unstaged.unstaged[0].kind, ChangeKind::Deleted);
+    assert_eq!(unstaged.untracked, vec![sibling, name]);
+    assert_eq!(index(&dir), before);
+}
+
+#[test]
+fn conflicted_and_untracked_files_are_stage_only_and_clean_files_are_refused() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    fs::write(dir.join("clean.txt"), b"unchanged\n").unwrap();
+    git(&dir, &["add", "clean.txt"]);
+    git(&dir, &["commit", "-m", "clean file"]);
+    git(&dir, &["switch", "-c", "side"]);
+    fs::write(dir.join("tracked.txt"), b"side\n").unwrap();
+    git(&dir, &["commit", "-am", "side change"]);
+    git(&dir, &["switch", "main"]);
+    fs::write(dir.join("tracked.txt"), b"main\n").unwrap();
+    git(&dir, &["commit", "-am", "main change"]);
+    let merge = git_output(&dir, &["merge", "side"]);
+    assert_eq!(merge.status.code(), Some(1));
+    fs::write(dir.join("tracked.txt"), b"resolved\n").unwrap();
+    fs::write(dir.join("untracked.txt"), b"new\n").unwrap();
+    let index_file = dir.join(".git/index");
+    let before = fs::read(&index_file).unwrap();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let apply = |direction, path: &str| {
+        let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+        service.worktree_stage(
+            &repo,
+            &repo.root,
+            direction,
+            &StageScope::File(GitPath::from(path)),
+            &snapshot,
+            |_, _| panic!("the index was not locked"),
+        )
+    };
+    let status = service.worktree_status(&repo, &repo.root).unwrap();
+    assert_eq!(status.groups.conflicted.len(), 1);
+    assert_eq!(
+        status.groups.conflicted[0].path,
+        GitPath::from("tracked.txt")
+    );
+    assert_eq!(
+        status.groups.untracked,
+        vec![GitPath::from("untracked.txt")]
+    );
+    for (direction, path) in [
+        (StageDirection::Unstage, "tracked.txt"),
+        (StageDirection::Unstage, "untracked.txt"),
+        (StageDirection::Stage, "clean.txt"),
+        (StageDirection::Unstage, "clean.txt"),
+    ] {
+        assert_eq!(
+            apply(direction, path).unwrap_err(),
+            CoreError::InvalidPath {
+                reason: "Path is not a change on the requested side of this worktree".into(),
+            }
+        );
+        assert_eq!(fs::read(&index_file).unwrap(), before);
+        assert_eq!(service.worktree_status(&repo, &repo.root).unwrap(), status);
+        assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"resolved\n");
+        assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"new\n");
+        assert_eq!(fs::read(dir.join("clean.txt")).unwrap(), b"unchanged\n");
+    }
+    let resolved = apply(StageDirection::Stage, "tracked.txt").unwrap();
+    assert_eq!(
+        resolved,
+        service.worktree_status(&repo, &repo.root).unwrap()
+    );
+    assert!(resolved.groups.conflicted.is_empty());
+    assert_eq!(resolved.groups.staged.len(), 1);
+    assert_eq!(resolved.groups.staged[0].path, GitPath::from("tracked.txt"));
+    assert_eq!(resolved.groups.untracked, status.groups.untracked);
+    assert_eq!(indexed_file(&dir), b"resolved\n");
+    assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"resolved\n");
+    assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"new\n");
+    assert_eq!(fs::read(dir.join("clean.txt")).unwrap(), b"unchanged\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn write_time_index_lock_is_reported_for_path_and_hunk_actions() {
+    use common::write_executable;
+    use evolgit_git::GitRunner;
+
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let file = dir.join("tracked.txt");
+    fs::write(&file, b"staged\n").unwrap();
+    git(&dir, &["add", "tracked.txt"]);
+    fs::write(&file, b"dirty\n").unwrap();
+    let lock = dir.join(".git/index.lock");
+    let wrapper = temp.path().join("git-with-late-lock");
+    write_executable(
+        &wrapper,
+        &format!(
+            "case \" $* \" in *' add '*|*' restore '*|*' apply '*) printf '%s' 'late writer' > '{}';; esac\nexec git \"$@\"",
+            lock.display(),
+        ),
+    );
+    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
+    let repo = open(&service, &dir);
+    let path = GitPath::from("tracked.txt");
+    let review = service
+        .worktree_diff(&repo, &repo.root, DiffSide::Staged, &path)
+        .unwrap()
+        .hunk_review
+        .unwrap();
+    let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let index_file = dir.join(".git/index");
+    let before = fs::read(&index_file).unwrap();
+    let lock = lock
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .join("index.lock");
+    for (direction, scope, earlier_lock) in [
+        (StageDirection::Stage, StageScope::All, false),
+        (
+            StageDirection::Unstage,
+            StageScope::File(path.clone()),
+            true,
+        ),
+        (
+            StageDirection::Unstage,
+            StageScope::Hunk {
+                path,
+                index: 0,
+                review,
+            },
+            false,
+        ),
+    ] {
+        if earlier_lock {
+            fs::write(&lock, b"first writer").unwrap();
+        }
+        let mut attempts = Vec::new();
+        let error = service
+            .worktree_stage(
+                &repo,
+                &repo.root,
+                direction,
+                &scope,
+                &snapshot,
+                |attempt, path| {
+                    assert_eq!(path, lock);
+                    attempts.push((attempt.attempt, attempt.max));
+                    let content = fs::read(path).unwrap();
+                    if earlier_lock && attempt.attempt == 1 {
+                        assert_eq!(content, b"first writer");
+                        fs::remove_file(path).unwrap();
+                    } else {
+                        assert_eq!(content, b"late writer");
+                    }
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            CoreError::IndexLocked {
+                lock_path: lock.clone()
+            }
+        );
+        assert_eq!(error.code(), "index_locked");
+        assert_eq!(error.to_string(), format!("Another Git process holds the index lock {}. EvolGit does not remove it; wait for that process to finish, then retry", lock.display()));
+        let expected = if earlier_lock {
+            &[(1, 5), (2, 5)][..]
+        } else {
+            &[(1, 5)][..]
+        };
+        assert_eq!(attempts, expected);
+        assert_eq!(fs::read(&lock).unwrap(), b"late writer");
+        assert_eq!(fs::read(&index_file).unwrap(), before);
+        assert_eq!(fs::read(&file).unwrap(), b"dirty\n");
+        fs::remove_file(&lock).unwrap();
+    }
 }
 
 #[test]

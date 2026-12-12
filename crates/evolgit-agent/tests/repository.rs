@@ -508,16 +508,33 @@ fn stage_actions_and_refusals_return_the_index_of_the_selected_worktree() {
     };
     let all = json!({"kind": "all"});
     let file = json!({"kind": "file", "pathRaw": base64::encode(b"untracked")});
+    let expired = snapshot(&mut agent);
     let token = snapshot(&mut agent);
     let hunk = review(&mut agent, "unstaged", 0);
     let mut cross_repo = request("stage", hunk.clone(), token.clone());
     cross_repo["repositoryId"] = other["id"].clone();
     cross_repo["worktreePathRaw"] = other["root"]["raw"].clone();
-    let error = agent.error("worktree_stage", cross_repo);
-    assert_eq!(error["code"], -32000);
-    assert_eq!(error["data"]["code"], "stale_snapshot");
-    assert_eq!(error["message"], "The selected changes no longer match; refresh and review them again before staging or unstaging");
-    assert_eq!(fs::read(&index_file).unwrap(), before_bytes);
+    for unknown in [
+        request("stage", all.clone(), json!("forged")),
+        request("stage", all.clone(), expired),
+        cross_repo,
+    ] {
+        let (response, events) = agent.call_with_events("worktree_stage", unknown);
+        assert!(response.get("result").is_none());
+        assert_eq!(
+            response["error"],
+            json!({
+                "code": -32000,
+                "data": {"code": "stale_snapshot"},
+                "message": "The selected changes were not reviewed in this session or have been replaced; review them again before staging or unstaging",
+            })
+        );
+        assert!(events.is_empty());
+        assert_eq!(fs::read(&index_file).unwrap(), before_bytes);
+        assert_eq!(read_index(&foreign), foreign_before);
+        assert_eq!(fs::read(dir.join(name)).unwrap(), both.as_bytes());
+        assert_eq!(fs::read(dir.join("untracked")).unwrap(), b"new\n");
+    }
 
     let changed = both.replace("first", "changed since review");
     fs::write(dir.join(name), &changed).unwrap();

@@ -6,7 +6,7 @@ pub use evolgit_git::runner::StageDirection;
 use evolgit_git::{
     path::GitPath,
     status::{ChangeKind, StatusGroups},
-    CancelToken,
+    CancelToken, GitError,
 };
 
 use super::{
@@ -52,12 +52,16 @@ impl RepositoryService {
         let dir = native_git_path(worktree)?;
         let _write = self.begin_write(repo)?;
         let lock_path = self.index_lock_path(&dir)?;
+        let mut next_attempt = 1;
         // Staging is a synchronous action with no cancellation entry point.
         if wait_for_index_lock_with(
             &lock_path,
             &INDEX_LOCK_BACKOFF,
             &CancelToken::new(),
-            |attempt| on_lock(attempt, &lock_path),
+            |attempt| {
+                next_attempt = attempt.attempt + 1;
+                on_lock(attempt, &lock_path);
+            },
         ) == LockWait::Held
         {
             return Err(CoreError::IndexLocked { lock_path });
@@ -88,15 +92,21 @@ impl RepositoryService {
             }
         }
 
-        match scope {
-            StageScope::All => self.runner.stage_paths(&dir, direction, None, None)?,
+        let unborn = report.branch.oid.is_none();
+        let write = match scope {
+            StageScope::All => self.runner.stage_paths(&dir, direction, None, None, unborn),
             StageScope::File(path) => {
                 let relative = relative_path(path)?;
                 let original = file_source(&groups, direction, path)?
                     .map(relative_path)
                     .transpose()?;
-                self.runner
-                    .stage_paths(&dir, direction, Some(&relative), original.as_deref())?;
+                self.runner.stage_paths(
+                    &dir,
+                    direction,
+                    Some(&relative),
+                    original.as_deref(),
+                    unborn,
+                )
             }
             StageScope::Hunk {
                 path,
@@ -125,14 +135,50 @@ impl RepositoryService {
                 }
                 let hunk = hunks.get(*index).ok_or(CoreError::StaleStageReview)?;
                 let patch = [header.as_bytes(), hunk.text.as_bytes()].concat();
-                self.runner.apply_index_hunk(&dir, direction, patch)?;
+                self.runner.apply_index_hunk(&dir, direction, patch)
             }
-        }
+        };
+        write.map_err(|error| {
+            if index_lock_collision(&error, &lock_path) {
+                // A free preflight leaves at least one attempt. Report the
+                // failed Git acquisition without replaying the reviewed write.
+                on_lock(
+                    LockAttempt {
+                        attempt: next_attempt,
+                        max: INDEX_LOCK_BACKOFF.len() as u32 + 1,
+                    },
+                    &lock_path,
+                );
+                CoreError::IndexLocked { lock_path }
+            } else {
+                error.into()
+            }
+        })?;
         let refreshed = self
             .status_report(&dir)
             .map_err(|cause| CoreError::IndexRefreshFailed(Box::new(cause)))?;
         Ok(WorktreeStatus::from_report(refreshed, entry))
     }
+}
+
+// Git can lose the race for the index lock after our wait. Match its C-locale
+// diagnostic for this index, not just "File exists" or the lock's presence
+// (the other writer can release it before we handle the result).
+fn index_lock_collision(error: &GitError, lock_path: &Path) -> bool {
+    let GitError::CommandFailed { stderr, .. } = error else {
+        return false;
+    };
+    let path = lock_path.to_string_lossy();
+    let path = if cfg!(windows) {
+        path.replace('\\', "/").into()
+    } else {
+        path
+    };
+    let message = format!("Unable to create '{path}': File exists.");
+    ["fatal: ", "error: "].into_iter().any(|prefix| {
+        let line = format!("{prefix}{message}");
+        stderr.starts_with(&line) || stderr.contains(&format!("\n{line}"))
+    })
 }
 
 /// A rename is one file action on both paths. A copy changes only the

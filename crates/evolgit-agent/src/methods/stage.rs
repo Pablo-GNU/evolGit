@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use evolgit_core::CoreError;
 use evolgit_wire::{
     dto::WorktreeStatusDto,
+    error::IpcError,
     input::decode_worktree_path,
     stage::{
         StageDirectionDto, StageEventNotificationDto, StageLockDto, StageScopeDto,
@@ -54,7 +54,12 @@ impl RepositoryMethods {
         let snapshot = self
             .commits
             .snapshot(&snapshot_token, &repository_id, &worktree)
-            .ok_or_else(|| RpcError::from_core(&CoreError::StaleStageReview))?;
+            .ok_or_else(|| {
+                RpcError::from_ipc(&IpcError::new(
+                    "stale_snapshot",
+                    "The selected changes were not reviewed in this session or have been replaced; review them again before staging or unstaging",
+                ))
+            })?;
         let service = Arc::clone(&self.service);
         Ok(Box::new(move |notify| {
             let status = service
