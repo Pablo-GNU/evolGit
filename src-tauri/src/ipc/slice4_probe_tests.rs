@@ -8,7 +8,8 @@
 
 use std::{
     fs,
-    net::{SocketAddr, TcpListener, TcpStream},
+    io::Read,
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -30,6 +31,7 @@ use super::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Every path and file under `root`, with the bytes of each file, in one sorted
 /// list: two manifests are equal only when nothing was added, removed or rewritten.
@@ -88,6 +90,17 @@ fn ssh_keygen_finds(host: &str, known_hosts: &Path) -> bool {
     }
 }
 
+// Keep the daemon in its own group for normal Drop. On abrupt test exit, the
+// test's end of the pipe closes and the watchdog kills that same group, including
+// the per-connection workers. Exec keeps the daemon's PID equal to the group ID.
+// Save stdin on fd 3 because a background shell may get /dev/null as stdin.
+const DAEMON_WATCHDOG: &str = r#"
+exec 3<&0
+(read -r unused <&3; kill -s KILL 0) &
+exec 3<&-
+exec "$@" </dev/null
+"#;
+
 /// A `git daemon` serving `base` on a free loopback port, stopped however the probe
 /// ends, a panic included: `Drop` stops the daemon and its workers.
 struct Daemon {
@@ -106,7 +119,9 @@ impl Daemon {
             .local_addr()
             .unwrap()
             .port();
-        let mut child = Command::new(program)
+        let mut child = Command::new("sh")
+            .args(["-c", DAEMON_WATCHDOG, "git-daemon-watchdog"])
+            .arg(program)
             .process_group(0)
             .args([
                 "--export-all",
@@ -117,15 +132,15 @@ impl Daemon {
             ])
             // Nothing here reads the daemon's output, and nothing it writes may
             // keep a reader of this test's pipes waiting for end of file.
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + DAEMON_READY_TIMEOUT;
         loop {
-            if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+            if daemon_ready(&address, deadline) {
                 return Some(Self { child, port });
             }
             match child.try_wait() {
@@ -141,6 +156,20 @@ impl Daemon {
             }
         }
     }
+}
+
+// Finish the probe connection before taking any worker PID snapshot. EOF
+// confirms the server side has closed its socket, so a not-yet-exec'd probe
+// worker cannot appear after the held connection is opened.
+fn daemon_ready(address: &SocketAddr, deadline: Instant) -> bool {
+    let Ok(mut probe) = TcpStream::connect_timeout(address, Duration::from_millis(200)) else {
+        return false;
+    };
+    let time_left = deadline.saturating_duration_since(Instant::now());
+    !time_left.is_zero()
+        && probe.shutdown(Shutdown::Write).is_ok()
+        && probe.set_read_timeout(Some(time_left)).is_ok()
+        && matches!(probe.read(&mut [0]), Ok(0))
 }
 
 impl Drop for Daemon {
@@ -167,10 +196,11 @@ fn base_path_argument(base: &Path) -> String {
     format!("--base-path={}", base.display())
 }
 
-/// From Linux's `/proc`, live members of `pgid` or daemons with the exact base-path
-/// argument, as `pid: command line`. Zombies cannot serve or hold pipes open.
+/// From Linux's `/proc`, live members of `pgid` plus daemons matching `base_path`
+/// if supplied: PID, whether it is a `--serve` worker, and the command line.
+/// Zombies cannot serve or hold pipes open.
 #[cfg(target_os = "linux")]
-fn processes_running(base_path: &str, pgid: Option<u32>) -> Vec<String> {
+fn processes_running(pgid: u32, base_path: Option<&str>) -> Vec<(u32, bool, String)> {
     let mut found = Vec::new();
     for entry in fs::read_dir("/proc").unwrap().flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
@@ -187,19 +217,16 @@ fn processes_running(base_path: &str, pgid: Option<u32>) -> Vec<String> {
         if matches!(fields.next(), None | Some("Z" | "X")) {
             continue;
         }
-        let in_group = pgid
-            .is_some_and(|pgid| fields.nth(1).and_then(|field| field.parse().ok()) == Some(pgid));
-        if !in_group && !comm.ends_with(" (git-daemon") {
+        let in_group = fields.nth(1).and_then(|field| field.parse().ok()) == Some(pgid);
+        let base_path = base_path.filter(|_| comm.ends_with(" (git-daemon"));
+        if !in_group && base_path.is_none() {
             continue;
         }
         let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-        if in_group
-            || cmdline
-                .split(|&byte| byte == 0)
-                .any(|arg| arg == base_path.as_bytes())
-        {
+        let has_arg = |expected: &[u8]| cmdline.split(|&byte| byte == 0).any(|arg| arg == expected);
+        if in_group || base_path.is_some_and(|base| has_arg(base.as_bytes())) {
             let command = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-            found.push(format!("{pid}: {}", command.trim_end()));
+            found.push((pid, has_arg(b"--serve"), command.trim_end().to_owned()));
         }
     }
     found
@@ -388,21 +415,7 @@ fn the_daemon_of_this_harness_does_not_outlive_its_test() {
     };
     let base_path = base_path_argument(&base);
     let pgid = daemon.child.id();
-    // Keep an idle connection open until its worker has been observed and cleanup
-    // has run. The readiness connection closes too soon to exercise this reliably.
-    let connection = TcpStream::connect(("127.0.0.1", daemon.port)).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let running = processes_running(&base_path, None);
-        if running
-            .iter()
-            .any(|process| process.split_whitespace().any(|arg| arg == "--serve"))
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no --serve worker: {running:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let connection = hold_daemon_connection(pgid, daemon.port);
 
     // A daemon with a longer base path must not count as a survivor.
     let other_base = base.join("other daemon");
@@ -411,7 +424,7 @@ fn the_daemon_of_this_harness_does_not_outlive_its_test() {
     drop(daemon);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        let left = processes_running(&base_path, Some(pgid));
+        let left = processes_running(pgid, Some(&base_path));
         if left.is_empty() {
             break;
         }
@@ -423,6 +436,115 @@ fn the_daemon_of_this_harness_does_not_outlive_its_test() {
     }
     drop(connection);
     drop(other);
+}
+
+#[cfg(target_os = "linux")]
+fn hold_daemon_connection(pgid: u32, port: u16) -> TcpStream {
+    let before = processes_running(pgid, None);
+    let connection = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let deadline = Instant::now() + DAEMON_READY_TIMEOUT;
+    loop {
+        let running = processes_running(pgid, None);
+        if running
+            .iter()
+            .any(|(pid, serve, _)| *serve && before.iter().all(|(old, _, _)| old != pid))
+        {
+            return connection;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no new --serve worker: {running:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// SIGINT ends the test process without running any Rust destructors.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_daemon_of_this_harness_does_not_survive_sigint() {
+    use std::os::unix::process::ExitStatusExt;
+
+    const CHILD_BASE: &str = "EVOLGIT_DAEMON_SIGINT_TEST_BASE";
+    if let Some(base) = std::env::var_os(CHILD_BASE) {
+        let base = PathBuf::from(base);
+        let daemon = Daemon::start(&base).unwrap();
+        fs::write(
+            base.join("ready"),
+            format!("{} {}\n", daemon.child.id(), daemon.port),
+        )
+        .unwrap();
+        // On a parent assertion failure the pipe closes and ordinary Drop runs.
+        std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+        return;
+    }
+    if git_daemon_program().is_none() {
+        eprintln!("git daemon is not available here: SIGINT cleanup is not verified");
+        return;
+    }
+
+    let temp = TempDir::new();
+    let base = temp.0.clone();
+    let test_name = format!(
+        "{}::the_daemon_of_this_harness_does_not_survive_sigint",
+        module_path!()
+    );
+    let test_name = test_name.split_once("::").unwrap().1;
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name])
+        .env(CHILD_BASE, &temp.0)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + DAEMON_READY_TIMEOUT + Duration::from_secs(5);
+    let (pgid, port) = loop {
+        let ready = fs::read_to_string(base.join("ready"))
+            .ok()
+            .and_then(|ready| {
+                let (pgid, port) = ready.strip_suffix('\n')?.split_once(' ')?;
+                Some((pgid.parse().ok()?, port.parse().ok()?))
+            });
+        if let Some(ready) = ready {
+            break ready;
+        }
+        assert_eq!(
+            child.try_wait().unwrap(),
+            None,
+            "test child exited before readiness"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "test child did not report readiness"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _connection = hold_daemon_connection(pgid, port);
+
+    let interrupted = Command::new("kill")
+        .args(["-s", "INT", "--"])
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    assert_eq!(child.wait().unwrap().signal(), Some(2));
+
+    let base_path = base_path_argument(&base);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let left = processes_running(pgid, Some(&base_path));
+        if left.is_empty() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            // A failing regression test must not leave the old daemon behind.
+            let cleaned = Command::new("kill")
+                .args(["-s", "KILL", "--"])
+                .arg(format!("-{pgid}"))
+                .status();
+            panic!("the daemon survived SIGINT: {left:?}; cleanup: {cleaned:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A destination that is not empty is refused before Git runs, and nothing in it is
