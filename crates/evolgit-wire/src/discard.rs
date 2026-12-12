@@ -85,7 +85,8 @@ impl From<DiscardAction> for DiscardActionDto {
 #[serde(rename_all = "camelCase")]
 pub struct DiscardStepDto {
     pub action: DiscardActionDto,
-    /// Append the literal paths for file actions, or send `patch` on stdin.
+    /// For `restore`/`rm`, send raw NUL-terminated `paths` on stdin; for
+    /// `clean`, append the literal paths to `args`. For hunks, send `patch` on stdin.
     pub args: Vec<String>,
     pub paths: Vec<PathDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,6 +150,9 @@ pub struct DiscardFailureDto {
 #[serde(rename_all = "camelCase")]
 pub struct DiscardResultDto {
     pub effects: Vec<DiscardEffectDto>,
+    /// Reviewed paths that were never passed to Git, in plan order.
+    #[serde(default)]
+    pub unattempted_paths: Vec<PathDto>,
     /// A failure during execution can coexist with observed effects.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<DiscardFailureDto>,
@@ -165,6 +169,11 @@ impl From<DiscardResult> for DiscardResultDto {
                     index_changed: effect.index_changed,
                     worktree_changed: effect.worktree_changed,
                 })
+                .collect(),
+            unattempted_paths: result
+                .unattempted_paths
+                .into_iter()
+                .map(PathDto::from)
                 .collect(),
             failure: result.failure.map(|failure| DiscardFailureDto {
                 action: failure.action.into(),

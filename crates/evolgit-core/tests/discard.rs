@@ -17,7 +17,7 @@ fn path(name: &str) -> GitPath {
 }
 
 fn setup(root: &Path) -> (RepositoryService, Repository) {
-    let service = RepositoryService::new();
+    let service = RepositoryService::new().with_discard_enabled_for_tests();
     let repo = service.open_repository(root.to_str().unwrap()).unwrap();
     (service, repo)
 }
@@ -91,6 +91,8 @@ fn file_and_bulk_preview_only_discard_the_reviewed_literal_paths_with_opt_in_for
             "--source=HEAD",
             "--staged",
             "--worktree",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
             "--"
         ]
     );
@@ -161,7 +163,14 @@ fn file_and_bulk_preview_only_discard_the_reviewed_literal_paths_with_opt_in_for
     assert_eq!(reviewed.steps[0].action, DiscardAction::DeleteStagedNew);
     assert_eq!(
         reviewed.steps[0].action.args(),
-        ["--literal-pathspecs", "rm", "-f", "--"]
+        [
+            "--literal-pathspecs",
+            "rm",
+            "-f",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+            "--"
+        ]
     );
     assert_eq!(reviewed.steps[1].action, DiscardAction::DeleteUntracked);
     assert_eq!(
@@ -365,7 +374,8 @@ done
 exec git "$@"
 "#,
     );
-    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
+    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper))
+        .with_discard_enabled_for_tests();
     let repo = service.open_repository(dir.to_str().unwrap()).unwrap();
     let req = DiscardRequest {
         scope: DiscardScope::All,
@@ -424,7 +434,8 @@ done
 exec git "$@"
 "#,
     );
-    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper));
+    let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper))
+        .with_discard_enabled_for_tests();
     let repo = service.open_repository(dir.to_str().unwrap()).unwrap();
     let req = DiscardRequest {
         scope: DiscardScope::All,

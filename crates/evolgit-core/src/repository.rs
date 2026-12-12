@@ -39,6 +39,7 @@ pub struct RepositoryService {
     /// Runs the same Git program as `runner`.
     commit_runner: CommitRunner,
     environment: Environment,
+    discard_enabled: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,7 +115,17 @@ impl RepositoryService {
             commit_runner: CommitRunner::new().with_program(runner.program().to_path_buf()),
             runner,
             environment: Environment::Native,
+            discard_enabled: false,
         }
+    }
+
+    /// Exercises the destructive engine in disposable repositories. This is
+    /// not recovery proof; production constructors must leave the gate closed
+    /// until a verified recovery implementation exists (slice 5 D7).
+    #[doc(hidden)]
+    pub fn with_discard_enabled_for_tests(mut self) -> Self {
+        self.discard_enabled = true;
+        self
     }
 
     /// What the Git this service runs supports, without opening a repository.

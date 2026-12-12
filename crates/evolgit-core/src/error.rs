@@ -56,6 +56,8 @@ pub enum CoreError {
     },
     /// The staging target or patch differs from what was reviewed.
     StaleStageReview,
+    /// Discard execution is disabled until recovery has been proven.
+    DiscardUnavailable,
     /// Discard no longer matches the reviewed target, scope or bytes.
     StaleDiscardReview,
     /// A commit or index operation already owns this repository's write slot.
@@ -91,6 +93,7 @@ impl CoreError {
             Self::StaleSnapshot { .. } | Self::StaleStageReview | Self::StaleDiscardReview => {
                 "stale_snapshot"
             }
+            Self::DiscardUnavailable => "discard_unavailable",
             Self::WriteBusy => "write_busy",
             Self::IndexRefreshFailed(_) => "index_refresh_failed",
             Self::IndexLocked { .. } => "index_locked",
@@ -170,6 +173,7 @@ impl fmt::Display for CoreError {
             Self::StaleStageReview => f.write_str(
                 "The selected changes no longer match; refresh and review them again before staging or unstaging",
             ),
+            Self::DiscardUnavailable => f.write_str(crate::DISCARD_UNAVAILABLE_REASON),
             Self::StaleDiscardReview => f.write_str(
                 "The selected changes no longer match; refresh and review them again before discarding",
             ),

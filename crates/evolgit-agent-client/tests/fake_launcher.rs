@@ -269,6 +269,7 @@ fn full_round_trip_against_the_real_agent() {
         .worktree_discard_preview(&opened.handle, raw, &selection)
         .unwrap();
     assert_eq!(preview.steps[0].action, DiscardActionDto::DeleteStagedNew);
+    assert_eq!(preview.steps[0].paths, std::slice::from_ref(file));
     let start = || {
         client
             .start_discard(
@@ -282,27 +283,17 @@ fn full_round_trip_against_the_real_agent() {
     };
     fs::write(&lock, b"other Git operation").unwrap();
     let before = fs::read(repo.join(".git/index")).unwrap();
-    attempts.clear();
     let error = client
-        .wait_discard(start(), |event| {
-            assert_eq!(event.path, lock.to_str().unwrap());
-            attempts.push((event.attempt, event.max));
+        .wait_discard(start(), |_| {
+            panic!("the capability gate must not start a lock wait")
         })
         .unwrap_err();
-    assert_eq!(error.code, "index_locked");
-    assert_eq!(attempts, [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]);
+    assert_eq!(error.code, "discard_unavailable");
+    assert_eq!(error.message, preview.recovery_unavailable_reason);
     assert_eq!(fs::read(&lock).unwrap(), b"other Git operation");
     assert_eq!(fs::read(repo.join(".git/index")).unwrap(), before);
     assert_eq!(fs::read(repo.join("new.txt")).unwrap(), b"new\n");
     fs::remove_file(lock).unwrap();
-    let result = client
-        .wait_discard(start(), |_| panic!("the lock is free"))
-        .unwrap();
-    assert!(result.failure.is_none());
-    assert_eq!(&result.effects[0].path, file);
-    assert_eq!(result.effects[0].index_changed, Some(true));
-    assert_eq!(result.effects[0].worktree_changed, Some(true));
-    assert!(!repo.join("new.txt").exists());
 
     client.close_repository(&opened.handle).unwrap();
     // Core errors keep the slice 1 codes and do not take the process down.
@@ -319,6 +310,55 @@ fn full_round_trip_against_the_real_agent() {
         "invalid_path"
     );
     assert_eq!(client.state(), AgentState::Ready);
+}
+
+// The real agent must refuse to execute. Keep testing the client's event
+// routing and result decoding without adding a switch to the packaged agent.
+#[test]
+fn discard_client_reports_lock_events_and_partial_results() {
+    let dir = TempDir::new();
+    let launcher = fake(
+        &dir,
+        r#"hello
+read -r line
+case "$line" in *'"method":"worktree_discard"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","method":"worktree_discard/event","params":{"operationId":"discard-file","attempt":1,"max":5,"path":"/repo/.git/index.lock"}}'
+reply "$(rid "$line")" '{"effects":[{"path":{"raw":"YQ==","display":"a"},"indexChanged":true,"worktreeChanged":true}],"unattemptedPaths":[{"raw":"Yg==","display":"b"}],"failure":{"action":"deleteUntracked","code":"index_locked","message":"Index locked"}}'
+read -r _"#,
+        &[],
+    );
+    let client = AgentClient::new(launcher);
+    client.ensure_started().unwrap();
+    let ticket = client
+        .start_discard(
+            &h("r1", 1),
+            "L3JlcG8=",
+            &DiscardSelectionDto {
+                scope: DiscardScopeDto::All {},
+                delete_new_files: true,
+            },
+            "review",
+            "discard-file",
+        )
+        .unwrap();
+    let mut attempts = Vec::new();
+    let result = client
+        .wait_discard(ticket, |event| {
+            assert_eq!(event.path, "/repo/.git/index.lock");
+            attempts.push((event.attempt, event.max));
+        })
+        .unwrap();
+    assert_eq!(attempts, [(1, 5)]);
+    assert_eq!(result.effects.len(), 1);
+    assert_eq!(result.effects[0].path.raw, "YQ==");
+    assert_eq!(result.effects[0].index_changed, Some(true));
+    assert_eq!(result.effects[0].worktree_changed, Some(true));
+    assert_eq!(result.unattempted_paths.len(), 1);
+    assert_eq!(result.unattempted_paths[0].raw, "Yg==");
+    let failure = result.failure.unwrap();
+    assert_eq!(failure.action, DiscardActionDto::DeleteUntracked);
+    assert_eq!(failure.code, "index_locked");
+    assert_eq!(failure.message, "Index locked");
 }
 
 const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":5,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;

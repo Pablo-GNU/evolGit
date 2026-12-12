@@ -1,5 +1,5 @@
 //! Unshipped Discard engine. The review fingerprints input but retains no
-//! recoverable copy. Do not expose this write via desktop IPC without D7 proof.
+//! recoverable copy. The execution gate stays closed in production until D7.
 
 use std::{
     collections::BTreeMap,
@@ -85,6 +85,9 @@ pub struct DiscardFailure {
 pub struct DiscardResult {
     /// Outcomes only for attempted paths, including paths of a failed command.
     pub effects: Vec<DiscardEffect>,
+    /// Reviewed paths never passed to Git, in plan order. Excludes paths the
+    /// user did not opt in to delete.
+    pub unattempted_paths: Vec<GitPath>,
     /// A failed command stops the plan; its already applied effects are not undone.
     pub failure: Option<DiscardFailure>,
 }
@@ -156,6 +159,9 @@ impl RepositoryService {
         review: &str,
         mut on_lock: impl FnMut(LockAttempt, &Path),
     ) -> Result<DiscardResult, CoreError> {
+        if !self.discard_enabled {
+            return Err(CoreError::DiscardUnavailable);
+        }
         let entry = self.resolve_worktree(repo, worktree_path)?;
         let worktree = &entry.worktree.path;
         let dir = native_git_path(worktree)?;
@@ -267,6 +273,13 @@ impl RepositoryService {
                 break;
             }
         }
+        result.unattempted_paths = before
+            .steps
+            .iter()
+            .flat_map(|step| &step.paths)
+            .skip(attempted.len())
+            .cloned()
+            .collect();
         if attempted.is_empty() {
             return Ok(result);
         }
@@ -367,10 +380,16 @@ impl RepositoryService {
                         ..
                     } = &request.scope
                     {
-                        // New files and file-deletion (and type-changing) patches
-                        // are not hunk actions. A staged apply requires an
-                        // unmodified checkout copy, not overlapping unstaged edits.
-                        if modes[0] == 0 || modes[1] == 0 || modes[2] == 0 {
+                        // Applying a hunk also applies its header. Reject file
+                        // creates, deletes and mode changes before looking up
+                        // the patch key. An unstaged hunk compares index to
+                        // checkout, regardless of earlier staged mode changes.
+                        let (old_mode, new_mode) = match side {
+                            DiffSide::Staged => (modes[0], modes[1]),
+                            DiffSide::Unstaged => (modes[1], modes[2]),
+                            DiffSide::Untracked => return Err(unsupported(path)),
+                        };
+                        if modes.contains(&0) || old_mode != new_mode {
                             return Err(unsupported(path));
                         }
                         let action = match side {
@@ -440,17 +459,47 @@ impl RepositoryService {
             return Err(CoreError::StaleDiscardReview);
         }
         let head = (report.branch.head, report.branch.oid);
-        let steps = changes
-            .into_iter()
-            .map(|(action, mut paths)| {
-                paths.sort();
-                DiscardStep {
+        let mut steps = Vec::new();
+        for (action, mut paths) in changes {
+            paths.sort();
+            if action != DiscardAction::DeleteUntracked {
+                steps.push(DiscardStep {
                     action,
                     paths,
                     patch: patch.take(),
+                });
+                continue;
+            }
+            // `git clean` has no pathspec-from-file support. Bound the argv
+            // portion for paths well below Windows' 32,767 UTF-16 unit limit,
+            // allowing for quoting/escaping and the fixed runner arguments.
+            // Keep each invocation in the reviewed plan so it is rechecked
+            // and its attempted effects can be distinguished from later batches.
+            const CLEAN_ARG_BUDGET: usize = 16_384;
+            let mut batch = Vec::new();
+            let mut used = 0;
+            for path in paths {
+                let cost = 2 * path.as_bytes().len() + 3;
+                if cost > CLEAN_ARG_BUDGET {
+                    return Err(unsupported(&path));
                 }
-            })
-            .collect();
+                if used + cost > CLEAN_ARG_BUDGET {
+                    steps.push(DiscardStep {
+                        action,
+                        paths: std::mem::take(&mut batch),
+                        patch: None,
+                    });
+                    used = 0;
+                }
+                batch.push(path);
+                used += cost;
+            }
+            steps.push(DiscardStep {
+                action,
+                paths: batch,
+                patch: None,
+            });
+        }
         excluded.sort();
         Ok(Capture {
             root,

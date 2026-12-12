@@ -1,6 +1,9 @@
 //! Discard plans are built from Git status and diffs, never from preview text.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use super::{GitError, GitRunner};
 
@@ -14,8 +17,9 @@ pub enum DiscardAction {
 }
 
 impl DiscardAction {
-    /// Git arguments after the shared runner setup. For path actions append
-    /// the literal paths; for hunk actions pass the generated patch on stdin.
+    /// Git arguments after the shared runner setup. `restore` and `rm` take
+    /// NUL-delimited paths on stdin, `clean` takes literal argv paths, and
+    /// `apply` takes the generated patch on stdin.
     pub fn args(self) -> &'static [&'static str] {
         match self {
             Self::RestoreHead => &[
@@ -24,9 +28,18 @@ impl DiscardAction {
                 "--source=HEAD",
                 "--staged",
                 "--worktree",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
                 "--",
             ],
-            Self::DeleteStagedNew => &["--literal-pathspecs", "rm", "-f", "--"],
+            Self::DeleteStagedNew => &[
+                "--literal-pathspecs",
+                "rm",
+                "-f",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+                "--",
+            ],
             Self::DeleteUntracked => &["--literal-pathspecs", "clean", "-f", "--"],
             Self::ReverseUnstagedHunk => &[
                 "-c",
@@ -73,10 +86,37 @@ impl GitRunner {
         ] {
             command.env_remove(key);
         }
-        if patch.is_none() {
-            command.args(paths);
-        }
-        Self::execute_command_with_input(dir, &mut command, self.timeout, self.max_output, patch)?;
+        let input = match action {
+            DiscardAction::ReverseUnstagedHunk | DiscardAction::ReverseStagedHunk => patch,
+            _ => {
+                // An empty `clean` path list is unscoped, and NUL is a
+                // delimiter, not a path byte when passed in a pathspec file.
+                if paths.is_empty()
+                    || paths.iter().any(|path| {
+                        let bytes = path.as_os_str().as_encoded_bytes();
+                        bytes.is_empty() || bytes.contains(&0)
+                    })
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid Discard path list",
+                    )
+                    .into());
+                }
+                if action == DiscardAction::DeleteUntracked {
+                    command.args(paths);
+                    None
+                } else {
+                    let mut input = Vec::new();
+                    for path in paths {
+                        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+                        input.push(0);
+                    }
+                    Some(input)
+                }
+            }
+        };
+        Self::execute_command_with_input(dir, &mut command, self.timeout, self.max_output, input)?;
         Ok(())
     }
 }

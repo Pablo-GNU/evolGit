@@ -611,7 +611,7 @@ fn stage_actions_and_refusals_return_the_index_of_the_selected_worktree() {
 }
 
 #[test]
-fn discard_protocol_5_requires_the_preview_for_this_selection_and_reports_actual_effects() {
+fn discard_protocol_5_previews_but_refuses_to_execute_without_proven_recovery() {
     let fixture = fixture();
     let dir = &fixture.main;
     let filename = "-new";
@@ -639,9 +639,14 @@ fn discard_protocol_5_requires_the_preview_for_this_selection_and_reports_actual
         params["operationId"] = json!("discard-action");
         params
     };
+    let unavailable = json!({
+        "code": -32000,
+        "data": {"code": "discard_unavailable"},
+        "message": preview["recoveryUnavailableReason"],
+    });
     let (response, events) =
         agent.call_with_events("worktree_discard", execute(&params, &preview["review"]));
-    assert_eq!(response["error"]["data"]["code"], "stale_snapshot");
+    assert_eq!(response["error"], unavailable);
     assert!(events.is_empty());
     assert_eq!(fs::read(dir.join(filename)).unwrap(), b"new file\n");
     assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
@@ -654,15 +659,11 @@ fn discard_protocol_5_requires_the_preview_for_this_selection_and_reports_actual
             "paths": [{"raw": base64::encode(filename.as_bytes()), "display": filename}],
         }])
     );
-    let result = agent.result("worktree_discard", execute(&params, &preview["review"]));
-    assert_eq!(
-        result,
-        json!({"effects": [{
-            "path": {"raw": base64::encode(filename.as_bytes()), "display": filename},
-            "indexChanged": false, "worktreeChanged": true,
-        }]})
-    );
-    assert!(!dir.join(filename).exists());
+    let (response, events) =
+        agent.call_with_events("worktree_discard", execute(&params, &preview["review"]));
+    assert_eq!(response["error"], unavailable);
+    assert!(events.is_empty());
+    assert_eq!(fs::read(dir.join(filename)).unwrap(), b"new file\n");
     assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
     assert_eq!(agent.finish().code(), Some(0));
 }

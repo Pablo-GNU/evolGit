@@ -8,9 +8,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Barrier,
+        mpsc::{self, Receiver, Sender},
     },
     thread,
+    time::Duration,
 };
 
 use common::{git, linked, TempDir};
@@ -381,21 +382,28 @@ fn p7_stage_and_commit_exclude_each_other_across_services() {
             ..CommitPlan::default()
         };
         fs::write(&lock, b"external writer").unwrap();
-        let barrier = Barrier::new(2);
+        let (stage_tx, commit_rx) = mpsc::channel();
+        let (commit_tx, stage_rx) = mpsc::channel();
+        let rendezvous = |tx: &Sender<()>, rx: &Receiver<()>, phase| {
+            tx.send(())
+                .unwrap_or_else(|error| panic!("round {round}, {phase}: {error}"));
+            rx.recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|error| panic!("round {round}, {phase}: {error}"));
+        };
         let waiters = AtomicUsize::new(0);
-        // Both calls start at the barrier. A caller holding the write guard
-        // keeps it until its peer returns (or also reaches the lock callback,
-        // which would fail the waiter count instead of hanging the test).
-        let wait_for_peer = || {
+        // Both calls start together. The write guard stays held until the
+        // peer returns or wrongly reaches the lock callback as well.
+        let wait_for_peer = |tx: &Sender<()>, rx: &Receiver<()>| {
             waiters.fetch_add(1, Ordering::SeqCst);
-            barrier.wait();
+            rendezvous(tx, rx, "wait for peer to finish or observe the lock");
             assert_eq!(waiters.load(Ordering::SeqCst), 1, "round {round}");
             fs::remove_file(&lock).unwrap();
         };
         let (stage, commit) = thread::scope(|scope| {
             let stage = scope.spawn(|| {
+                let (tx, rx) = (stage_tx, stage_rx);
                 let mut waited = false;
-                barrier.wait();
+                rendezvous(&tx, &rx, "start stage");
                 let result = stager.worktree_stage(
                     &stage_repo,
                     &stage_repo.root,
@@ -405,16 +413,16 @@ fn p7_stage_and_commit_exclude_each_other_across_services() {
                     |_, _| {
                         assert!(!waited, "round {round}");
                         waited = true;
-                        wait_for_peer();
+                        wait_for_peer(&tx, &rx);
                     },
                 );
                 if !waited {
-                    barrier.wait();
+                    rendezvous(&tx, &rx, "stage returned without waiting");
                 }
                 result
             });
             let mut waited = false;
-            barrier.wait();
+            rendezvous(&commit_tx, &commit_rx, "start commit");
             let commit = committer.commit_with_events(
                 &commit_repo,
                 &commit_repo.root,
@@ -425,12 +433,12 @@ fn p7_stage_and_commit_exclude_each_other_across_services() {
                     if matches!(event, CommitEvent::WaitingForLock { .. }) {
                         assert!(!waited, "round {round}");
                         waited = true;
-                        wait_for_peer();
+                        wait_for_peer(&commit_tx, &commit_rx);
                     }
                 },
             );
             if !waited {
-                barrier.wait();
+                rendezvous(&commit_tx, &commit_rx, "commit returned without waiting");
             }
             (stage.join().unwrap(), commit)
         });
