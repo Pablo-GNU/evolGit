@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { AXE, axeScan } from "../../tests/design/lib/axe.mjs";
 import { inChrome } from "../../tests/design/lib/browser.mjs";
+import { openWorkingTree, waitForDiffs, workingTreePath } from "./working-tree-fixture.mjs";
 
 const page = resolve("ui/dist-mock/index.html");
 assert.ok(existsSync(page), "run `pnpm --dir ui build:mock` first");
@@ -125,6 +126,44 @@ const scenarios = [
   ["repository /demo/main (Linux)", "", async (ev) => { await open(ev, "/demo/main"); }],
   ["repository C:\\demo\\main (Windows)", "", async (ev) => { await open(ev, "C:\\demo\\main"); }],
   ["repository conflicts", "", async (ev) => { await open(ev, "/demo/conflict"); }],
+  // The app always uses the board's slice 5 availability state: no destructive reviews or Undo.
+  ["Working tree, first diff and unavailable actions", "", async (ev) => { await openWorkingTree(ev); }],
+  ["Working tree, expanded all", "", async (ev) => {
+    await openWorkingTree(ev);
+    await click(ev, "#expand-all");
+    await waitForDiffs(ev);
+  }],
+  ["Working tree, collapsed all", "", async (ev) => {
+    await openWorkingTree(ev);
+    await click(ev, "#collapse-all");
+  }],
+  ["Working tree, Split", "", async (ev) => {
+    await openWorkingTree(ev);
+    await click(ev, "#split-view");
+    await until(ev, () => document.querySelector("#diff .split-row"));
+  }],
+  ["Working tree, all staged", "", async (ev) => {
+    await openWorkingTree(ev);
+    await click(ev, "#stage-all");
+    await until(ev, () => document.querySelector("#stage-all").innerText.trim() === "Unstage all");
+    await waitForDiffs(ev);
+  }],
+  ["Working tree, clean", "", async (ev) => {
+    await open(ev, "/demo/clean");
+    await until(ev, () => document.querySelector("#diff-empty")?.getClientRects().length);
+  }],
+  ["Working tree, stale hunk", "", async (ev) => {
+    await openWorkingTree(ev, `${workingTreePath}-stale`);
+    await click(ev, "#stage-1");
+    await until(ev, () => document.querySelector("#write-message")?.innerText.includes("Review the refreshed changes."));
+    await waitForDiffs(ev);
+  }],
+  ["Working tree, Retry and lock Details", "", async (ev) => {
+    await openWorkingTree(ev, `${workingTreePath}-locked`);
+    await click(ev, "#stage-file");
+    await until(ev, () => document.querySelector("#show-lock-details")?.getClientRects().length);
+    await click(ev, "#show-lock-details");
+  }],
   ["error banner from a Recent row that is no longer a repository", "", async (ev) => { await openRecent(ev, "evolgit"); }],
   ["repository served by the Debian agent (WSL · Debian)", "", async (ev) => { await open(ev, "/demo/wsl"); }],
   ["repository strip with several open repositories and their close buttons", "", async (ev) => {
