@@ -270,6 +270,16 @@ fn drift_and_a_held_index_lock_leave_bytes_and_raw_index_unchanged_in_the_linked
     assert_eq!(fs::read(dir.join(".git/index")).unwrap(), main_index);
 }
 
+fn set_mtime(file: &Path, days: u64) {
+    use std::time::{Duration, UNIX_EPOCH};
+    fs::OpenOptions::new()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(days * 86_400))
+        .unwrap();
+}
+
 #[test]
 fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() {
     let temp = TempDir::new();
@@ -281,16 +291,7 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
     let untouched = "untouched.txt";
     fs::write(dir.join(file), &base).unwrap();
     fs::write(dir.join(untouched), "independent file\n").unwrap();
-    let set_mtime = |name, days: u64| {
-        use std::time::{Duration, UNIX_EPOCH};
-        fs::OpenOptions::new()
-            .write(true)
-            .open(dir.join(name))
-            .unwrap()
-            .set_modified(UNIX_EPOCH + Duration::from_secs(days * 86_400))
-            .unwrap();
-    };
-    set_mtime(untouched, 1);
+    set_mtime(&dir.join(untouched), 1);
     git(&dir, &["add", "--", file, untouched]);
     git(&dir, &["commit", "-m", "two-hunk base"]);
     let (service, repo) = setup(&dir);
@@ -312,9 +313,9 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
     ] {
         fs::write(dir.join(file), &both).unwrap();
         if side == DiffSide::Staged {
-            set_mtime(file, 1);
+            set_mtime(&dir.join(file), 1);
             git(&dir, &["add", file]);
-            set_mtime(untouched, 2);
+            set_mtime(&dir.join(untouched), 2);
         }
         let untouched_stat = git(&dir, &["ls-files", "--debug", "--", untouched]);
         let before = fs::read(dir.join(".git/index")).unwrap();
@@ -336,7 +337,7 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
         if side == DiffSide::Staged {
             // Make the restored bytes match the index while the cached stat
             // data differs, independent of the filesystem's clock granularity.
-            set_mtime(file, 2);
+            set_mtime(&dir.join(file), 2);
         }
         let result = discard(&service, &repo, &req, &reviewed);
         assert_eq!(result.failure, None, "{side:?}");
@@ -378,6 +379,136 @@ fn discard_only_the_reviewed_hunk_and_never_treat_a_new_file_hunk_as_deletion() 
         assert_eq!(err.code(), "invalid_path");
         assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
         assert_eq!(fs::read(dir.join("new")).unwrap(), b"edited new\n");
+    }
+}
+
+#[cfg(unix)]
+mod staged_hunk_refresh {
+    use super::*;
+    use common::write_executable;
+    use evolgit_git::GitRunner;
+
+    enum Fault {
+        RefreshLock,
+        RefreshError,
+        ApplyLock,
+    }
+
+    #[test]
+    fn held_lock_blocks_refresh_before_apply() {
+        check_failure(Fault::RefreshLock);
+    }
+
+    #[test]
+    fn non_lock_refresh_failure_stops_before_apply() {
+        check_failure(Fault::RefreshError);
+    }
+
+    #[test]
+    fn failed_apply_after_refresh_reports_no_content_change() {
+        check_failure(Fault::ApplyLock);
+    }
+
+    fn check_failure(fault: Fault) {
+        let temp = TempDir::new();
+        let dir = temp.committed_repo();
+        let file = dir.join("tracked.txt");
+        fs::write(&file, b"staged change\n").unwrap();
+        set_mtime(&file, 1);
+        git(&dir, &["add", "tracked.txt"]);
+        set_mtime(&file, 2);
+        let before = index(&dir);
+        let raw = fs::read(dir.join(".git/index")).unwrap();
+        let stat = || git(&dir, &["ls-files", "--debug", "--", "tracked.txt"]);
+        let cached = stat();
+
+        // Inject contention only after preflight. Let real Git diagnose the
+        // lock at the selected write and record whether apply was reached.
+        let on_refresh = match fault {
+            Fault::RefreshLock => r#"printf 'external writer' > "$9/.git/index.lock""#,
+            Fault::RefreshError => r#"printf 'forced refresh failure\n' >&2; exit 23"#,
+            Fault::ApplyLock => ":",
+        };
+        let wrapper = temp.path().join("git-wrapper");
+        write_executable(
+            &wrapper,
+            &format!(
+                r#"
+case "$*" in
+    *" add --refresh -- tracked.txt")
+        echo refresh >> "$9/.git/calls"
+        {on_refresh}
+        ;;
+    *" apply -R --index "*)
+        echo apply >> "$9/.git/calls"
+        printf 'external writer' > "$9/.git/index.lock"
+        ;;
+esac
+exec git "$@"
+"#
+            ),
+        );
+        let service = RepositoryService::with_runner(GitRunner::new().with_program(wrapper))
+            .with_discard_enabled_for_tests();
+        let repo = service.open_repository(dir.to_str().unwrap()).unwrap();
+        let path = path("tracked.txt");
+        let side = DiffSide::Staged;
+        let diff = service
+            .worktree_diff(&repo, &repo.root, side, &path)
+            .unwrap();
+        let req = request(DiscardScope::Hunk {
+            path: path.clone(),
+            side,
+            index: 0,
+            review: diff.hunk_review.unwrap(),
+        });
+        let reviewed = preview(&service, &repo, &req);
+        let lock = dir.join(".git/index.lock");
+        let mut attempts = Vec::new();
+        let result = service
+            .worktree_discard(&repo, &repo.root, &req, &reviewed.review, |event, path| {
+                assert_eq!(path, lock);
+                attempts.push((event.attempt, event.max));
+            })
+            .unwrap();
+        let failure = result.failure.unwrap();
+        assert_eq!(failure.action, DiscardAction::ReverseStagedHunk);
+        if matches!(fault, Fault::RefreshError) {
+            assert_eq!(
+                failure.error,
+                CoreError::GitFailed {
+                    code: Some(23),
+                    stderr: "forced refresh failure\n".into(),
+                }
+            );
+            assert!(attempts.is_empty());
+            assert!(!lock.exists());
+        } else {
+            assert_eq!(failure.error.code(), "index_locked");
+            assert_eq!(
+                failure.error,
+                CoreError::IndexLocked {
+                    lock_path: lock.clone()
+                }
+            );
+            assert_eq!(attempts, [(1, 5)]);
+            assert_eq!(fs::read(lock).unwrap(), b"external writer");
+        }
+        let calls = fs::read_to_string(dir.join(".git/calls")).unwrap();
+        if matches!(fault, Fault::ApplyLock) {
+            assert_eq!(calls, "refresh\napply\n");
+            assert_ne!(stat(), cached);
+        } else {
+            assert_eq!(calls, "refresh\n");
+            assert_eq!(fs::read(dir.join(".git/index")).unwrap(), raw);
+        }
+        assert_eq!(index(&dir), before);
+        assert_eq!(fs::read(file).unwrap(), b"staged change\n");
+        assert_eq!(result.effects.len(), 1);
+        assert_eq!(result.effects[0].path, path);
+        assert_eq!(result.effects[0].index_changed, Some(false));
+        assert_eq!(result.effects[0].worktree_changed, Some(false));
+        assert!(result.unattempted_paths.is_empty());
     }
 }
 
