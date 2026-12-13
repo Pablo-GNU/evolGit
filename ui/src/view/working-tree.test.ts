@@ -79,6 +79,30 @@ it("refreshes one stale lazy expansion under the new token without replaying a w
   expect(write).not.toHaveBeenCalled();
 });
 
+it.each(["toggle", "Expand all"])("rechecks a loaded diff on reopen via %s after an external edit", async (via) => {
+  const { runner, refresh, write } = staging();
+  const status = withStatus({ untracked: [file.path] });
+  const notes = (text: string): IpcResult<WorktreeDiffDto> => ({ ok: true, value: {
+    path: file.path, side: "untracked", content: { kind: "untracked", text },
+  } });
+  const read = vi.fn<IpcClient["worktreeDiff"]>().mockResolvedValue(notes("initial"));
+  const tree = createWorkingTree(target, read, vi.fn(), runner.refreshDiff);
+  refresh.mockImplementationOnce(async () => { await tree.update(status, "fresh"); });
+  await tree.update(status, "before");
+  expect(tree.diff(file.path.raw, "untracked")).toEqual(notes("initial"));
+  read.mockResolvedValueOnce({ ok: false, error: { code: "stale_snapshot", message: "old" } })
+    .mockResolvedValue(notes("initial\nG8"));
+  await tree.toggle(file.path.raw);
+  if (via === "toggle") await tree.toggle(file.path.raw);
+  else await tree.expandAll(true);
+  expect(read.mock.calls.map(([request]) => request.snapshotToken)).toEqual(["before", "before", "fresh"]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(tree.diff(file.path.raw, "untracked")).toEqual(notes("initial\nG8"));
+  expect(runner.notice()).toEqual({ changedPath: file.path.raw,
+    text: "a.txt changed on disk. The diff was refreshed. Review it before staging." });
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("bounds a continuously stale diff to one automatic refresh and announces manual Refresh once", async () => {
   const status = withStatus({ unstaged: [file] });
   const read = vi.fn<IpcClient["worktreeDiff"]>().mockResolvedValue({ ok: false, error: { code: "stale_snapshot", message: "old" } });

@@ -9,7 +9,7 @@ import type {
   WorktreeDiffDto, WorktreeDiffRequest, WorktreeStageRequest,
 } from "./types";
 
-type Kind = "peer" | "locked" | "write-locked" | "busy" | "stale" | "lazy" | "changing";
+type Kind = "peer" | "locked" | "write-locked" | "busy" | "stale" | "lazy" | "changing" | "reopen";
 type Part = { staged: boolean; hunk?: PatchHunkDto };
 type File = { change: FileChangeDto; parts: Part[]; text?: string; header?: string; binary?: true };
 const lockPath = "/repo/.git/index.lock";
@@ -22,7 +22,7 @@ const stageRefusal = (code: string) => {
 
 export function mockWorkingTreeKind(path: string): Kind | "normal" | undefined {
   if (path === "/demo/working-tree") return "normal";
-  return /^\/demo\/working-tree-(peer|locked|write-locked|busy|stale|lazy|changing)$/.exec(path)?.[1] as Kind | undefined;
+  return /^\/demo\/working-tree-(peer|locked|write-locked|busy|stale|lazy|changing|reopen)$/.exec(path)?.[1] as Kind | undefined;
 }
 
 function edit(line: number, before: string, after: string, staged = false): Part {
@@ -78,6 +78,11 @@ export function createMockWorkingTree(worktree: PathDto, kind: Kind | "normal", 
     const content: DiffContentDto = side === "untracked" ? { kind: "untracked", text: file.text! }
       : file.binary ? { kind: "unavailable", reason: "binary" }
       : { kind: "patch", header: file.header ?? `--- ${file.text === undefined ? `a/${path.display}` : "/dev/null"}\n+++ b/${path.display}\n`, hunks };
+    // The first response still contains the original notes; the next read needs a fresh review.
+    if (kind === "reopen" && side === "untracked" && revision === 0) {
+      file.text = "External notes\n";
+      revision++;
+    }
     return { ok: true, value: { side, path, ...(originalPath && { originalPath }), content,
       ...(content.kind === "patch" && hunks.length > 0 && { hunkReview: review(repositoryId, pathRaw, side) }) } };
   }

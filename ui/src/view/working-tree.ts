@@ -87,7 +87,7 @@ export function splitRows(rows: readonly PatchRow[]): [PatchRow | undefined, Pat
 // Fetch only expanded files. The cache's identity fences in-flight reads from an older status.
 export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeDiff"], changed: (key?: string) => void,
   refreshDiff?: (file: WorkingFile, stillStale: () => boolean) => Promise<"deferred" | void>) {
-  type Diffs = Map<DiffSideDto, { value: IpcResult<WorktreeDiffDto>; deferred: boolean } | undefined>;
+  type Diffs = Map<DiffSideDto, { value: IpcResult<WorktreeDiffDto>; deferred: boolean }>;
   let files: WorkingFile[] = [];
   let snapshotToken: string | undefined;
   let cache = new Map<string, Diffs>();
@@ -97,13 +97,14 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
   let layout: Layout = "unified";
 
   function load(file: WorkingFile): Promise<void[]> {
-    let diffs = cache.get(file.key);
-    if (!diffs) cache.set(file.key, diffs = new Map());
-    const entries = diffs;
-    // Retry only reads deferred by a write. A stale replacement diff
-    // stays cached until manual Refresh, even after collapse/expand.
-    return Promise.all(file.sides.filter((side) => !entries.has(side) || entries.get(side)?.deferred).map(async (side) => {
-      entries.set(side, undefined);
+    // Keep the last diff visible during revalidation. A new map per opening
+    // prevents a slower read from an earlier opening overwriting this one.
+    const entries: Diffs = new Map(cache.get(file.key));
+    cache.set(file.key, entries);
+    return Promise.all(file.sides.map(async (side) => {
+      const cached = entries.get(side);
+      // A stale replacement waits for manual Refresh, unless a write deferred the refresh.
+      if (cached && !cached.deferred && !cached.value.ok && cached.value.error.code === "stale_snapshot") return;
       const value = await read({ ...target, pathRaw: file.key, side, ...(snapshotToken && { snapshotToken }) });
       if (cache.get(file.key) !== entries) return;
       let deferred = false;
@@ -112,7 +113,7 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
         deferred = await refreshDiff(file, () => {
           const refreshed = cache.get(file.key);
           return refreshed !== entries && [...(refreshed?.values() ?? [])].some(
-            (diff) => diff && !diff.value.ok && diff.value.error.code === "stale_snapshot",
+            (diff) => !diff.value.ok && diff.value.error.code === "stale_snapshot",
           );
         }) === "deferred";
         if (cache.get(file.key) !== entries) return;
@@ -155,10 +156,11 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
     return load(file);
   }
   function expandAll(expand: boolean) {
-    opened.clear();
-    if (expand) for (const { key } of files) opened.add(key);
+    if (!expand) { opened.clear(); changed(); return; }
+    const opening = files.filter(({ key }) => !opened.has(key));
+    for (const { key } of opening) opened.add(key);
     changed();
-    if (expand) return Promise.all(files.map(load));
+    return Promise.all(opening.map(load));
   }
   function select(key: string, hunk?: string) {
     if (current === key && (hunk === undefined || selectedHunk === hunk)) return false;

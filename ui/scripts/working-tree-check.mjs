@@ -211,6 +211,19 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
   assert.equal(await text('#unified-view[aria-pressed=true]'), "Unified");
   console.log("PASS: tab selection, diff state, linked index, commit and clean state are isolated");
 
+  await start("-reopen");
+  await activate("#file-3");
+  await waitForDiffs(ev);
+  assert.deepEqual(await texts("#diff .line-code"), ["New working notes", "Second line"]);
+  await activate("#file-3");
+  await activate("#file-3");
+  await waitFor(ev, () => document.querySelector("#write-message")?.textContent.includes("Review"), "refresh on reopening notes");
+  assert.deepEqual(await texts("#diff .line-code"), ["External notes"]);
+  assert.equal(await text("#diff .update-badge"), "Changed");
+  assert.equal(await text("#write-message"), "notes.txt changed on disk. The diff was refreshed. Review it before staging.");
+  await initial();
+  console.log("PASS: reopening a loaded diff after an external edit refreshes the content without staging");
+
   await start("-changing");
   await clearLiveRegions(ev);
   await activate("#file-3");
