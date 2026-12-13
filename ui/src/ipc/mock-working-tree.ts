@@ -9,7 +9,7 @@ import type {
   WorktreeDiffDto, WorktreeDiffRequest, WorktreeStageRequest,
 } from "./types";
 
-type Kind = "peer" | "locked" | "write-locked" | "busy" | "stale" | "lazy";
+type Kind = "peer" | "locked" | "write-locked" | "busy" | "stale" | "lazy" | "changing";
 type Part = { staged: boolean; hunk?: PatchHunkDto };
 type File = { change: FileChangeDto; parts: Part[]; text?: string; header?: string; binary?: true };
 const lockPath = "/repo/.git/index.lock";
@@ -22,7 +22,7 @@ const stageRefusal = (code: string) => {
 
 export function mockWorkingTreeKind(path: string): Kind | "normal" | undefined {
   if (path === "/demo/working-tree") return "normal";
-  return /^\/demo\/working-tree-(peer|locked|write-locked|busy|stale|lazy)$/.exec(path)?.[1] as Kind | undefined;
+  return /^\/demo\/working-tree-(peer|locked|write-locked|busy|stale|lazy|changing)$/.exec(path)?.[1] as Kind | undefined;
 }
 
 function edit(line: number, before: string, after: string, staged = false): Part {
@@ -60,6 +60,10 @@ export function createMockWorkingTree(worktree: PathDto, kind: Kind | "normal", 
     const file = files.find(({ change }) => change.path.raw === pathRaw);
     // A cold section changed before first expansion, unless a write already
     // refreshed the review. This scenario always expects a tokened read.
+    if (kind === "changing" && file?.text !== undefined && revision < 2) {
+      file.text = "Settled notes\n";
+      revision++;
+    }
     if (kind === "lazy" && revision === 0 && file?.text !== undefined) {
       file.text = "External notes\n";
       revision++;

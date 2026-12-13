@@ -79,6 +79,44 @@ it("refreshes one stale lazy expansion under the new token without replaying a w
   expect(write).not.toHaveBeenCalled();
 });
 
+it("bounds a continuously stale diff to one automatic refresh and announces manual Refresh once", async () => {
+  const status = withStatus({ unstaged: [file] });
+  const read = vi.fn<IpcClient["worktreeDiff"]>().mockResolvedValue({ ok: false, error: { code: "stale_snapshot", message: "old" } });
+  const write = vi.fn<IpcClient["worktreeStage"]>();
+  const changed = vi.fn();
+  const refresh = vi.fn(async () => {
+    if (refresh.mock.calls.length > 1) throw new Error("unbounded refresh");
+    await tree.update(status, "new");
+  });
+  const staging = createStaging({ target, write, refresh, changed, cooldown: createCooldown(), snapshot: () => "before" });
+  const tree = createWorkingTree(target, read, vi.fn(), staging.refreshDiff);
+  await tree.update(status, "before");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(staging.running()).toBe(false);
+  expect(staging.notice()?.changedPath).toBe(file.path.raw);
+  expect(changed.mock.calls.map(([text]) => text).filter(Boolean)).toEqual([
+    "a.txt keeps changing on disk. Use Refresh (F5) when it settles.",
+  ]);
+  expect(write).not.toHaveBeenCalled();
+  read.mockResolvedValue({ ok: true, value: patch("unstaged", "stable") });
+  staging.clear();
+  await tree.update(status, "manual");
+  expect(tree.diff(file.path.raw, "unstaged")).toMatchObject({ ok: true, value: { hunkReview: "stable" } });
+  expect(staging.notice()).toBeUndefined();
+});
+
+it("releases the worktree when refreshing a stale lazy diff rejects", async () => {
+  const { runner, refresh, write, stageAll, staged } = staging();
+  refresh.mockRejectedValueOnce(new Error("refresh failed"));
+  await runner.refreshDiff(workingFiles(staged)[0]!, () => false);
+  expect(runner.running()).toBe(false);
+  expect(runner.notice()?.text).toContain("Refresh (F5)");
+  write.mockResolvedValue({ ok: true, value: staged });
+  await runner.run(stageAll);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 it("does not put a superseded diff or review back after a status refresh", async () => {
   let finish!: (value: IpcResult<WorktreeDiffDto>) => void;
   const read = vi.fn<IpcClient["worktreeDiff"]>()

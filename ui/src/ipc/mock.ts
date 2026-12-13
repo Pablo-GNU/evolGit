@@ -18,7 +18,7 @@
 // served by its agent, and `/mnt/c` carries the slow-path note. `/demo/cloned` is a repository whose origin remote is
 // `https://git.example.test/owner/cloned.git`, so the check of that URL into it answers `alreadyCloned` (T14).
 // /demo/working-tree and /demo/working-tree-peer have independent indexes and a linked worktree each.
-// Add -locked, -write-locked or -busy for Retry, -stale for stage drift or -lazy for drift on expansion.
+// Add -locked, -write-locked or -busy for Retry, -stale for stage drift, or -lazy/-changing for one/repeated stale expansion.
 // `?host=linux` selects the Linux host, `?host=nowsl` a Windows without WSL,
 // `?host=listfailed` a Windows whose WSL cannot be listed, `?host=nodistros` a Windows with WSL and no distribution.
 import commitContextFixtures from "../../../src-tauri/tests/fixtures/ipc/commit-context.json";

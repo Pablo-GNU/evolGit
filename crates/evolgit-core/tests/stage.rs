@@ -168,6 +168,128 @@ fn dangling_link_reviews_its_target_without_following_it() {
 }
 
 #[test]
+fn unborn_nested_repository_does_not_ask_the_user_to_check_access() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    git(&dir, &["init", "--template=", "-b", "main", "unborn"]);
+    fs::write(dir.join("tracked.txt"), "also dirty\n").unwrap();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let before = index(&dir);
+    let error = service
+        .worktree_stage(
+            &repo,
+            &repo.root,
+            StageDirection::Stage,
+            &StageScope::All,
+            &snapshot,
+            |_| panic!("not drift"),
+        )
+        .unwrap_err();
+    assert_ne!(error.code(), "stage_unreadable");
+    assert_eq!(error.code(), "git_failed");
+    assert!(
+        error
+            .to_string()
+            .contains("'unborn/' does not have a commit checked out"),
+        "{error}"
+    );
+    assert_eq!(index(&dir), before);
+    assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"also dirty\n");
+}
+
+#[test]
+fn only_a_bound_review_authorizes_each_staging_scope() {
+    use evolgit_git::{status::parse_status, GitRunner};
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    fs::write(dir.join("tracked.txt"), "dirty\n").unwrap();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let report = parse_status(&GitRunner::new().status(&dir).unwrap().stdout).unwrap();
+    let unbound = evolgit_core::WriteSnapshot::from_status(&report);
+    let path = GitPath::from("tracked.txt");
+    let bound = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let review = service
+        .reviewed_worktree_diff(&repo, &repo.root, DiffSide::Unstaged, &path, Some(&bound))
+        .unwrap()
+        .hunk_review
+        .unwrap();
+    let before = index(&dir);
+    for scope in [
+        StageScope::All,
+        StageScope::File(path.clone()),
+        StageScope::Hunk {
+            path,
+            index: 0,
+            review,
+        },
+    ] {
+        let run = |snapshot: &evolgit_core::WriteSnapshot| {
+            service.worktree_stage(
+                &repo,
+                &repo.root,
+                StageDirection::Stage,
+                &scope,
+                snapshot,
+                |_| {},
+            )
+        };
+        assert_eq!(run(&unbound).unwrap_err().code(), "stale_snapshot");
+        assert_eq!(index(&dir), before);
+        run(&bound).unwrap();
+        assert_eq!(indexed_file(&dir), b"dirty\n");
+        git(&dir, &["restore", "--staged", "--", "tracked.txt"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn aged_and_racy_reviews_compare_bytes_when_timestamps_change() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let context = || service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let stage = |snapshot: &evolgit_core::WriteSnapshot| {
+        service.worktree_stage(
+            &repo,
+            &repo.root,
+            StageDirection::Stage,
+            &StageScope::All,
+            snapshot,
+            |_| {},
+        )
+    };
+    let before = index(&dir);
+    let file = dir.join("tracked.txt");
+    fs::write(&file, b"reviewed\n").unwrap();
+    let recent = context();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    stage(&recent).unwrap();
+    assert_eq!(indexed_file(&dir), b"reviewed\n");
+    git(&dir, &["restore", "--staged", "--", "tracked.txt"]);
+
+    let aged = context();
+    let path = GitPath::from("tracked.txt");
+    service
+        .reviewed_worktree_diff(&repo, &repo.root, DiffSide::Unstaged, &path, Some(&aged))
+        .unwrap();
+    stage(&aged).unwrap();
+    assert_eq!(indexed_file(&dir), b"reviewed\n");
+    git(&dir, &["restore", "--staged", "--", "tracked.txt"]);
+
+    fs::write(&file, b"external\n").unwrap();
+    assert_eq!(stage(&aged).unwrap_err().code(), "stale_snapshot");
+    assert_eq!(index(&dir), before);
+    assert_eq!(fs::read(&file).unwrap(), b"external\n");
+    fs::write(&file, b"reviewed\n").unwrap();
+    stage(&aged).unwrap();
+    assert_eq!(indexed_file(&dir), b"reviewed\n");
+}
+
+#[test]
 fn nested_repository_and_tracked_gitlink_review_the_checked_out_commit() {
     let temp = TempDir::new();
     let dir = temp.committed_repo();

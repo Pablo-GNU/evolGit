@@ -95,16 +95,25 @@ export function createStaging(input: {
   return {
     // Expand all may report many stale sides at once. One fresh token and
     // status reload all open sections; never replay a write or an ordinal.
-    async refreshDiff(file: WorkingFile) {
+    async refreshDiff(file: WorkingFile, stillStale: () => boolean) {
       if (running || !input.snapshot()) return;
       running = true;
       retry = undefined;
-      await input.refresh();
-      running = false;
-      if (input.snapshot()) show({
-        changedPath: file.key,
-        text: `${file.name} changed on disk. The diff was refreshed. Review it before staging.`,
-      });
+      let text: string;
+      try {
+        // Keep the guard through the replacement diffs. A second stale
+        // response must stop here and leave Refresh (F5) to the user.
+        await input.refresh();
+        if (!input.snapshot()) return;
+        text = stillStale()
+          ? `${file.name} keeps changing on disk. Use Refresh (F5) when it settles.`
+          : `${file.name} changed on disk. The diff was refreshed. Review it before staging.`;
+      } catch {
+        text = `Could not refresh ${file.name}. Use Refresh (F5) to try again.`;
+      } finally {
+        running = false;
+      }
+      show({ changedPath: file.key, text });
     },
     running: () => running,
     notice: () => notice,

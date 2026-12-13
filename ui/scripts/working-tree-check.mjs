@@ -211,6 +211,22 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
   assert.equal(await text('#unified-view[aria-pressed=true]'), "Unified");
   console.log("PASS: tab selection, diff state, linked index, commit and clean state are isolated");
 
+  await start("-changing");
+  await clearLiveRegions(ev);
+  await activate("#file-3");
+  await waitForDiffs(ev);
+  const changing = "notes.txt keeps changing on disk. Use Refresh (F5) when it settles.";
+  assert.equal(await text("#write-message"), changing);
+  assertPoliteAnnouncements(await readLiveRegions(ev), [changing], changing);
+  assert.equal(await text("#diff .update-badge"), "Changed");
+  assert.equal(await text("#retry-write"), "");
+  await initial();
+  await key("F5");
+  await waitFor(ev, () => document.querySelector("#diff .line-code")?.textContent === "Settled notes", "manual refresh after repeated drift");
+  assert.equal(await text("#write-status"), "");
+  await initial();
+  console.log("PASS: repeated drift stops after one automatic refresh; manual Refresh recovers");
+
   await start("-lazy");
   await activate("#file-3");
   await waitForDiffs(ev);

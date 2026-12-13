@@ -52,17 +52,29 @@ pub enum StageEvent<'a> {
 pub(crate) enum StageIdentity {
     Missing,
     Link(OsString),
-    Gitlink(String),
+    // An unborn embedded checkout has no object to add. If still unborn,
+    // let Git refuse with its own diagnostic instead of reporting access failure.
+    Gitlink(Option<String>),
     Bytes(Fingerprint),
     #[cfg(unix)]
     Stat {
-        device: u64,
-        inode: u64,
-        mode: u32,
-        size: u64,
-        modified: std::time::SystemTime,
-        changed: (i64, i64),
+        stamp: FileStamp,
+        // A collapsed entry costs only a stat. Once its diff is reviewed,
+        // retain the digest so a timestamp-only change can be distinguished
+        // from unreviewed content. Never replace the reviewed digest.
+        reviewed: std::sync::OnceLock<Fingerprint>,
     },
+}
+
+#[cfg(unix)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FileStamp {
+    device: u64,
+    inode: u64,
+    mode: u32,
+    size: u64,
+    modified: std::time::SystemTime,
+    changed: (i64, i64),
 }
 
 impl RepositoryService {
@@ -73,6 +85,7 @@ impl RepositoryService {
         root: &Path,
         path: &GitPath,
         _previous: Option<&StageIdentity>,
+        _review_diff: bool,
     ) -> Option<StageIdentity> {
         // Strip the trailing slash Git gives an untracked embedded repository:
         // lstat with a trailing slash would follow a substituted leaf symlink.
@@ -102,7 +115,7 @@ impl RepositoryService {
                 return None;
             }
             return Some(StageIdentity::Gitlink(
-                self.runner.tip_commit(&file).ok()??.sha,
+                self.runner.tip_commit(&file).ok()?.map(|tip| tip.sha),
             ));
         }
         if !meta.is_file() {
@@ -115,12 +128,42 @@ impl RepositoryService {
             && crate::classify_location(&root.to_string_lossy())
                 != crate::LocationKind::WindowsMountedInWsl
         {
-            if let Some(stamp) = stable_stamp(&meta) {
+            let stamp = stable_stamp(&meta);
+            if let Some(
+                previous @ StageIdentity::Stat {
+                    stamp: original,
+                    reviewed,
+                },
+            ) = _previous
+            {
+                if stamp.as_ref() != Some(original) {
+                    let bytes = regular_fingerprint(&file, &meta).ok()?;
+                    return Some(if reviewed.get() == Some(&bytes) {
+                        previous.clone()
+                    } else {
+                        StageIdentity::Bytes(bytes)
+                    });
+                }
+                if _review_diff && reviewed.get().is_none() {
+                    let bytes = regular_fingerprint(&file, &meta).ok()?;
+                    if reviewed.get_or_init(|| bytes.clone()) != &bytes {
+                        return None;
+                    }
+                    return Some(previous.clone());
+                }
+            }
+            if let Some(stamp) = stamp {
                 let opened = fs::File::open(&file).ok()?.metadata().ok()?;
                 if !super::discard::same_file(&meta, &opened) {
                     return None;
                 }
-                return Some(stamp);
+                return Some(match _previous {
+                    Some(previous @ StageIdentity::Stat { .. }) => previous.clone(),
+                    _ => StageIdentity::Stat {
+                        stamp,
+                        reviewed: Default::default(),
+                    },
+                });
             }
         }
         regular_fingerprint(&file, &meta)
@@ -185,7 +228,9 @@ impl RepositoryService {
                 StageScope::All => {
                     // Report the affected path even when an edit also changed
                     // status membership (for example a recreated deletion).
-                    if let Some(path) = snapshot.changed_stage_path(self, &dir, None, None)? {
+                    if let Some(path) =
+                        snapshot.changed_stage_path(self, &dir, None, None, false)?
+                    {
                         on_event(StageEvent::Changed { path });
                         return Err(CoreError::StaleStageReview);
                     }
@@ -206,7 +251,7 @@ impl RepositoryService {
                 let source = file_source(&groups, direction, path)?;
                 if direction == StageDirection::Stage
                     && snapshot
-                        .changed_stage_path(self, &dir, Some(path), source)?
+                        .changed_stage_path(self, &dir, Some(path), source, false)?
                         .is_some()
                 {
                     return Err(CoreError::StaleStageReview);
@@ -269,7 +314,7 @@ impl RepositoryService {
 // identity only outside the two-second coarse-filesystem race window.
 // On Windows std exposes creation time, not change time: compare bytes.
 #[cfg(unix)]
-fn stable_stamp(meta: &fs::Metadata) -> Option<StageIdentity> {
+fn stable_stamp(meta: &fs::Metadata) -> Option<FileStamp> {
     use std::{
         os::unix::fs::MetadataExt,
         time::{Duration, SystemTime, UNIX_EPOCH},
@@ -281,7 +326,7 @@ fn stable_stamp(meta: &fs::Metadata) -> Option<StageIdentity> {
     {
         return None;
     }
-    Some(StageIdentity::Stat {
+    Some(FileStamp {
         device: meta.dev(),
         inode: meta.ino(),
         mode: meta.mode(),
