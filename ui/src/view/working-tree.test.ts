@@ -91,6 +91,10 @@ it("bounds a continuously stale diff to one automatic refresh and announces manu
   const staging = createStaging({ target, write, refresh, changed, cooldown: createCooldown(), snapshot: () => "before" });
   const tree = createWorkingTree(target, read, vi.fn(), staging.refreshDiff);
   await tree.update(status, "before");
+  for (let i = 0; i < 3; i++) {
+    await tree.toggle(file.path.raw);
+    await tree.toggle(file.path.raw);
+  }
   expect(refresh).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(2);
   expect(staging.running()).toBe(false);
@@ -104,6 +108,33 @@ it("bounds a continuously stale diff to one automatic refresh and announces manu
   await tree.update(status, "manual");
   expect(tree.diff(file.path.raw, "unstaged")).toMatchObject({ ok: true, value: { hunkReview: "stable" } });
   expect(staging.notice()).toBeUndefined();
+});
+
+it("shares one automatic refresh across many stale files on Expand all", async () => {
+  const files = [file, other, { ...file, path: { raw: "Yy50eHQ=", display: "src/c.txt" } }];
+  const status = withStatus({ unstaged: files });
+  const stale = { ok: false, error: { code: "stale_snapshot", message: "old" } } as const;
+  const read = vi.fn<IpcClient["worktreeDiff"]>().mockResolvedValueOnce({ ok: true, value: patch("unstaged", "initial") })
+    .mockResolvedValue(stale);
+  const write = vi.fn<IpcClient["worktreeStage"]>();
+  const changed = vi.fn();
+  const refresh = vi.fn(async () => {
+    if (refresh.mock.calls.length > 1) throw new Error("unbounded refresh");
+    await tree.update(status, "new");
+  });
+  const staging = createStaging({ target, write, refresh, changed, cooldown: createCooldown(), snapshot: () => "before" });
+  const tree = createWorkingTree(target, read, vi.fn(), staging.refreshDiff);
+  await tree.update(status, "before");
+  await tree.expandAll(true);
+  await tree.expandAll(false);
+  await tree.expandAll(true);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(files.length * 2);
+  for (const entry of files) expect(tree.diff(entry.path.raw, "unstaged")).toEqual(stale);
+  expect(changed.mock.calls.map(([text]) => text).filter(Boolean)).toEqual([
+    "b.txt keeps changing on disk. Use Refresh (F5) when it settles.",
+  ]);
+  expect(write).not.toHaveBeenCalled();
 });
 
 it("re-reads a stale expansion skipped during a lock wait without retrying the write", async () => {

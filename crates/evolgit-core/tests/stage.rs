@@ -266,14 +266,18 @@ fn only_byte_reviews_accept_identical_content_after_a_stamp_change() {
     let file = dir.join("tracked.txt");
     fs::write(&file, b"reviewed\n").unwrap();
     let recent = context();
+    let path = GitPath::from("tracked.txt");
     std::thread::sleep(std::time::Duration::from_secs(3));
+    let diff = || {
+        service.reviewed_worktree_diff(&repo, &repo.root, DiffSide::Unstaged, &path, Some(&recent))
+    };
+    diff().unwrap();
     stage(&recent).unwrap();
     assert_eq!(indexed_file(&dir), b"reviewed\n");
     git(&dir, &["restore", "--staged", "--", "tracked.txt"]);
 
     let collapsed = context();
     let aged = context();
-    let path = GitPath::from("tracked.txt");
     service
         .reviewed_worktree_diff(&repo, &repo.root, DiffSide::Unstaged, &path, Some(&aged))
         .unwrap();
@@ -295,6 +299,7 @@ fn only_byte_reviews_accept_identical_content_after_a_stamp_change() {
     assert_eq!(stage(&aged).unwrap_err().code(), "stale_snapshot");
     assert_eq!(index(&dir), before);
     assert_eq!(fs::read(&file).unwrap(), b"external\n");
+    assert_eq!(diff().unwrap_err().code(), "stale_snapshot");
     assert_eq!(stage(&recent).unwrap_err().code(), "stale_snapshot");
     assert_eq!(index(&dir), before);
     fs::write(&file, b"reviewed\n").unwrap();

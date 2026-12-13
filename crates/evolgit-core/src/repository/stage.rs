@@ -278,7 +278,8 @@ fn stable_stamp(meta: &fs::Metadata) -> Option<StageIdentity> {
         os::unix::fs::MetadataExt,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
-    let cutoff = SystemTime::now().checked_sub(Duration::from_secs(2))?;
+    const STABLE_STAMP_WINDOW: Duration = Duration::from_secs(2);
+    let cutoff = SystemTime::now().checked_sub(STABLE_STAMP_WINDOW)?;
     let modified = meta.modified().ok()?;
     if modified >= cutoff
         || meta.ctime() >= i64::try_from(cutoff.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?

@@ -86,8 +86,8 @@ export function splitRows(rows: readonly PatchRow[]): [PatchRow | undefined, Pat
 // A fresh selected-worktree status invalidates old patch reviews, not the user's accordion or layout selection.
 // Fetch only expanded files. The cache's identity fences in-flight reads from an older status.
 export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeDiff"], changed: (key?: string) => void,
-  refreshDiff?: (file: WorkingFile, stillStale: () => boolean) => Promise<void>) {
-  type Diffs = Map<DiffSideDto, IpcResult<WorktreeDiffDto> | undefined>;
+  refreshDiff?: (file: WorkingFile, stillStale: () => boolean) => Promise<"deferred" | void>) {
+  type Diffs = Map<DiffSideDto, { value: IpcResult<WorktreeDiffDto>; deferred: boolean } | undefined>;
   let files: WorkingFile[] = [];
   let snapshotToken: string | undefined;
   let cache = new Map<string, Diffs>();
@@ -100,26 +100,24 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
     let diffs = cache.get(file.key);
     if (!diffs) cache.set(file.key, diffs = new Map());
     const entries = diffs;
-    // A write may have blocked automatic refresh. A new expansion may
-    // retry a stale side, but never start another read while one is pending.
-    return Promise.all(file.sides.filter((side) => {
-      const prior = entries.get(side);
-      return !entries.has(side) || (prior && !prior.ok && prior.error.code === "stale_snapshot");
-    }).map(async (side) => {
+    // Retry only reads deferred by a write. A stale replacement diff
+    // stays cached until manual Refresh, even after collapse/expand.
+    return Promise.all(file.sides.filter((side) => !entries.has(side) || entries.get(side)?.deferred).map(async (side) => {
       entries.set(side, undefined);
       const value = await read({ ...target, pathRaw: file.key, side, ...(snapshotToken && { snapshotToken }) });
       if (cache.get(file.key) !== entries) return;
+      let deferred = false;
       if (!value.ok && value.error.code === "stale_snapshot" && snapshotToken && refreshDiff) {
         if (current === file.key) selectedHunk = undefined;
-        await refreshDiff(file, () => {
+        deferred = await refreshDiff(file, () => {
           const refreshed = cache.get(file.key);
           return refreshed !== entries && [...(refreshed?.values() ?? [])].some(
-            (diff) => diff && !diff.ok && diff.error.code === "stale_snapshot",
+            (diff) => diff && !diff.value.ok && diff.value.error.code === "stale_snapshot",
           );
-        });
+        }) === "deferred";
         if (cache.get(file.key) !== entries) return;
       }
-      entries.set(side, value);
+      entries.set(side, { value, deferred });
       if (opened.has(file.key)) changed(file.key);
     }));
   }
@@ -174,7 +172,7 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
     selectedHunk: (key: string, hunk: string, first: boolean) => current === key && (selectedHunk === undefined ? first : selectedHunk === hunk),
     select(key: string, hunk?: string) { if (select(key, hunk)) changed(); },
     setLayout(value: Layout) { if (layout !== value) { layout = value; changed(); } },
-    diff: (key: string, side: DiffSideDto) => cache.get(key)?.get(side),
+    diff: (key: string, side: DiffSideDto) => cache.get(key)?.get(side)?.value,
     update, toggle, expandAll,
   };
 }

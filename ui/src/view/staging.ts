@@ -21,7 +21,7 @@ export function createStaging(input: {
   changed: (announcement?: string) => void;
   cooldown: ReturnType<typeof createCooldown>;
 }) {
-  let running = false;
+  let running: false | "write" | "refresh" = false;
   let notice: StageNotice | undefined;
   let retry: { action: StageAction; snapshotToken: string } | undefined;
   function show(next?: StageNotice) {
@@ -36,7 +36,7 @@ export function createStaging(input: {
       [input.target.worktreePathRaw, scope.pathRaw, scope.kind === "hunk" ? scope.index : null];
     const key = input.cooldown.key(input.target.repositoryId, object, direction);
     if (input.cooldown.blocked(key)) return;
-    running = true;
+    running = "write";
     retry = undefined;
     show();
     let lockPath: string | undefined;
@@ -96,8 +96,9 @@ export function createStaging(input: {
     // Expand all may report many stale sides at once. One fresh token and
     // status reload all open sections; never replay a write or an ordinal.
     async refreshDiff(file: WorkingFile, stillStale: () => boolean) {
+      if (running === "write") return "deferred" as const;
       if (running || !input.snapshot()) return;
-      running = true;
+      running = "refresh";
       retry = undefined;
       let text: string;
       try {
@@ -115,7 +116,7 @@ export function createStaging(input: {
       }
       show({ changedPath: file.key, text });
     },
-    running: () => running,
+    running: () => running !== false,
     notice: () => notice,
     run: (action: StageAction) => run(action),
     retryAction: () => retry?.action,

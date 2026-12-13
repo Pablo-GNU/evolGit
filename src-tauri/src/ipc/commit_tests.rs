@@ -1036,6 +1036,7 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
     #[cfg(unix)]
     {
         // A tokened diff cannot relax the original stat review in either store.
+        // Wait past core's 2 s STABLE_STAMP_WINDOW, allowing for whole-second ctime.
         std::thread::sleep(std::time::Duration::from_secs(3));
         let token = snapshot();
         diff(
