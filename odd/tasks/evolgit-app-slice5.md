@@ -1,6 +1,6 @@
 # EvolGit — fifth implementation slice: Working tree actions
 Scope: view and stage changes in the selected worktree, and review and discard changes at file, bulk and hunk scope. Row `3a · Stash` is separate.
-Resume: follow [the technical plan](evolgit.md#technical-plan), row `3b · Working tree actions`, after [slice 3](evolgit-app-slice3.md) and [slice 4](evolgit-app-slice4.md). This is a tracking document. Status: T1–T12 done for staging ([L19–L24](#log)); [T13](#t13) in progress (cached diff on reopen). Discard and Undo remain unavailable under [D7](#d7).
+Resume: follow [the technical plan](evolgit.md#technical-plan), row `3b · Working tree actions`, after [slice 3](evolgit-app-slice3.md) and [slice 4](evolgit-app-slice4.md). This is a tracking document. Status: T1–T12 done for staging ([L19–L24](#log)); [T13](#t13) done (diff refresh on reopen, [L25](#log)). Discard and Undo remain unavailable under [D7](#d7).
 
 ## Specs
 - <a id="s1"></a>S1 — [Technical plan](evolgit.md#technical-plan), row `3b · Working tree actions`, goal cell (verbatim):
@@ -67,7 +67,7 @@ Board first, then core and agent, IPC, UI and proof. Tests alongside each task (
 - <a id="t10"></a>T10 · [S7](#s7), [S9](#s9)–[S10](#s10) · done · [Board-to-app assertion map](evolgit-app-slice5-parity.md), narrow/five-theme screenshots and accessibility checks recorded. Fixed the T7 toggle names, drift feedback, mock labels and spacing; axe reports zero violations ([L17–L18](#log)). Platform proof remains [T12](#t12) · route: writer · commits: `cd0bd39`, `7fa29aa`
 - <a id="t11"></a>T11 · [S1](#s1)–[S10](#s10) · done · Independent verification on `7fa29aa` covered disposable Linux repositories, UI/mock checks and the design suite ([L19](#log)). A linked-worktree regression test pins the [D7](#d7) refusal with a held lock. Platform proof remains [T12](#t12) · route: writer · test commit: `pending`
 - <a id="t12"></a>T12 · [S2](#s2), [S5](#s5), [S8](#s8), [S10](#s10) · done · Staging proven on Windows and WSL ([L20–L24](#log)); [checklist and limits](#windows-and-wsl-checklist-t12) · route: writer · commit: —
-- <a id="t13"></a>T13 · [S1](#s1), [S5](#s5), [S9](#s9) · in progress · Re-read a file's diff on every expand (G8, [L23–L24](#log)) · route: writer · commit: pending
+- <a id="t13"></a>T13 · [S1](#s1), [S5](#s5), [S9](#s9) · done · Re-read a file's diff on every expand (G8, [L23–L25](#log)) · route: writer · commit: `7c8207b`
 
 Acceptance (plan row 3b, [S2](#s2)): the app reproduces the scoped Workbench and its keyboard/focus contract; disposable repositories on Windows and WSL prove the staged set, actual discard target and bytes, non-mutation on Cancel or excluded new paths, pending-update refusal, Retry rechecks and the scope of any recovery offered. Linux and headless tests do not count as Windows or WSL proof.
 
@@ -265,3 +265,7 @@ First run: [user report, sections A–J](evolgit-app-slice5-t12.md) on `b311dac`
 - L24 — User decisions (2026-12-13), verbatim:
   - G8: «Releer al reabrir (recomendado)» — option text: "Cada vez que abres un archivo se vuelve a leer su diff con la revisión actual; si cambió, refresco único con Changed. Coste: una lectura por apertura (en /mnt/c, con archivos grandes, puede tardar segundos)."
   - T12: «Cerrar con límites anotados (recomendado)» — option text: "T12 queda hecho para staging; Discard/Undo/watcher siguen como no verificados por D7 y fila 9, symlink roto en Windows y bloqueo cruzado /mnt/c como pendientes menores."
+- L25 — [T13](#t13) G8 fix (`7c8207b`). Opening a file individually or via Expand all re-reads its diff with the current review token. Cached content stays visible during the read to avoid a flash. A superseded read cannot overwrite a newer opening. Refresh still runs automatically at most once, then stops for manual F5, and remains deferred during writes.
+  - **RED → GREEN:** `pnpm --dir ui test` exited 1 (717 passed, 2 failed: both new tests saw only the initial token, with no reopen or replacement read), then exited 0 (719 passed, 33 files). The parent rerun matched. `pnpm --dir ui typecheck` exited 0.
+  - **Parent checks:** `pnpm --dir ui build:mock` exited 0. `node ui/scripts/working-tree-check.mjs`: 12 PASS groups, including “reopening a loaded diff after an external edit refreshes the content without staging”. Native assessment of `7c8207b`: medium; review not due (under budget).
+  - **Unverified on real Windows and WSL.** Optional retest: open a diff, edit the file externally, collapse and reopen it, then check that the diff reflects the edit.
