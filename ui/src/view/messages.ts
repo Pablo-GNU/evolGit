@@ -116,6 +116,7 @@ const messages: Record<string, Entry> = {
     title: "A commit is already running",
     hint: "Wait for it to finish, or cancel it, before starting another commit in this repository.",
   }),
+  stage_unreadable: () => ({ title: "Cannot read a staging target" }),
   write_busy: () => ({
     title: "Another write is already running",
     hint: "Wait for it to finish, then review the changes again before retrying.",

@@ -571,12 +571,12 @@ pub(crate) struct Fingerprint {
     digest: [u64; 2],
 }
 
-pub(crate) fn working_file(root: &Path, path: &GitPath) -> Result<Option<Fingerprint>, CoreError> {
+fn working_file(root: &Path, path: &GitPath) -> Result<Option<Fingerprint>, CoreError> {
     let relative = relative_path(path)?;
     fingerprint(&root.join(relative)).map_err(|error| unreadable(path, error))
 }
 
-fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
+pub(super) fn check_ancestors(path: &Path) -> io::Result<()> {
     // Check existing ancestors even for absent targets, where Git restore
     // could create the leaf. Do not use a directory or link as a pathspec.
     for parent in path.ancestors().skip(1) {
@@ -587,15 +587,24 @@ fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
             Err(error) => return Err(error),
         }
     }
+    Ok(())
+}
+
+fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
+    check_ancestors(path)?;
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && fs::canonicalize(path)? == path => meta,
         Ok(_) => return Err(io::Error::other("path is not a regular file")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    regular_fingerprint(path, &meta).map(Some)
+}
+
+pub(super) fn regular_fingerprint(path: &Path, meta: &Metadata) -> io::Result<Fingerprint> {
     let mut file = File::open(path)?;
     let opened = file.metadata()?;
-    if !opened.is_file() || !same_file(&meta, &opened) || fs::canonicalize(path)? != path {
+    if !opened.is_file() || !same_file(meta, &opened) || fs::canonicalize(path)? != path {
         return Err(io::Error::other("path changed while opening"));
     }
     let mut a = REVIEW_HASH.build_hasher();
@@ -614,14 +623,14 @@ fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
     if file.read(&mut chunk[..1])? != 0 || !same_file(&opened, &fs::symlink_metadata(path)?) {
         return Err(io::Error::other("file changed while reading"));
     }
-    Ok(Some(Fingerprint {
+    Ok(Fingerprint {
         mode: file_mode(&opened),
         len: opened.len(),
         digest: [a.finish(), b.finish()],
-    }))
+    })
 }
 
-fn same_file(a: &Metadata, b: &Metadata) -> bool {
+pub(super) fn same_file(a: &Metadata, b: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

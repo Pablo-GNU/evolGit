@@ -59,6 +59,26 @@ it("opens the first file by default, keeps the selected path and layout, and iso
   expect(b.files().map(({ key }) => b.expanded(key))).toEqual([true, false]);
 });
 
+it("refreshes one stale lazy expansion under the new token without replaying a write", async () => {
+  const both = withStatus({ unstaged: [file, other] });
+  const read = vi.fn<IpcClient["worktreeDiff"]>().mockImplementation(async (request) => {
+    if (request.pathRaw === other.path.raw && request.snapshotToken === "before") {
+      return { ok: false, error: { code: "stale_snapshot", message: "old" } };
+    }
+    return { ok: true, value: { ...patch("unstaged", request.snapshotToken!), path: request.pathRaw === other.path.raw ? other.path : file.path } };
+  });
+  const write = vi.fn<IpcClient["worktreeStage"]>();
+  const refresh = vi.fn(async () => { await tree.update(both, "fresh"); });
+  const staging = createStaging({ target, write, refresh, changed: vi.fn(), cooldown: createCooldown(), snapshot: () => "before" });
+  const tree = createWorkingTree(target, read, vi.fn(), staging.refreshDiff);
+  await tree.update(both, "before");
+  await tree.expandAll(true);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(tree.diff(other.path.raw, "unstaged")).toMatchObject({ ok: true, value: { hunkReview: "fresh" } });
+  expect(staging.notice()?.changedPath).toBe(other.path.raw);
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("does not put a superseded diff or review back after a status refresh", async () => {
   let finish!: (value: IpcResult<WorktreeDiffDto>) => void;
   const read = vi.fn<IpcClient["worktreeDiff"]>()
@@ -176,6 +196,14 @@ it.each(["file", "all"] as const)("keeps the original %s review on lock Retry an
   advance(600);
   await runner.retry();
   expect(write).toHaveBeenCalledTimes(2);
+});
+
+it("reports an unreadable bulk target by name without a Changed badge or Retry", async () => {
+  const { runner, write, stageAll } = staging();
+  const message = "Cannot read locked.txt for staging. Nothing was staged. Check access, then refresh and review again.";
+  write.mockResolvedValue({ ok: false, error: { code: "stage_unreadable", message } });
+  await runner.run(stageAll);
+  expect(runner.notice()).toEqual({ text: message });
 });
 
 it("refuses an overlapping write, then sends a deliberate Retry through the original review", async () => {

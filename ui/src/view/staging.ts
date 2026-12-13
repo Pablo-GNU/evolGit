@@ -2,7 +2,7 @@ import type { createCooldown } from "../guard";
 import type { IpcClient } from "../ipc/client";
 import type { PathDto, WorktreeStatusDto } from "../ipc/types";
 import { errorMessage } from "./messages";
-import type { StageAction, TreeTarget } from "./working-tree";
+import type { StageAction, TreeTarget, WorkingFile } from "./working-tree";
 
 const lock = "Another Git process is using this repository (index.lock).";
 const locked = `${lock} Still busy`;
@@ -81,7 +81,9 @@ export function createStaging(input: {
     }
     if (error.code === "index_refresh_failed") await input.refresh();
     running = false;
-    if (error.code === "index_locked") {
+    if (error.code === "stage_unreadable") {
+      show({ text: error.message });
+    } else if (error.code === "index_locked") {
       retry = { action, snapshotToken };
       show({ text: locked, lockPath: lockPath ?? ".git/index.lock", retry: true });
     } else {
@@ -91,6 +93,19 @@ export function createStaging(input: {
     }
   }
   return {
+    // Expand all may report many stale sides at once. One fresh token and
+    // status reload all open sections; never replay a write or an ordinal.
+    async refreshDiff(file: WorkingFile) {
+      if (running || !input.snapshot()) return;
+      running = true;
+      retry = undefined;
+      await input.refresh();
+      running = false;
+      if (input.snapshot()) show({
+        changedPath: file.key,
+        text: `${file.name} changed on disk. The diff was refreshed. Review it before staging.`,
+      });
+    },
     running: () => running,
     notice: () => notice,
     run: (action: StageAction) => run(action),

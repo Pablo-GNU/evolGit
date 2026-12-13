@@ -1,6 +1,10 @@
 //! Stage and unstage in one registered worktree without writing checkout bytes.
 
-use std::path::Path;
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub use evolgit_git::runner::StageDirection;
 use evolgit_git::{
@@ -10,7 +14,9 @@ use evolgit_git::{
 };
 
 use super::{
+    canonical,
     diff::{not_a_change, relative_path},
+    discard::{check_ancestors, regular_fingerprint, Fingerprint},
     native_git_path, DiffContent, DiffSide, Repository, RepositoryService, WorktreeStatus,
 };
 use crate::{
@@ -42,7 +48,86 @@ pub enum StageEvent<'a> {
     WriteLocked { path: &'a Path },
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum StageIdentity {
+    Missing,
+    Link(OsString),
+    Gitlink(String),
+    Bytes(Fingerprint),
+    #[cfg(unix)]
+    Stat {
+        device: u64,
+        inode: u64,
+        mode: u32,
+        size: u64,
+        modified: std::time::SystemTime,
+        changed: (i64, i64),
+    },
+}
+
 impl RepositoryService {
+    /// Capture only what add can record. Never traverse a symlink ancestor,
+    /// or let Git discover the enclosing checkout for a directory target.
+    pub(crate) fn stage_identity(
+        &self,
+        root: &Path,
+        path: &GitPath,
+        _previous: Option<&StageIdentity>,
+    ) -> Option<StageIdentity> {
+        // Strip the trailing slash Git gives an untracked embedded repository:
+        // lstat with a trailing slash would follow a substituted leaf symlink.
+        let relative: PathBuf = relative_path(path).ok()?.components().collect();
+        let file = root.join(relative);
+        check_ancestors(&file).ok()?;
+        let meta = match fs::symlink_metadata(&file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Some(StageIdentity::Missing)
+            }
+            Err(_) => return None,
+        };
+        if meta.is_symlink() {
+            return Some(StageIdentity::Link(
+                fs::read_link(file).ok()?.into_os_string(),
+            ));
+        }
+        if fs::canonicalize(&file).ok()? != file {
+            return None;
+        }
+        if meta.is_dir() {
+            let top = self
+                .rev_parse_path(&file, evolgit_git::RevParseQuery::ShowToplevel)
+                .ok()?;
+            if canonical(&top)? != file {
+                return None;
+            }
+            return Some(StageIdentity::Gitlink(
+                self.runner.tip_commit(&file).ok()??.sha,
+            ));
+        }
+        if !meta.is_file() {
+            return None;
+        }
+        // Keep the original kind through the recheck. A racy review must
+        // still compare bytes even after its timestamp has aged.
+        #[cfg(unix)]
+        if !matches!(_previous, Some(StageIdentity::Bytes(_)))
+            && crate::classify_location(&root.to_string_lossy())
+                != crate::LocationKind::WindowsMountedInWsl
+        {
+            if let Some(stamp) = stable_stamp(&meta) {
+                let opened = fs::File::open(&file).ok()?.metadata().ok()?;
+                if !super::discard::same_file(&meta, &opened) {
+                    return None;
+                }
+                return Some(stamp);
+            }
+        }
+        regular_fingerprint(&file, &meta)
+            .ok()
+            .map(StageIdentity::Bytes)
+    }
+
     /// Update the selected index and return its fresh status. The snapshot is
     /// the one in `commit_context`; hunks additionally verify the exact diff
     /// shown by `worktree_diff`. Git's lock does not make the recheck and
@@ -100,7 +185,7 @@ impl RepositoryService {
                 StageScope::All => {
                     // Report the affected path even when an edit also changed
                     // status membership (for example a recreated deletion).
-                    if let Some(path) = snapshot.changed_stage_path(&dir, None, None) {
+                    if let Some(path) = snapshot.changed_stage_path(self, &dir, None, None)? {
                         on_event(StageEvent::Changed { path });
                         return Err(CoreError::StaleStageReview);
                     }
@@ -121,7 +206,7 @@ impl RepositoryService {
                 let source = file_source(&groups, direction, path)?;
                 if direction == StageDirection::Stage
                     && snapshot
-                        .changed_stage_path(&dir, Some(path), source)
+                        .changed_stage_path(self, &dir, Some(path), source)?
                         .is_some()
                 {
                     return Err(CoreError::StaleStageReview);
@@ -178,6 +263,32 @@ impl RepositoryService {
             .map_err(|cause| CoreError::IndexRefreshFailed(Box::new(cause)))?;
         Ok(WorktreeStatus::from_report(refreshed, entry))
     }
+}
+
+// A caller can restore mtime, but not Unix ctime. Use both plus file
+// identity only outside the two-second coarse-filesystem race window.
+// On Windows std exposes creation time, not change time: compare bytes.
+#[cfg(unix)]
+fn stable_stamp(meta: &fs::Metadata) -> Option<StageIdentity> {
+    use std::{
+        os::unix::fs::MetadataExt,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    let cutoff = SystemTime::now().checked_sub(Duration::from_secs(2))?;
+    let modified = meta.modified().ok()?;
+    if modified >= cutoff
+        || meta.ctime() >= i64::try_from(cutoff.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?
+    {
+        return None;
+    }
+    Some(StageIdentity::Stat {
+        device: meta.dev(),
+        inode: meta.ino(),
+        mode: meta.mode(),
+        size: meta.len(),
+        modified,
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
 }
 
 // Git can lose the race for the index lock after our wait. Match its C-locale

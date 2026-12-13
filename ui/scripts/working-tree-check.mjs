@@ -211,6 +211,24 @@ await inChrome(async ({ open, size, ev, key, call, errors, events }) => {
   assert.equal(await text('#unified-view[aria-pressed=true]'), "Unified");
   console.log("PASS: tab selection, diff state, linked index, commit and clean state are isolated");
 
+  await start("-lazy");
+  await activate("#file-3");
+  await waitForDiffs(ev);
+  assert.deepEqual(await texts("#diff .line-code"), ["External notes"]);
+  assert.equal(await text("#diff .update-badge"), "Changed");
+  assert.equal(await text("#retry-write"), "");
+  await initial();
+  console.log("PASS: stale lazy expansion refreshes the diff without staging");
+
+  await start("-lazy");
+  await write("#stage-file", "Staged file · editor.ts");
+  await activate("#file-3");
+  await waitForDiffs(ev);
+  assert.deepEqual(await texts("#diff .line-code"), ["New working notes", "Second line"]);
+  assert.equal(await text("#write-status"), "");
+  assert.equal(await text("#diff .update-badge"), "");
+  console.log("PASS: expanding a second file after staging uses the refreshed review token");
+
   for (const kind of ["locked", "write-locked", "busy"]) {
     await start(`-${kind}`);
     await saveDraft();

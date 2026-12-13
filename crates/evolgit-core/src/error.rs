@@ -56,6 +56,10 @@ pub enum CoreError {
     },
     /// The staging target or patch differs from what was reviewed.
     StaleStageReview,
+    /// A target could not be read at review or recheck. Nothing was staged.
+    StageUnreadable {
+        path: GitPath,
+    },
     /// Discard execution is disabled until recovery has been proven.
     DiscardUnavailable,
     /// Git cannot receive the reviewed literal path list for restore or rm.
@@ -97,6 +101,7 @@ impl CoreError {
             }
             Self::DiscardUnavailable => "discard_unavailable",
             Self::DiscardMissingCapability => "discard_missing_capability",
+            Self::StageUnreadable { .. } => "stage_unreadable",
             Self::WriteBusy => "write_busy",
             Self::IndexRefreshFailed(_) => "index_refresh_failed",
             Self::IndexLocked { .. } => "index_locked",
@@ -182,6 +187,9 @@ impl fmt::Display for CoreError {
             ),
             Self::StaleDiscardReview => f.write_str(
                 "The selected changes no longer match; refresh and review them again before discarding",
+            ),
+            Self::StageUnreadable { path } => write!(
+                f, "Cannot read {path} for staging. Nothing was staged. Check access, then refresh and review again."
             ),
             Self::WriteBusy => f.write_str("Another write of this repository is still running"),
             Self::IndexRefreshFailed(cause) => write!(f, "The index was updated, but its status could not be refreshed: {cause}"),

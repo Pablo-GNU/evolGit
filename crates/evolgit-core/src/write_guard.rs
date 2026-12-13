@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::repository::{working_file, Fingerprint};
+use crate::{repository::StageIdentity, CoreError, RepositoryService};
 use evolgit_git::{
     path::GitPath,
     status::{
@@ -51,9 +51,9 @@ pub struct WriteSnapshot {
 struct StageReview {
     common_dir: GitPath,
     worktree: GitPath,
-    // None inside Ok means a reviewed deletion. An unreadable path cannot
-    // authorize staging, but must not prevent Commit or unrelated file actions.
-    contents: BTreeMap<GitPath, Result<Option<Fingerprint>, ()>>,
+    // An unreadable path cannot authorize staging, but must not prevent
+    // Commit or unrelated file actions. A deletion has its own identity.
+    contents: BTreeMap<GitPath, Option<StageIdentity>>,
     unstaged: Vec<FileChange>,
     untracked: Vec<GitPath>,
     conflicted: Vec<Conflict>,
@@ -137,6 +137,7 @@ impl WriteSnapshot {
 
     pub(crate) fn bind_stage_review(
         &mut self,
+        service: &RepositoryService,
         common_dir: GitPath,
         worktree: GitPath,
         groups: &StatusGroups,
@@ -159,8 +160,7 @@ impl WriteSnapshot {
             .map(|path| {
                 let review = root
                     .as_ref()
-                    .and_then(|root| working_file(root, path).ok())
-                    .ok_or(());
+                    .and_then(|root| service.stage_identity(root, path, None));
                 (path.clone(), review)
             })
             .collect();
@@ -184,22 +184,31 @@ impl WriteSnapshot {
     /// receives both the destination and the original path.
     pub(crate) fn changed_stage_path(
         &self,
+        service: &RepositoryService,
         dir: &Path,
         file: Option<&GitPath>,
         original: Option<&GitPath>,
-    ) -> Option<&GitPath> {
+    ) -> Result<Option<&GitPath>, CoreError> {
         let root = fs::canonicalize(dir).ok();
-        let review = self.stage_review.as_ref()?;
-        review.contents.iter().find_map(|(path, before)| {
+        let review = self
+            .stage_review
+            .as_ref()
+            .ok_or(CoreError::StaleStageReview)?;
+        for (path, before) in &review.contents {
             if file.is_some() && file != Some(path) && original != Some(path) {
-                return None;
+                continue;
             }
-            let Ok(expected) = before else {
-                return Some(path);
-            };
-            let now = root.as_ref().and_then(|root| working_file(root, path).ok());
-            (now.as_ref() != Some(expected)).then_some(path)
-        })
+            let unreadable = || CoreError::StageUnreadable { path: path.clone() };
+            let expected = before.as_ref().ok_or_else(unreadable)?;
+            let now = root
+                .as_ref()
+                .and_then(|root| service.stage_identity(root, path, Some(expected)))
+                .ok_or_else(unreadable)?;
+            if &now != expected {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn working_changes_match(

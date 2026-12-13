@@ -364,6 +364,7 @@ export const ipcErrorCodes = [
   "wsl_commit_unavailable",
   // cancel_commit named a commit that is not running (finished, or never started).
   "unknown_operation",
+  "stage_unreadable",
   // An index write overlaps another write, or wrote successfully but could not read fresh status.
   "write_busy",
   "index_refresh_failed",

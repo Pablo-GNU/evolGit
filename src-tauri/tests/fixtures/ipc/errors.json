@@ -120,6 +120,10 @@
     "message": "No commit with this id is running"
   },
   {
+    "code": "stage_unreadable",
+    "message": "Cannot read locked.txt for staging. Nothing was staged. Check access, then refresh and review again."
+  },
+  {
     "code": "write_busy",
     "message": "Another write of this repository is still running"
   },

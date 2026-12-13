@@ -472,6 +472,9 @@ fn error_fixture() {
         IpcError::unknown_operation(),
     ]);
     errors.extend([
+        IpcError::from(CoreError::StageUnreadable {
+            path: path(b"locked.txt"),
+        }),
         IpcError::from(CoreError::WriteBusy),
         IpcError::from(CoreError::IndexRefreshFailed(Box::new(
             CoreError::PathOutsideRepository,

@@ -71,6 +71,205 @@ fn stale_bytes(name: &str, scope: StageScope, wait: bool) {
 }
 
 #[test]
+fn same_size_and_restored_mtime_are_not_proof_of_reviewed_content() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let path = dir.join("artifact");
+    fs::write(&path, b"reviewed").unwrap();
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let set_time = || {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap()
+    };
+    set_time();
+    let before = index(&dir);
+    // Age ctime out of the racy window. Reading a cold artifact would update
+    // this old atime on both strictatime and relatime filesystems.
+    #[cfg(target_os = "linux")]
+    {
+        let times = fs::FileTimes::new().set_accessed(stamp);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+    let snapshot = service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    #[cfg(target_os = "linux")]
+    assert_eq!(fs::metadata(&path).unwrap().accessed().unwrap(), stamp);
+    fs::write(&path, b"external").unwrap();
+    set_time();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+    for scope in [StageScope::File(GitPath::from("artifact")), StageScope::All] {
+        let error = service
+            .worktree_stage(
+                &repo,
+                &repo.root,
+                StageDirection::Stage,
+                &scope,
+                &snapshot,
+                |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "stale_snapshot");
+        assert_eq!(index(&dir), before);
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_link_reviews_its_target_without_following_it() {
+    use std::os::unix::fs::symlink;
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let path = dir.join("link");
+    let name = GitPath::from("link");
+    symlink("missing", &path).unwrap();
+    let context = || service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let stage = |snapshot| {
+        service.worktree_stage(
+            &repo,
+            &repo.root,
+            StageDirection::Stage,
+            &StageScope::All,
+            snapshot,
+            |_| {},
+        )
+    };
+    let before = index(&dir);
+    let snapshot = context();
+    service
+        .reviewed_worktree_diff(
+            &repo,
+            &repo.root,
+            DiffSide::Untracked,
+            &name,
+            Some(&snapshot),
+        )
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    symlink("another", &path).unwrap();
+    assert_eq!(stage(&snapshot).unwrap_err().code(), "stale_snapshot");
+    assert_eq!(index(&dir), before);
+    stage(&context()).unwrap();
+    assert_eq!(git(&dir, &["show", ":link"]), b"another");
+    assert_eq!(fs::read_link(path).unwrap(), Path::new("another"));
+}
+
+#[test]
+fn nested_repository_and_tracked_gitlink_review_the_checked_out_commit() {
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let nested = dir.join("nested");
+    git(&dir, &["init", "--template=", "-b", "main", "nested"]);
+    let advance = || {
+        git(&nested, &["commit", "--allow-empty", "-m", "advance"]);
+    };
+    advance();
+    let context = || service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let stage = |snapshot: &evolgit_core::WriteSnapshot| {
+        service.worktree_stage(
+            &repo,
+            &repo.root,
+            StageDirection::Stage,
+            &StageScope::All,
+            snapshot,
+            |_| {},
+        )
+    };
+    for side in [DiffSide::Untracked, DiffSide::Unstaged] {
+        if side == DiffSide::Unstaged {
+            git(&dir, &["commit", "-m", "track gitlink"]);
+            advance();
+        }
+        let status = service.worktree_status(&repo, &repo.root).unwrap();
+        let name = if side == DiffSide::Untracked {
+            &status.groups.untracked[0]
+        } else {
+            &status.groups.unstaged[0].path
+        };
+        let before = index(&dir);
+        let snapshot = context();
+        service
+            .reviewed_worktree_diff(&repo, &repo.root, side, name, Some(&snapshot))
+            .unwrap();
+        advance();
+        assert_eq!(stage(&snapshot).unwrap_err().code(), "stale_snapshot");
+        assert_eq!(index(&dir), before);
+        let fresh = context();
+        fs::write(nested.join("local"), b"not part of gitlink").unwrap();
+        stage(&fresh).unwrap();
+        assert_eq!(
+            git(&dir, &["rev-parse", ":nested"]),
+            git(&nested, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            fs::read(nested.join("local")).unwrap(),
+            b"not part of gitlink"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_input_blocks_bulk_but_not_other_files_or_a_fresh_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new();
+    let dir = temp.committed_repo();
+    let service = RepositoryService::new();
+    let repo = open(&service, &dir);
+    let path = dir.join("locked.txt");
+    fs::write(&path, b"locked").unwrap();
+    fs::write(dir.join("tracked.txt"), b"unrelated").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let before = index(&dir);
+    let context = || service.commit_context(&repo, &repo.root).unwrap().snapshot;
+    let snapshot = context();
+    let stage = |scope: &StageScope, snapshot: &evolgit_core::WriteSnapshot| {
+        service.worktree_stage(
+            &repo,
+            &repo.root,
+            StageDirection::Stage,
+            scope,
+            snapshot,
+            |_| panic!("not drift"),
+        )
+    };
+    let name = GitPath::from("locked.txt");
+    let error = service
+        .reviewed_worktree_diff(
+            &repo,
+            &repo.root,
+            DiffSide::Untracked,
+            &name,
+            Some(&snapshot),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "stage_unreadable");
+    assert_eq!(error.to_string(), "Cannot read locked.txt for staging. Nothing was staged. Check access, then refresh and review again.");
+    assert_eq!(stage(&StageScope::All, &snapshot).unwrap_err(), error);
+    assert_eq!(index(&dir), before);
+    stage(&StageScope::File(GitPath::from("tracked.txt")), &snapshot).unwrap();
+    assert_eq!(indexed_file(&dir), b"unrelated");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    stage(&StageScope::All, &context()).unwrap();
+    assert_eq!(git(&dir, &["show", ":locked.txt"]), b"locked");
+}
+
+#[test]
 fn stale_file_bytes() {
     stale_bytes(
         "tracked.txt",

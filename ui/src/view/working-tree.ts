@@ -85,7 +85,8 @@ export function splitRows(rows: readonly PatchRow[]): [PatchRow | undefined, Pat
 
 // A fresh selected-worktree status invalidates old patch reviews, not the user's accordion or layout selection.
 // Fetch only expanded files. The cache's identity fences in-flight reads from an older status.
-export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeDiff"], changed: (key?: string) => void) {
+export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeDiff"], changed: (key?: string) => void,
+  refreshDiff?: (file: WorkingFile) => Promise<void>) {
   type Diffs = Map<DiffSideDto, IpcResult<WorktreeDiffDto> | undefined>;
   let files: WorkingFile[] = [];
   let snapshotToken: string | undefined;
@@ -99,10 +100,18 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
     let diffs = cache.get(file.key);
     if (!diffs) cache.set(file.key, diffs = new Map());
     const entries = diffs;
-    return Promise.all(file.sides.filter((side) => !entries.has(side)).map(async (side) => {
+    return Promise.all(file.sides.filter((side) => {
+      const prior = entries.get(side);
+      return !entries.has(side) || (prior && !prior.ok && prior.error.code === "stale_snapshot");
+    }).map(async (side) => {
       entries.set(side, undefined);
       const value = await read({ ...target, pathRaw: file.key, side, ...(snapshotToken && { snapshotToken }) });
       if (cache.get(file.key) !== entries) return;
+      if (!value.ok && value.error.code === "stale_snapshot" && snapshotToken && refreshDiff) {
+        if (current === file.key) selectedHunk = undefined;
+        await refreshDiff(file);
+        if (cache.get(file.key) !== entries) return;
+      }
       entries.set(side, value);
       if (opened.has(file.key)) changed(file.key);
     }));

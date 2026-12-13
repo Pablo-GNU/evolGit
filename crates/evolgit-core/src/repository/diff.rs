@@ -66,22 +66,27 @@ impl RepositoryService {
         let (report, entry) = self.read_status(repo, worktree_path)?;
         let worktree = &entry.worktree.path;
         let groups = report.groups();
-        let diff = self.diff_from_status(worktree, &groups, side, path)?;
         if let Some(snapshot) = snapshot {
             if !snapshot.matches_target(&repo.common_dir, worktree)
                 || snapshot
                     .drift(&WriteSnapshot::from_status(&report))
                     .is_some()
                 || (side != DiffSide::Staged
-                    && (!snapshot.working_changes_match(&groups, Some(path))
-                        || snapshot
-                            .changed_stage_path(&native_git_path(worktree)?, Some(path), None)
-                            .is_some()))
+                    && !snapshot.working_changes_match(&groups, Some(path)))
             {
                 return Err(CoreError::StaleStageReview);
             }
         }
-        Ok(diff)
+        let diff = self.diff_from_status(worktree, &groups, side, path);
+        if let Some(snapshot) = snapshot.filter(|_| side != DiffSide::Staged) {
+            if snapshot
+                .changed_stage_path(self, &native_git_path(worktree)?, Some(path), None)?
+                .is_some()
+            {
+                return Err(CoreError::StaleStageReview);
+            }
+        }
+        diff
     }
 
     pub(super) fn diff_from_status(

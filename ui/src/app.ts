@@ -318,7 +318,6 @@ export function startApp(root: HTMLElement) {
     const target = { repositoryId: session.repository.id, worktreePathRaw: key };
     const selected = () => session.selected === key && tabs.list().some((tab) => tab.session === session);
     const displayed = () => selected() && session === sessionOf();
-    const tree = createWorkingTree(target, ipc.worktreeDiff, (changedPath) => { if (displayed()) renderPanel(changedPath); });
     const staging = createStaging({
       target, write: ipc.worktreeStage, cooldown: guard.cooldown,
       snapshot: () => selected() ? session.stageSnapshot : undefined,
@@ -330,6 +329,9 @@ export function startApp(root: HTMLElement) {
         if (announcement) announce(announcement);
       },
     });
+    const tree = createWorkingTree(target, ipc.worktreeDiff, (changedPath) => {
+      if (displayed()) renderPanel(changedPath);
+    }, staging.refreshDiff);
     const entry = { tree, staging };
     session.trees.set(key, entry);
     return entry;
