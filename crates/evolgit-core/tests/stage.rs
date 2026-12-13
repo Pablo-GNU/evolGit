@@ -246,7 +246,7 @@ fn only_a_bound_review_authorizes_each_staging_scope() {
 
 #[cfg(unix)]
 #[test]
-fn aged_and_racy_reviews_compare_bytes_when_timestamps_change() {
+fn only_byte_reviews_accept_identical_content_after_a_stamp_change() {
     let temp = TempDir::new();
     let dir = temp.committed_repo();
     let service = RepositoryService::new();
@@ -271,6 +271,7 @@ fn aged_and_racy_reviews_compare_bytes_when_timestamps_change() {
     assert_eq!(indexed_file(&dir), b"reviewed\n");
     git(&dir, &["restore", "--staged", "--", "tracked.txt"]);
 
+    let collapsed = context();
     let aged = context();
     let path = GitPath::from("tracked.txt");
     service
@@ -280,12 +281,24 @@ fn aged_and_racy_reviews_compare_bytes_when_timestamps_change() {
     assert_eq!(indexed_file(&dir), b"reviewed\n");
     git(&dir, &["restore", "--staged", "--", "tracked.txt"]);
 
+    // Even a diff must not upgrade a stat-only review into a byte review.
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    for snapshot in [&collapsed, &aged] {
+        assert_eq!(stage(snapshot).unwrap_err().code(), "stale_snapshot");
+        assert_eq!(index(&dir), before);
+        assert_eq!(fs::read(&file).unwrap(), b"reviewed\n");
+    }
     fs::write(&file, b"external\n").unwrap();
     assert_eq!(stage(&aged).unwrap_err().code(), "stale_snapshot");
     assert_eq!(index(&dir), before);
     assert_eq!(fs::read(&file).unwrap(), b"external\n");
+    assert_eq!(stage(&recent).unwrap_err().code(), "stale_snapshot");
+    assert_eq!(index(&dir), before);
     fs::write(&file, b"reviewed\n").unwrap();
-    stage(&aged).unwrap();
+    stage(&recent).unwrap();
     assert_eq!(indexed_file(&dir), b"reviewed\n");
 }
 

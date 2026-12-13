@@ -1033,6 +1033,34 @@ fn diff_and_all_file_and_hunk_actions_use_the_selected_worktree(route: Route) {
             text: "new\n".into()
         }
     );
+    #[cfg(unix)]
+    {
+        // A tokened diff cannot relax the original stat review in either store.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let token = snapshot();
+        diff(
+            DiffSideDto::Unstaged,
+            tracked.raw.clone(),
+            Some(token.clone()),
+        )
+        .unwrap();
+        fs::File::open(linked.join("tracked.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+        assert_code(
+            run(request(
+                StageDirectionDto::Stage,
+                StageScopeDto::File {
+                    path_raw: tracked.raw.clone(),
+                },
+                token,
+            )),
+            "stale_snapshot",
+        );
+        assert_eq!(fs::read(&linked_index).unwrap(), before);
+        is_safe();
+    }
     let token = snapshot();
     let patch = diff(
         DiffSideDto::Unstaged,

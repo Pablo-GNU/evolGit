@@ -100,7 +100,12 @@ export function createWorkingTree(target: TreeTarget, read: IpcClient["worktreeD
     let diffs = cache.get(file.key);
     if (!diffs) cache.set(file.key, diffs = new Map());
     const entries = diffs;
-    return Promise.all(file.sides.filter((side) => !entries.has(side)).map(async (side) => {
+    // A write may have blocked automatic refresh. A new expansion may
+    // retry a stale side, but never start another read while one is pending.
+    return Promise.all(file.sides.filter((side) => {
+      const prior = entries.get(side);
+      return !entries.has(side) || (prior && !prior.ok && prior.error.code === "stale_snapshot");
+    }).map(async (side) => {
       entries.set(side, undefined);
       const value = await read({ ...target, pathRaw: file.key, side, ...(snapshotToken && { snapshotToken }) });
       if (cache.get(file.key) !== entries) return;

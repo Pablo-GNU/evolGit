@@ -106,6 +106,32 @@ it("bounds a continuously stale diff to one automatic refresh and announces manu
   expect(staging.notice()).toBeUndefined();
 });
 
+it("re-reads a stale expansion skipped during a lock wait without retrying the write", async () => {
+  const { runner, refresh, write, stageAll } = staging();
+  const status = withStatus({ unstaged: [file, other] });
+  const read = vi.fn<IpcClient["worktreeDiff"]>().mockResolvedValue({ ok: true, value: patch("unstaged", "stable") });
+  const tree = createWorkingTree(target, read, vi.fn(), runner.refreshDiff);
+  await tree.update(status, "before");
+  const stale = { ok: false, error: { code: "stale_snapshot", message: "old" } } as const;
+  read.mockResolvedValueOnce(stale).mockResolvedValueOnce(stale);
+  write.mockImplementationOnce(async (_, event) => {
+    event({ attempt: 1, max: 5, path: "/repo/.git/index.lock" });
+    await tree.toggle(other.path.raw);
+    expect(tree.diff(other.path.raw, "unstaged")).toEqual(stale);
+    expect(refresh).not.toHaveBeenCalled();
+    return { ok: false, error: { code: "index_locked", message: "held" } };
+  });
+  await runner.run(stageAll);
+  expect(runner.notice()?.retry).toBe(true);
+  refresh.mockImplementationOnce(async () => { await tree.update(status, "fresh"); });
+  await tree.toggle(other.path.raw);
+  await tree.toggle(other.path.raw);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(tree.diff(other.path.raw, "unstaged")).toMatchObject({ ok: true, value: { hunkReview: "stable" } });
+  expect(runner.notice()?.changedPath).toBe(other.path.raw);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 it("releases the worktree when refreshing a stale lazy diff rejects", async () => {
   const { runner, refresh, write, stageAll, staged } = staging();
   refresh.mockRejectedValueOnce(new Error("refresh failed"));

@@ -80,13 +80,7 @@ impl RepositoryService {
         let diff = self.diff_from_status(worktree, &groups, side, path);
         if let Some(snapshot) = snapshot.filter(|_| side != DiffSide::Staged) {
             if snapshot
-                .changed_stage_path(
-                    self,
-                    &native_git_path(worktree)?,
-                    Some(path),
-                    None,
-                    diff.is_ok(),
-                )?
+                .changed_stage_path(self, &native_git_path(worktree)?, Some(path), None)?
                 .is_some()
             {
                 return Err(CoreError::StaleStageReview);

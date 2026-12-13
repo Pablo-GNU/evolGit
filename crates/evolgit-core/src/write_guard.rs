@@ -160,7 +160,7 @@ impl WriteSnapshot {
             .map(|path| {
                 let review = root
                     .as_ref()
-                    .and_then(|root| service.stage_identity(root, path, None, false));
+                    .and_then(|root| service.stage_identity(root, path, None));
                 (path.clone(), review)
             })
             .collect();
@@ -188,7 +188,6 @@ impl WriteSnapshot {
         dir: &Path,
         file: Option<&GitPath>,
         original: Option<&GitPath>,
-        review_diff: bool,
     ) -> Result<Option<&GitPath>, CoreError> {
         let root = fs::canonicalize(dir).ok();
         let review = self
@@ -203,7 +202,7 @@ impl WriteSnapshot {
             let expected = before.as_ref().ok_or_else(unreadable)?;
             let now = root
                 .as_ref()
-                .and_then(|root| service.stage_identity(root, path, Some(expected), review_diff))
+                .and_then(|root| service.stage_identity(root, path, Some(expected)))
                 .ok_or_else(unreadable)?;
             if &now != expected {
                 return Ok(Some(path));
