@@ -257,7 +257,7 @@ impl AppState {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn with_scan_entry_delay(mut self, delay: Duration) -> Self {
         self.scan_entry_delay = delay;
         self
@@ -271,7 +271,7 @@ impl AppState {
 
     /// Tests: the Git a clone runs. A stand-in program keeps a case from depending
     /// on this machine's Git, and lets a test hold a clone open.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn with_clone_runner(mut self, runner: CloneRunner) -> Self {
         self.clone_runner = runner;
         self
@@ -315,7 +315,7 @@ impl AppState {
 
     /// Tests: makes the native repository `id` look like one reached through the
     /// WSL share of `distro`, which no native open can produce on Linux.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn insert_unc_for_test(&self, id: &str, distro: &str) {
         if let Some(entry) = self.repos().ok().as_mut().and_then(|r| r.get_mut(id)) {
             if let Handle::Native(repository) = &mut entry.handle {

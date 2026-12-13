@@ -16,6 +16,13 @@ it.each(Object.entries(sources))("%s has no CSP-unsafe constructs", (_name, code
   for (const pattern of forbidden) expect(String(code), String(pattern)).not.toMatch(pattern);
 });
 
+it("has no UI route to Discard confirmation while recovery is unverified", () => {
+  const uiSources = Object.entries(sources).filter(([path]) => !path.startsWith("./ipc/"));
+  for (const [path, code] of uiSources) {
+    expect(String(code), path).not.toMatch(/\bworktreeDiscard\b|\bworktree_discard\b/);
+  }
+});
+
 it("index.html has no inline style or script", () => {
   expect(indexHtml).not.toMatch(/\sstyle\s*=/i);
   expect(indexHtml).not.toMatch(/<style\b/i);

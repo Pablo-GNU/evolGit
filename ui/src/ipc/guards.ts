@@ -19,6 +19,9 @@ import {
   type CommitPreviewDto,
   type CommitStartedDto,
   type DestinationAfterDto,
+  type DiffContentDto,
+  type DiscardPreviewDto,
+  type DiscardResultDto,
   type GpgFormatDto,
   type HeadDto,
   type HeadSnapshotDto,
@@ -43,11 +46,15 @@ import {
   type LocationCheckDto,
   type LocationDto,
   type OpenRepositoryDto,
+  type PatchHunkDto,
   type PathDto,
   type ReasonDto,
   type RecentRepositoryDto,
   type RepositoryDto,
   type WarningDto,
+  type StageEventDto,
+  type StageLockDto,
+  type WorktreeDiffDto,
   type WorktreeDto,
   type WorktreeStatusDto,
   type WslProblemDto,
@@ -285,6 +292,82 @@ const isGroups = object<GroupsDto>({
   conflicted: arrayOf(isConflict),
 });
 const isStatus = object<WorktreeStatusDto>({ branch: isBranch, groups: isGroups, worktree: isWorktree });
+const nonnegativeInteger: Guard<number> = (value): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isPatchHunk = object<PatchHunkDto>({
+  oldStart: nonnegativeInteger, oldLines: nonnegativeInteger,
+  newStart: nonnegativeInteger, newLines: nonnegativeInteger, text: string,
+});
+const isPatch = object<Extract<DiffContentDto, { kind: "patch" }>>({
+  kind: oneOf("patch"), header: string, hunks: arrayOf(isPatchHunk),
+});
+const isUntrackedDiff = object<Extract<DiffContentDto, { kind: "untracked" }>>({
+  kind: oneOf("untracked"), text: string,
+});
+const isUnavailableDiff = object<Extract<DiffContentDto, { kind: "unavailable" }>>({
+  kind: oneOf("unavailable"),
+  reason: oneOf("binary", "nonUtf8", "tooLarge", "noPatch", "unsupported", "unreadable"),
+});
+const isDiffContent: Guard<DiffContentDto> = (value): value is DiffContentDto =>
+  isPatch(value) || isUntrackedDiff(value) || isUnavailableDiff(value);
+const isDiff = object<WorktreeDiffDto>({
+  side: oneOf("staged", "unstaged", "untracked"), path: isPath,
+  originalPath: { optional: isPath }, content: isDiffContent,
+  hunkReview: { optional: string },
+});
+const isWorktreeDiff: Guard<WorktreeDiffDto> = (value): value is WorktreeDiffDto =>
+  isDiff(value) && (value.hunkReview === undefined || value.content.kind === "patch");
+
+const isStageWait = object<StageLockDto>({
+  attempt: u32, max: u32, path: string,
+});
+const isStageWriteLocked = object<Extract<StageEventDto, { event: "writeLocked" }>>({
+  event: oneOf("writeLocked"), path: string,
+});
+const isStageChanged = object<Extract<StageEventDto, { event: "changed" }>>({
+  event: oneOf("changed"), path: isPath,
+});
+const isStageLock: Guard<StageLockDto> = (value): value is StageLockDto =>
+  isStageWait(value) && value.attempt >= 1 && value.attempt <= value.max;
+const isStageEvent: Guard<StageEventDto> = (value): value is StageEventDto =>
+  isStageChanged(value) || isStageWriteLocked(value) || isStageLock(value);
+
+export const parseWorktreeDiffDto = (value: unknown): WorktreeDiffDto =>
+  parse(value, isWorktreeDiff, "WorktreeDiffDto");
+export const parseStageEventDto = (value: unknown): StageEventDto =>
+  parse(value, isStageEvent, "StageEventDto");
+
+export const parseDiscardLockDto = (value: unknown): StageLockDto =>
+  parse(value, isStageLock, "DiscardLockDto");
+
+const isDiscardAction = oneOf(
+  "restoreHead", "deleteStagedNew", "deleteUntracked", "reverseUnstagedHunk", "reverseStagedHunk",
+);
+const isDiscardPreview = object<DiscardPreviewDto>({
+  worktree: isPath,
+  steps: arrayOf(object<DiscardPreviewDto["steps"][number]>({
+    action: isDiscardAction, args: arrayOf(string), paths: arrayOf(isPath), patch: { optional: string },
+  })),
+  excludedNewFiles: arrayOf(isPath),
+  recoveryUnavailableReason: string,
+  review: string,
+});
+const observedChange: Guard<boolean | null> = (value): value is boolean | null =>
+  value === null || boolean(value);
+const isDiscardResult = object<DiscardResultDto>({
+  effects: arrayOf(object<DiscardResultDto["effects"][number]>({
+    path: isPath, indexChanged: observedChange, worktreeChanged: observedChange,
+  })),
+  unattemptedPaths: arrayOf(isPath),
+  failure: { optional: object<NonNullable<DiscardResultDto["failure"]>>({
+    action: isDiscardAction, code: oneOf(...ipcErrorCodes), message: string,
+  }) },
+});
+export const parseDiscardPreviewDto = (value: unknown): DiscardPreviewDto =>
+  parse(value, isDiscardPreview, "DiscardPreviewDto");
+export const parseDiscardResultDto = (value: unknown): DiscardResultDto =>
+  parse(value, isDiscardResult, "DiscardResultDto");
+
 const isError = object<IpcError>({ code: oneOf(...ipcErrorCodes), message: string });
 
 const i32: Guard<number> = (value): value is number =>

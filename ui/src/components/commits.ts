@@ -34,7 +34,8 @@ export function createCommitsColumn(onOpen: (opener: HTMLElement) => void) {
     h("ol", { id: "revisions", class: "revision-list" }, row),
     trigger);
 
-  function render(model: CommitsModel | undefined) {
+  function render(model: CommitsModel | undefined, staging = false) {
+    open.setAttribute("aria-disabled", String(staging));
     element.hidden = !model;
     summary.textContent = model?.summary ?? "";
     trigger.hidden = !model?.trigger;

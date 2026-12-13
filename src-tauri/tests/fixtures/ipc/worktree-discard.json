@@ -1,0 +1,58 @@
+{
+  "previewRequest": {
+    "repositoryId": "r1",
+    "worktreePathRaw": "L3JlcG8=",
+    "selection": { "scope": { "kind": "all" }, "deleteNewFiles": false }
+  },
+  "confirmRequest": {
+    "repositoryId": "r1",
+    "worktreePathRaw": "L3JlcG8=",
+    "selection": { "scope": { "kind": "all" }, "deleteNewFiles": false },
+    "review": "discard-review"
+  },
+  "preview": {
+    "worktree": { "display": "/repo", "raw": "L3JlcG8=" },
+    "steps": [{
+      "action": "restoreHead",
+      "args": ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul", "--"],
+      "paths": [{ "display": "a", "raw": "YQ==" }]
+    }],
+    "excludedNewFiles": [{ "display": "b", "raw": "Yg==" }],
+    "recoveryUnavailableReason": "Discard is unavailable because exact Undo has not been proven on Windows and WSL.",
+    "review": "discard-review"
+  },
+  "hunkPreview": {
+    "worktree": { "display": "/repo", "raw": "L3JlcG8=" },
+    "steps": [{
+      "action": "reverseUnstagedHunk",
+      "args": ["-c", "apply.ignoreWhitespace=no", "apply", "-R", "--recount", "--whitespace=nowarn", "-"],
+      "paths": [{ "display": "tracked.txt", "raw": "dHJhY2tlZC50eHQ=" }],
+      "patch": "diff --git a/tracked.txt b/tracked.txt\nindex df967b96a579e45a18b8251732d16804b2e56a55..6e5aa7ceca195942768e6e0997c3a0271b07fffc 100644\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-base\n+dirty\n"
+    }],
+    "excludedNewFiles": [],
+    "recoveryUnavailableReason": "Discard is unavailable because exact Undo has not been proven on Windows and WSL.",
+    "review": "hunk-discard-review"
+  },
+  "success": {
+    "effects": [{ "path": { "display": "tracked.txt", "raw": "dHJhY2tlZC50eHQ=" }, "indexChanged": false, "worktreeChanged": true }],
+    "unattemptedPaths": []
+  },
+  "events": [{ "attempt": 1, "max": 5, "path": "/repo/.git/index.lock" }],
+  "refusals": [
+    { "code": "discard_unavailable", "message": "Discard is unavailable because exact Undo has not been proven on Windows and WSL." },
+    { "code": "stale_snapshot", "message": "The selected changes no longer match; refresh and review them again before discarding" },
+    { "code": "invalid_path", "message": "Expected a non-empty base64 path without NUL bytes" },
+    { "code": "index_locked", "message": "Another Git process holds the index lock /repo/.git/index.lock. EvolGit does not remove it; wait for that process to finish, then retry" },
+    { "code": "write_busy", "message": "Another write of this repository is still running" },
+    { "code": "discard_missing_capability", "message": "Discard needs Git 2.26 or newer for --pathspec-from-file and --pathspec-file-nul." }
+  ],
+  "partial": {
+    "effects": [{ "path": { "display": "a", "raw": "YQ==" }, "indexChanged": null, "worktreeChanged": true }],
+    "unattemptedPaths": [{ "display": "b", "raw": "Yg==" }, { "display": "c", "raw": "Yw==" }],
+    "failure": {
+      "action": "deleteStagedNew",
+      "code": "index_locked",
+      "message": "Another Git process holds the index lock /repo/.git/index.lock. EvolGit does not remove it; wait for that process to finish, then retry"
+    }
+  }
+}

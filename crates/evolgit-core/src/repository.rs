@@ -1,7 +1,6 @@
-//! Opens repositories and inspects worktrees without writing to Git metadata.
+//! Repository inspection and guarded writes in the selected worktree.
 //!
-//! All Git operations go through the read-only runner. Status always checks a
-//! fresh worktree listing before passing a worktree path to Git.
+//! Resolve the target against a fresh worktree listing before passing it to Git.
 
 use std::{
     fs, io,
@@ -19,18 +18,46 @@ use crate::{
     classify_location,
     commit_context::{AuthorIdentity, CommitContext, IdentityUnset, StagedSummary},
     parse_input_path, warnings,
-    write_guard::WriteSnapshot,
+    write_guard::{ActiveWrite, WriteSnapshot},
     CoreError, Environment, LocationKind, LocationWarning,
 };
 
 mod commit_write;
-pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
+mod diff;
+mod discard;
+#[cfg(test)]
+#[path = "../tests/discard_probe.rs"]
+mod discard_probes;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod discard_test_support;
+#[cfg(test)]
+#[path = "../tests/discard.rs"]
+mod discard_tests;
+mod stage;
 
+pub use commit_write::{CommitEvent, CommitPreview, CommitReport, CommitResult};
+pub use diff::{DiffContent, DiffSide, DiffUnavailable, PatchHunk, WorktreeDiff};
+pub use discard::{
+    DiscardAction, DiscardEffect, DiscardFailure, DiscardPreview, DiscardRequest, DiscardResult,
+    DiscardScope, DiscardStep, DISCARD_UNAVAILABLE_REASON,
+};
+pub(crate) use stage::StageIdentity;
+pub use stage::{StageDirection, StageEvent, StageScope};
+
+/// Repository inspection and guarded writes in the selected environment.
+///
+/// A production caller cannot opt into the test-only Discard engine:
+/// ```compile_fail
+/// evolgit_core::RepositoryService::new().with_discard_enabled_for_tests();
+/// ```
 pub struct RepositoryService {
     runner: GitRunner,
     /// Runs the same Git program as `runner`.
     commit_runner: CommitRunner,
     environment: Environment,
+    #[cfg(test)]
+    discard_enabled: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -79,6 +106,17 @@ pub struct WorktreeStatus {
     pub entry: WorktreeEntry,
 }
 
+impl WorktreeStatus {
+    fn from_report(report: StatusReport, entry: WorktreeEntry) -> Self {
+        Self {
+            groups: report.groups(),
+            branch: report.branch,
+            unknown_headers: report.unknown_headers,
+            entry,
+        }
+    }
+}
+
 impl Default for RepositoryService {
     fn default() -> Self {
         Self::new()
@@ -95,7 +133,18 @@ impl RepositoryService {
             commit_runner: CommitRunner::new().with_program(runner.program().to_path_buf()),
             runner,
             environment: Environment::Native,
+            #[cfg(test)]
+            discard_enabled: false,
         }
+    }
+
+    /// Exercises the destructive engine in disposable repositories. This is
+    /// not recovery proof; production constructors must leave the gate closed
+    /// until a verified recovery implementation exists (slice 5 D7).
+    #[cfg(test)]
+    fn with_discard_enabled_for_tests(mut self) -> Self {
+        self.discard_enabled = true;
+        self
     }
 
     /// What the Git this service runs supports, without opening a repository.
@@ -321,12 +370,7 @@ impl RepositoryService {
         worktree_path: &GitPath,
     ) -> Result<WorktreeStatus, CoreError> {
         let (report, entry) = self.read_status(repo, worktree_path)?;
-        Ok(WorktreeStatus {
-            groups: report.groups(),
-            branch: report.branch,
-            unknown_headers: report.unknown_headers,
-            entry,
-        })
+        Ok(WorktreeStatus::from_report(report, entry))
     }
 
     /// The listed, available, non-bare worktree at `worktree_path`.
@@ -358,9 +402,26 @@ impl RepositoryService {
         worktree_path: &GitPath,
     ) -> Result<(StatusReport, WorktreeEntry), CoreError> {
         let entry = self.resolve_worktree(repo, worktree_path)?;
-        let output = self.runner.status(native_git_path(&entry.worktree.path)?)?;
-        let report = parse_status(&output.stdout).map_err(CoreError::ParseStatus)?;
+        let report = self.status_report(&native_git_path(&entry.worktree.path)?)?;
         Ok((report, entry))
+    }
+
+    fn status_report(&self, dir: &Path) -> Result<StatusReport, CoreError> {
+        let output = self.runner.status(dir)?;
+        parse_status(&output.stdout).map_err(CoreError::ParseStatus)
+    }
+
+    fn index_lock_path(&self, dir: &Path) -> Result<PathBuf, CoreError> {
+        let git_dir = self.rev_parse_path(dir, RevParseQuery::GitDir)?;
+        Ok(native_git_path(&git_dir)?.join("index.lock"))
+    }
+
+    fn begin_write(&self, repo: &Repository) -> Result<ActiveWrite, CoreError> {
+        let common = native_git_path(&repo.common_dir)?;
+        // Prefer a key aliases share, but do not refuse a Git-valid checkout
+        // just because the host cannot canonicalize its common directory.
+        let common = fs::canonicalize(&common).unwrap_or(common);
+        ActiveWrite::begin(common).ok_or(CoreError::WriteBusy)
     }
 
     /// The author Git would record (`git var`), or why there is none. With
@@ -397,11 +458,19 @@ impl RepositoryService {
         worktree_path: &GitPath,
     ) -> Result<CommitContext, CoreError> {
         let (report, entry) = self.read_status(repo, worktree_path)?;
-        let snapshot = WriteSnapshot::from_status(&report);
+        let groups = report.groups();
+        let mut snapshot = WriteSnapshot::from_status(&report);
         let dir = native_git_path(&entry.worktree.path)?;
+        snapshot.bind_stage_review(
+            self,
+            repo.common_dir.clone(),
+            entry.worktree.path.clone(),
+            &groups,
+            &dir,
+        );
         let identity = self.git_identity(&dir)?;
         Ok(CommitContext {
-            staged: StagedSummary::new(report.groups().staged),
+            staged: StagedSummary::new(groups.staged),
             branch: report.branch,
             tip: self.runner.tip_commit(&dir)?,
             identity,

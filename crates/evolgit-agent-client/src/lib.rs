@@ -12,10 +12,8 @@
 //! `unknown_repository` and never reaches the new process. Any output the agent
 //! sends without being asked ends the session (`agent_failed`).
 //!
-//! The background calls (a commit, a clone) are the exception to "one request at
-//! a time": they have no overall time limit (only the user's Cancel, or the
-//! session dying, ends them), so they do not hold the client while they are
-//! waited for. Their `commit/event` or `clone/event` notifications and their
+//! Background calls (commit, clone, staging and Discard) do not hold the client while
+//! they are waited for. Their `<method>/event` notifications and their
 //! response go to a queue of their own, routed by the notification method, the
 //! operation id and the request id the caller registered; every other call,
 //! `cancel_commit` and `cancel_clone` among them, is served meanwhile. Output that
@@ -50,8 +48,11 @@ use evolgit_wire::{
         CommitContextDto, CommitEventDto, CommitFinalDto, CommitPlanDto, CommitPreviewDto,
         COMMIT_EVENT_METHOD,
     },
+    diff::{DiffSideDto, WorktreeDiffDto},
+    discard::{DiscardPreviewDto, DiscardResultDto, DiscardSelectionDto, DISCARD_EVENT_METHOD},
     dto::{GitDto, PathStateDto, RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
+    stage::{StageDirectionDto, StageEventDto, StageLockDto, StageScopeDto, STAGE_EVENT_METHOD},
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
@@ -65,10 +66,8 @@ use session::{Fault, Registration, Session, Streamed};
 /// The protocol version this client speaks; `hello` must answer the same, so an
 /// agent built before a change of the wire types fails the handshake with
 /// `protocol_mismatch` (which asks for a reinstall) instead of failing every
-/// call. 2: `RepositoryDto` gained `environment`. 3: the commit methods and the
-/// `commit/event` notifications. 4: the clone methods (`clone`, `cancel_clone`,
-/// `accept_host_key`, `path_state`) and the `clone/event` notifications.
-pub const PROTOCOL_VERSION: u64 = 4;
+/// call.
+pub use evolgit_wire::AGENT_PROTOCOL_VERSION as PROTOCOL_VERSION;
 /// The longest request line the agent reads (`MAX_LINE_BYTES` in its framing).
 const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -210,6 +209,18 @@ struct Pending {
 /// [`AgentClient::wait_commit`]. Dropping it forgets the commit on the client
 /// side only: the agent keeps running it until it ends or is cancelled.
 pub struct RunningCommit {
+    pending: Pending,
+}
+
+/// An index action sent to the agent; give it to [`AgentClient::wait_stage`].
+/// Dropping it does not cancel the action.
+pub struct RunningStage {
+    pending: Pending,
+}
+
+/// A Discard sent to the agent; give it to [`AgentClient::wait_discard`].
+/// Dropping it does not cancel the action.
+pub struct RunningDiscard {
     pending: Pending,
 }
 
@@ -363,6 +374,132 @@ impl AgentClient {
         .map(|(status, _)| status)
     }
 
+    /// Reads the detail of a status entry. Both paths are base64 `PathDto::raw`
+    /// values returned by the agent, never the lossy display strings.
+    pub fn worktree_diff(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        side: DiffSideDto,
+        path_raw: &str,
+        snapshot_token: Option<&str>,
+    ) -> Result<WorktreeDiffDto, IpcError> {
+        self.call(
+            Some(repository.session),
+            "worktree_diff",
+            Some(json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "side": side,
+                "pathRaw": path_raw,
+                "snapshotToken": snapshot_token,
+            })),
+        )
+        .map(|(diff, _)| diff)
+    }
+
+    /// Sends a guarded index action. The scope contains only raw paths and,
+    /// for a hunk, the index and review key from the selected diff.
+    pub fn start_stage(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        direction: StageDirectionDto,
+        scope: &StageScopeDto,
+        snapshot_token: &str,
+        operation_id: &str,
+    ) -> Result<RunningStage, IpcError> {
+        let pending = self.start_pending(
+            Some(repository.session),
+            "worktree_stage",
+            operation_id,
+            json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "direction": direction,
+                "scope": scope,
+                // Older development builds of protocol 5 deny unknown fields.
+                // They must refuse rather than stage with a status-only token.
+                "stageReviewToken": snapshot_token,
+                "operationId": operation_id,
+            }),
+        )?;
+        Ok(RunningStage { pending })
+    }
+
+    /// Reports lock waits, write-time collisions or bulk drift before returning
+    /// the selected worktree's refreshed status or the refusal.
+    pub fn wait_stage(
+        &self,
+        running: RunningStage,
+        on_event: impl FnMut(StageEventDto),
+    ) -> Result<WorktreeStatusDto, IpcError> {
+        self.wait_operation(
+            running.pending,
+            on_event,
+            None,
+            "index action",
+            "refresh the worktree status before trying again",
+        )
+    }
+
+    /// Read the exact scope. This internal contract is not a D7 recovery capability.
+    pub fn worktree_discard_preview(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        selection: &DiscardSelectionDto,
+    ) -> Result<DiscardPreviewDto, IpcError> {
+        self.call(
+            Some(repository.session),
+            "worktree_discard_preview",
+            Some(json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "selection": selection,
+            })),
+        )
+        .map(|(preview, _)| preview)
+    }
+
+    /// Confirm only a previously reviewed selection. No command or patch is sent.
+    pub fn start_discard(
+        &self,
+        repository: &RepositoryHandle,
+        worktree_path_raw: &str,
+        selection: &DiscardSelectionDto,
+        review: &str,
+        operation_id: &str,
+    ) -> Result<RunningDiscard, IpcError> {
+        let pending = self.start_pending(
+            Some(repository.session),
+            "worktree_discard",
+            operation_id,
+            json!({
+                "repositoryId": repository.id,
+                "worktreePathRaw": worktree_path_raw,
+                "selection": selection,
+                "review": review,
+                "operationId": operation_id,
+            }),
+        )?;
+        Ok(RunningDiscard { pending })
+    }
+
+    pub fn wait_discard(
+        &self,
+        running: RunningDiscard,
+        on_lock: impl FnMut(StageLockDto),
+    ) -> Result<DiscardResultDto, IpcError> {
+        self.wait_operation(
+            running.pending,
+            on_lock,
+            None,
+            "discard action",
+            "refresh the worktree and review what changed before trying again",
+        )
+    }
+
     pub fn close_repository(&self, repository: &RepositoryHandle) -> Result<(), IpcError> {
         self.call::<()>(
             Some(repository.session),
@@ -445,7 +582,7 @@ impl AgentClient {
         self.wait_operation(
             running.pending,
             on_event,
-            |bytes| CommitEventDto::OutputCapped { limit_bytes: bytes },
+            Some(|bytes| CommitEventDto::OutputCapped { limit_bytes: bytes }),
             "commit",
             "check the repository's history before committing again",
         )
@@ -506,7 +643,7 @@ impl AgentClient {
         self.wait_operation(
             running.pending,
             on_event,
-            |bytes| CloneEventDto::OutputCapped { limit_bytes: bytes },
+            Some(|bytes| CloneEventDto::OutputCapped { limit_bytes: bytes }),
             "clone",
             "check the destination folder before cloning again",
         )
@@ -586,6 +723,8 @@ impl AgentClient {
         let notification = match method {
             "commit" => COMMIT_EVENT_METHOD,
             "clone" => CLONE_EVENT_METHOD,
+            "worktree_stage" => STAGE_EVENT_METHOD,
+            "worktree_discard" => DISCARD_EVENT_METHOD,
             other => {
                 return Err(IpcError::new(
                     "internal_error",
@@ -616,7 +755,7 @@ impl AgentClient {
         &self,
         pending: Pending,
         mut on_event: impl FnMut(T),
-        capped: impl FnOnce(usize) -> T,
+        capped: Option<fn(usize) -> T>,
         what: &str,
         then: &str,
     ) -> Result<R, IpcError>
@@ -649,7 +788,7 @@ impl AgentClient {
                     // Output the client had to drop because the caller fell behind.
                     let gap = registration.backlog.1.load(Ordering::SeqCst) > 0;
                     drop(registration);
-                    if gap {
+                    if let Some(capped) = capped.filter(|_| gap) {
                         on_event(capped(sent));
                     }
                     return match parse_reply(&line, request_id) {
@@ -1028,10 +1167,34 @@ impl OperationEvent for CloneEventDto {
     }
 }
 
+impl OperationEvent for StageEventDto {
+    fn output_bytes(&self) -> usize {
+        0
+    }
+}
+
+impl OperationEvent for StageLockDto {
+    fn output_bytes(&self) -> usize {
+        0
+    }
+}
+
 /// A final answer whose retained output can be marked as incomplete, because the
 /// client had to drop events its caller never took.
 trait FinalAnswer {
     fn mark_output_truncated(&mut self);
+}
+
+impl FinalAnswer for WorktreeStatusDto {
+    fn mark_output_truncated(&mut self) {
+        // Staging emits only lock events; there is no output to truncate.
+    }
+}
+
+impl FinalAnswer for DiscardResultDto {
+    fn mark_output_truncated(&mut self) {
+        // Discard emits only lock events; there is no output to truncate.
+    }
 }
 
 impl FinalAnswer for CommitFinalDto {
@@ -1059,8 +1222,8 @@ impl FinalAnswer for CloneRunDto {
 }
 
 /// The event of a notification line routed to `operation_id`, for the method it
-/// was routed by. The terminal event is always the response to the request, never
-/// a notification, so one here is a violation.
+/// was routed by. A "finished" outcome must be the response to the request,
+/// never a notification.
 fn parse_operation_event<T: DeserializeOwned>(line: &[u8], operation_id: &str) -> Result<T, Fault> {
     #[derive(Deserialize)]
     struct Line {

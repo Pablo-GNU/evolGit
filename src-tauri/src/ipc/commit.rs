@@ -11,7 +11,9 @@
 //! A repository of an enabled WSL distribution goes through that distribution's
 //! agent with the same contract: the agent runs the same core code, the app
 //! keeps its own snapshot tokens (each maps to the agent's) and its own
-//! one-commit guard, and the agent's notifications reach the same sink.
+//! write guard, and the agent's notifications reach the same sink. The
+//! guarded staging path uses the same snapshot registry and write slot.
+//! Discard has its own core review and uses the same write slot.
 //! Windows Git is never run on a WSL path.
 
 use std::{
@@ -23,17 +25,22 @@ use std::{
 };
 
 use evolgit_agent_client::{AgentClient, RepositoryHandle};
-use evolgit_core::{LocationKind, Repository, WriteSnapshot};
+use evolgit_core::{CoreError, LocationKind, Repository, WriteSnapshot};
 use evolgit_git::{path::GitPath, CancelToken};
-use evolgit_wire::input::decode_worktree_path;
+use evolgit_wire::{
+    discard::DiscardResultDto,
+    input::decode_worktree_path,
+    stage::{unknown_stage_snapshot, StageEventDto, StageLockDto},
+};
 
 use super::{
     dto::{
         CommitContextDto, CommitEventDto, CommitFinalDto, CommitPlanDto, CommitPreviewDto,
-        CommitStartedDto, OutputRelay,
+        CommitStartedDto, OutputRelay, WorktreeStatusDto,
     },
     error::IpcError,
     handlers::{AppState, Entry, Handle},
+    worktree::{WorktreeDiscardRequest, WorktreeStageRequest},
 };
 
 /// What a token stands for: the snapshot itself (native), or the token the
@@ -69,6 +76,8 @@ enum Cancel {
         client: Arc<AgentClient>,
         remote: RepositoryHandle,
     },
+    /// A worktree action holds the same slot but has no cancellation command.
+    WorktreeAction,
 }
 
 struct Operation {
@@ -84,6 +93,17 @@ struct Registry {
     operations: HashMap<String, Operation>,
 }
 
+// Core's destructive test engine is not available to the app. An inert
+// native executor lets app tests enter the real routing and event plumbing.
+#[cfg(test)]
+type TestDiscardExecutor = fn(
+    &Repository,
+    &GitPath,
+    &evolgit_core::DiscardRequest,
+    &str,
+    &mut dyn FnMut(evolgit_core::LockAttempt, &Path),
+) -> Result<evolgit_core::DiscardResult, CoreError>;
+
 #[derive(Default)]
 pub struct CommitState {
     registry: Mutex<Registry>,
@@ -92,6 +112,9 @@ pub struct CommitState {
     /// registers it, so that overlapping reads can be held apart.
     #[cfg(test)]
     pub(super) after_read: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Tests opt in per state. The WSL branch still uses the normal agent client.
+    #[cfg(test)]
+    pub(super) discard_executor_for_test: Option<TestDiscardExecutor>,
 }
 
 impl CommitState {
@@ -151,29 +174,36 @@ impl CommitState {
     }
 
     /// The snapshot `token` names, only for the repository and worktree it was read for.
-    fn snapshot(
+    pub(super) fn snapshot(
         &self,
         token: &str,
         repository_id: &str,
         worktree: &GitPath,
+        unknown: fn() -> IpcError,
     ) -> Result<Reviewed, IpcError> {
         self.registry()?
             .snapshots
             .get(token)
             .filter(|known| known.repository_id == repository_id && known.worktree == *worktree)
             .map(|known| known.snapshot.clone())
-            .ok_or_else(IpcError::unknown_snapshot)
+            .ok_or_else(unknown)
     }
 
-    /// Registers a commit unless the repository already has one running.
+    /// Reserve the same repository-wide slot for Commit and working-tree actions.
     fn begin(&self, repository: &Path, cancel: Cancel) -> Result<String, IpcError> {
         let mut registry = self.registry()?;
-        if registry
+        if let Some(operation) = registry
             .operations
             .values()
-            .any(|operation| operation.repository == repository)
+            .find(|operation| operation.repository == repository)
         {
-            return Err(IpcError::commit_busy());
+            return if matches!(cancel, Cancel::WorktreeAction)
+                || matches!(operation.cancel, Cancel::WorktreeAction)
+            {
+                Err(CoreError::WriteBusy.into())
+            } else {
+                Err(IpcError::commit_busy())
+            };
         }
         let id = format!(
             "op{}",
@@ -206,7 +236,7 @@ impl CommitState {
     }
 }
 
-/// Frees the repository when the commit's thread ends, whatever way it ends.
+/// Releases the repository's write slot even when the operation fails.
 struct Running {
     state: Arc<AppState>,
     operation_id: String,
@@ -218,7 +248,7 @@ impl Drop for Running {
     }
 }
 
-/// What "the same repository" means for one-commit-at-a-time: the canonical
+/// What "the same repository" means for one write at a time: the canonical
 /// common Git directory. Opening a repository twice, or opening one of its
 /// linked worktrees, names the same directory, and refs and objects are shared
 /// there; open handles (`r1`, `r2`) would not tell.
@@ -236,9 +266,9 @@ fn wsl_identity(distro: &str, common_dir: &str) -> PathBuf {
     format!("wsl:{}:{common_dir}", distro.to_ascii_lowercase()).into()
 }
 
-/// Who runs a commit of a repository. A path of a WSL distribution that is not
+/// Who serves a worktree action. A path of a WSL distribution that is not
 /// enabled has no agent, and Windows Git is never run on it instead.
-enum Served {
+pub(super) enum Served {
     Native(Repository),
     Wsl {
         client: Arc<AgentClient>,
@@ -247,7 +277,7 @@ enum Served {
     },
 }
 
-fn served(entry: Entry) -> Result<Served, IpcError> {
+pub(super) fn served(entry: Entry) -> Result<Served, IpcError> {
     match entry.handle {
         Handle::Native(repository)
             if matches!(repository.location, LocationKind::WslUnc { .. }) =>
@@ -358,9 +388,12 @@ pub fn commit(
     let path = decode_worktree_path(&worktree_path_raw)?;
     let served = served(state.repository(&repository_id)?)?;
     let typed = plan.to_plan()?;
-    let reviewed = state
-        .commits
-        .snapshot(&snapshot_token, &repository_id, &path)?;
+    let reviewed = state.commits.snapshot(
+        &snapshot_token,
+        &repository_id,
+        &path,
+        IpcError::unknown_snapshot,
+    )?;
     match (served, reviewed) {
         (Served::Native(repository), Reviewed::Native(snapshot)) => {
             let cancel = CancelToken::new();
@@ -437,6 +470,131 @@ pub fn commit(
     }
 }
 
+/// Apply a reviewed index action. The invoke answers with refreshed status
+/// (or a refusal); lock and bulk drift events travel over the channel.
+pub fn worktree_stage(
+    state: &Arc<AppState>,
+    request: WorktreeStageRequest,
+    mut sink: impl FnMut(StageEventDto),
+) -> Result<WorktreeStatusDto, IpcError> {
+    let WorktreeStageRequest {
+        repository_id,
+        worktree_path_raw,
+        direction,
+        scope,
+        snapshot_token,
+    } = request;
+    let path = decode_worktree_path(&worktree_path_raw)?;
+    let typed = scope.clone().to_scope()?;
+    let served = served(state.repository(&repository_id)?)?;
+    let reviewed = state.commits.snapshot(
+        &snapshot_token,
+        &repository_id,
+        &path,
+        unknown_stage_snapshot,
+    )?;
+    let running = begin_worktree_action(state, &served)?;
+    match (served, reviewed) {
+        (Served::Native(repository), Reviewed::Native(snapshot)) => Ok(state
+            .service
+            .worktree_stage(
+                &repository,
+                &path,
+                direction.into(),
+                &typed,
+                &snapshot,
+                |event| {
+                    sink(event.into());
+                },
+            )?
+            .into()),
+        (Served::Wsl { client, remote, .. }, Reviewed::Agent(agent_token)) => {
+            let stage = client.start_stage(
+                &remote,
+                &worktree_path_raw,
+                direction,
+                &scope,
+                &agent_token,
+                &running.operation_id,
+            )?;
+            client.wait_stage(stage, sink)
+        }
+        _ => Err(unknown_stage_snapshot()),
+    }
+}
+
+/// D7: gate both routes before touching the reviewed target, reserving a write
+/// slot or asking an agent to start. The executor still validates its own
+/// review against the typed selection and current bytes before any write.
+pub fn worktree_discard(
+    state: &Arc<AppState>,
+    request: WorktreeDiscardRequest,
+    mut sink: impl FnMut(StageLockDto),
+) -> Result<DiscardResultDto, IpcError> {
+    let recovery = state.service.require_discard_recovery();
+    #[cfg(test)]
+    let recovery = recovery.or_else(|error| {
+        state
+            .commits
+            .discard_executor_for_test
+            .map(|_| ())
+            .ok_or(error)
+    });
+    recovery?;
+    let WorktreeDiscardRequest {
+        repository_id,
+        worktree_path_raw,
+        selection,
+        review,
+    } = request;
+    let path = decode_worktree_path(&worktree_path_raw)?;
+    let typed = selection.clone().to_request()?;
+    let served = served(state.repository(&repository_id)?)?;
+    let running = begin_worktree_action(state, &served)?;
+    match served {
+        Served::Native(repository) => {
+            let on_lock = |attempt: evolgit_core::LockAttempt, path: &Path| {
+                sink(StageLockDto {
+                    attempt: attempt.attempt,
+                    max: attempt.max,
+                    path: path.to_string_lossy().into_owned(),
+                });
+            };
+            #[cfg(test)]
+            let mut on_lock = on_lock;
+            #[cfg(test)]
+            if let Some(execute) = state.commits.discard_executor_for_test {
+                return Ok(execute(&repository, &path, &typed, &review, &mut on_lock)?.into());
+            }
+            Ok(state
+                .service
+                .worktree_discard(&repository, &path, &typed, &review, on_lock)?
+                .into())
+        }
+        Served::Wsl { client, remote, .. } => {
+            let discard = client.start_discard(
+                &remote,
+                &worktree_path_raw,
+                &selection,
+                &review,
+                &running.operation_id,
+            )?;
+            client.wait_discard(discard, sink)
+        }
+    }
+}
+
+fn begin_worktree_action(state: &Arc<AppState>, served: &Served) -> Result<Running, IpcError> {
+    let identity = match served {
+        Served::Native(repository) => repository_identity(repository),
+        Served::Wsl { identity, .. } => identity.clone(),
+    };
+    Ok(Running {
+        state: Arc::clone(state),
+        operation_id: state.commits.begin(&identity, Cancel::WorktreeAction)?,
+    })
+}
+
 /// Runs a commit's thread and answers with its operation id.
 fn spawn(
     operation_id: String,
@@ -470,5 +628,6 @@ pub fn cancel_commit(state: &AppState, operation_id: String) -> Result<(), IpcEr
             Ok(())
         }
         Cancel::Agent { client, remote } => client.cancel_commit(&remote, &operation_id),
+        Cancel::WorktreeAction => Err(IpcError::unknown_operation()),
     }
 }

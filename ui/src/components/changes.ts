@@ -1,45 +1,31 @@
 import { h } from "../dom";
-import { PAGE_SIZE, windowRows, type SectionId, type StatusRow, type StatusSection } from "../view/status";
-import { rovingList } from "./roving";
+import { splitRows, type Layout, type PatchRow } from "../view/working-tree";
 
-const row = (item: StatusRow) =>
-  h("li", { class: "row", tabindex: "-1", "data-key": item.key, title: item.text },
-    h("span", { class: `letter letter-${item.letter === "?" ? "untracked" : item.letter}`, "aria-hidden": "true" }, item.letter),
-    h("span", { class: "change-label" }, item.label),
-    h("span", { class: "path mono" }, item.text));
+const gutter = (value?: number) => h("span", { class: "gutter", "aria-hidden": "true" }, value?.toString());
+const cells = ({ kind, text }: PatchRow) => [
+  h("span", { class: "mark-sign" },
+    h("span", { "aria-hidden": "true" }, kind === "-" ? "−" : kind === "+" ? "+" : ""),
+    (kind === "+" || kind === "-") && h("span", { class: "sr-only" }, kind === "+" ? "Added: " : "Removed: ")),
+  h("code", { class: "line-code" }, text),
+];
+const columns = (...names: string[]) => names.map((name) => h("span", {}, name));
 
-// Changed-file lists for the selected worktree: one tab stop across all sections, windowed by count.
-export function createChanges() {
-  const element = h("div", { class: "changes" });
-  const roving = rovingList(element, ".row");
-  const limits = new Map<SectionId, number>();
+// The board's Unified/Split keys and patch rows. Wrap lines in the shared inspector, not a nested scroller.
+export function diffKey(layout: Layout) {
+  return layout === "unified" ? h("div", { class: "diff-key unified" }, ...columns("Old", "New", "", "Patch")) :
+    h("div", { class: "diff-key split-row" }, h("span", { class: "side" }, ...columns("Old", "", "Before")),
+      h("span", { class: "side" }, ...columns("New", "", "After")));
+}
 
-  function renderSection(section: StatusSection): HTMLElement {
-    const limit = limits.get(section.id) ?? PAGE_SIZE;
-    const page = windowRows(section.rows, limit);
-    const heading = `heading-${section.id}`;
-    const more = page.moreLabel && h("button", {
-      type: "button", class: "control outline more", title: page.moreDescription,
-      "aria-label": `${page.moreLabel} ${section.title.toLowerCase()}`,
-      onclick: () => {
-        limits.set(section.id, page.nextLimit);
-        const next = renderSection(section);
-        document.getElementById(`section-${section.id}`)?.replaceWith(next);
-        const focus = next.querySelectorAll<HTMLElement>(".row")[limit];
-        roving.sync(focus);
-        focus?.focus();
-      },
-    }, page.moreLabel);
-    return h("section", { class: `section section-${section.id}`, id: `section-${section.id}`, "aria-labelledby": heading },
-      h("h3", { id: heading }, section.title, " ", h("span", { class: "count" }, String(section.count))),
-      h("ul", { class: "rows" }, ...page.rows.map(row)),
-      more);
+export function diffRows(layout: Layout, rows: PatchRow[]) {
+  const list = h("div", { class: "diff-rows" });
+  if (layout === "unified") {
+    for (const row of rows) list.append(h("div", { class: "patch-row unified", "data-kind": row.kind }, gutter(row.old), gutter(row.next), ...cells(row)));
+  } else {
+    const side = (row: PatchRow | undefined, column: "old" | "next") => row
+      ? h("div", { class: "side", "data-kind": row.kind }, gutter(row[column]), ...cells(row))
+      : h("div", { class: "side missing", "aria-hidden": "true" });
+    for (const [before, after] of splitRows(rows)) list.append(h("div", { class: "patch-row split-row" }, side(before, "old"), side(after, "next")));
   }
-
-  function render(sections: StatusSection[]) {
-    limits.clear();
-    element.replaceChildren(...sections.map(renderSection));
-    roving.sync();
-  }
-  return { element, render };
+  return list;
 }

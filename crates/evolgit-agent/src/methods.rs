@@ -1,19 +1,20 @@
 //! The read-only repository methods served by the agent: `open_repository`,
-//! `list_worktrees`, `worktree_status` and `close_repository`. Parameters are
+//! `list_worktrees`, `worktree_status`, `worktree_diff` and `close_repository`. Parameters are
 //! named, with the camelCase keys of the desktop IPC commands; results use the
 //! shared wire types, so the IPC fixtures are their contract. The commit methods
 //! (`commit_context`, `commit_preview`, `commit`, `cancel_commit`) live in
-//! [`commit`] and the clone methods (`clone`, `cancel_clone`, `accept_host_key`,
-//! `path_state`) in [`clone`]: those are the only ones that write, and each is
-//! limited to what it owns.
+//! [`commit`], the guarded `worktree_stage` method in [`stage`], the Discard
+//! core methods in [`discard`], and the clone methods (`clone`, `cancel_clone`,
+//! `accept_host_key`, `path_state`) in [`clone`].
 
 use std::{collections::HashMap, sync::Arc};
 
 use evolgit_core::{Repository, RepositoryService};
 use evolgit_wire::{
+    diff::{DiffSideDto, WorktreeDiffDto},
     dto::{RepositoryDto, WorktreeDto, WorktreeStatusDto},
     error::IpcError,
-    input::{check_repository_path, decode_worktree_path},
+    input::{check_repository_path, decode_file_path, decode_worktree_path},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -39,8 +40,20 @@ struct StatusParams {
     worktree_path_raw: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiffParams {
+    repository_id: String,
+    worktree_path_raw: String,
+    side: DiffSideDto,
+    path_raw: String,
+    snapshot_token: Option<String>,
+}
+
 pub(crate) mod clone;
 mod commit;
+mod discard;
+mod stage;
 
 /// Longest operation id a background request accepts, in bytes.
 pub(super) const MAX_OPERATION_ID_BYTES: usize = 128;
@@ -106,6 +119,34 @@ impl RepositoryMethods {
             .worktree_status(repository, &path)
             .map_err(|error| RpcError::from_core(&error))?;
         to_value(WorktreeStatusDto::from(status))
+    }
+
+    pub fn worktree_diff(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let DiffParams {
+            repository_id,
+            worktree_path_raw,
+            side,
+            path_raw,
+            snapshot_token,
+        } = parse_params(params)?;
+        let worktree =
+            decode_worktree_path(&worktree_path_raw).map_err(|error| RpcError::from_ipc(&error))?;
+        let path = decode_file_path(&path_raw).map_err(|error| RpcError::from_ipc(&error))?;
+        let repository = self.repository(&repository_id)?;
+        let snapshot = snapshot_token
+            .map(|token| {
+                self.commits
+                    .snapshot(&token, &repository_id, &worktree)
+                    .ok_or_else(|| {
+                        RpcError::from_ipc(&evolgit_wire::stage::unknown_stage_snapshot())
+                    })
+            })
+            .transpose()?;
+        let diff = self
+            .service
+            .reviewed_worktree_diff(repository, &worktree, side.into(), &path, snapshot.as_ref())
+            .map_err(|error| RpcError::from_core(&error))?;
+        to_value(WorktreeDiffDto::from(diff))
     }
 
     pub fn close_repository(&mut self, params: Option<Value>) -> Result<Value, RpcError> {

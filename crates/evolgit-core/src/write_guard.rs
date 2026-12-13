@@ -2,20 +2,24 @@
 //! before it runs, and the wait for Git's `index.lock`.
 //!
 //! A [`WriteSnapshot`] is HEAD plus the staged set, taken from one `status`
-//! read. Row 9 (watchers, drift recheck for other writes) reuses and extends
-//! this module; nothing here watches anything. EvolGit never deletes the lock.
+//! read. An operation context can also bind it to a worktree and its visible
+//! working changes. Nothing here watches anything or deletes Git's lock.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
+use crate::{repository::StageIdentity, CoreError, RepositoryService};
 use evolgit_git::{
     path::GitPath,
-    status::{BranchHead, ChangeKind, StatusEntry, StatusReport},
+    status::{
+        BranchHead, ChangeKind, Conflict, FileChange, StatusEntry, StatusGroups, StatusReport,
+    },
     CancelToken,
 };
 
@@ -40,6 +44,19 @@ struct StagedEntry {
 pub struct WriteSnapshot {
     head: HeadSnapshot,
     staged: BTreeMap<GitPath, StagedEntry>,
+    stage_review: Option<Arc<StageReview>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct StageReview {
+    common_dir: GitPath,
+    worktree: GitPath,
+    // An unreadable path cannot authorize staging, but must not prevent
+    // Commit or unrelated file actions. A deletion has its own identity.
+    contents: BTreeMap<GitPath, Option<StageIdentity>>,
+    unstaged: Vec<FileChange>,
+    untracked: Vec<GitPath>,
+    conflicted: Vec<Conflict>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,7 +131,112 @@ impl WriteSnapshot {
                 oid: report.branch.oid.clone(),
             },
             staged,
+            stage_review: None,
         }
+    }
+
+    pub(crate) fn bind_stage_review(
+        &mut self,
+        service: &RepositoryService,
+        common_dir: GitPath,
+        worktree: GitPath,
+        groups: &StatusGroups,
+        dir: &Path,
+    ) {
+        let root = fs::canonicalize(dir).ok();
+        let paths = groups
+            .unstaged
+            .iter()
+            .flat_map(|change| {
+                let source = change
+                    .original_path
+                    .as_ref()
+                    .filter(|_| change.kind == ChangeKind::Renamed);
+                std::iter::once(&change.path).chain(source)
+            })
+            .chain(&groups.untracked)
+            .chain(groups.conflicted.iter().map(|entry| &entry.path));
+        let contents = paths
+            .map(|path| {
+                let review = root
+                    .as_ref()
+                    .and_then(|root| service.stage_identity(root, path, None));
+                (path.clone(), review)
+            })
+            .collect();
+        self.stage_review = Some(Arc::new(StageReview {
+            contents,
+            common_dir,
+            worktree,
+            unstaged: groups.unstaged.clone(),
+            untracked: groups.untracked.clone(),
+            conflicted: groups.conflicted.clone(),
+        }));
+    }
+
+    pub(crate) fn matches_target(&self, common_dir: &GitPath, worktree: &GitPath) -> bool {
+        self.stage_review
+            .as_ref()
+            .is_some_and(|review| review.common_dir == *common_dir && review.worktree == *worktree)
+    }
+
+    /// Called only after validating the target. For a rename, git add
+    /// receives both the destination and the original path.
+    pub(crate) fn changed_stage_path(
+        &self,
+        service: &RepositoryService,
+        dir: &Path,
+        file: Option<&GitPath>,
+        original: Option<&GitPath>,
+    ) -> Result<Option<&GitPath>, CoreError> {
+        let root = fs::canonicalize(dir).ok();
+        let review = self
+            .stage_review
+            .as_ref()
+            .ok_or(CoreError::StaleStageReview)?;
+        for (path, before) in &review.contents {
+            if file.is_some() && file != Some(path) && original != Some(path) {
+                continue;
+            }
+            let unreadable = || CoreError::StageUnreadable { path: path.clone() };
+            let expected = before.as_ref().ok_or_else(unreadable)?;
+            let now = root
+                .as_ref()
+                .and_then(|root| service.stage_identity(root, path, Some(expected)))
+                .ok_or_else(unreadable)?;
+            if &now != expected {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn working_changes_match(
+        &self,
+        groups: &StatusGroups,
+        path: Option<&GitPath>,
+    ) -> bool {
+        self.stage_review.as_ref().is_some_and(|review| {
+            let in_scope = |candidate: &GitPath| path.is_none_or(|path| path == candidate);
+            let changes = |change: &&FileChange| in_scope(&change.path);
+            let files = |file: &&GitPath| in_scope(file);
+            let conflicts = |conflict: &&Conflict| in_scope(&conflict.path);
+            review
+                .unstaged
+                .iter()
+                .filter(changes)
+                .eq(groups.unstaged.iter().filter(changes))
+                && review
+                    .untracked
+                    .iter()
+                    .filter(files)
+                    .eq(groups.untracked.iter().filter(files))
+                && review
+                    .conflicted
+                    .iter()
+                    .filter(conflicts)
+                    .eq(groups.conflicted.iter().filter(conflicts))
+        })
     }
 
     pub fn head(&self) -> &HeadSnapshot {
@@ -150,6 +272,31 @@ impl WriteSnapshot {
             && drift.staged_removed.is_empty()
             && drift.staged_changed.is_empty();
         (!unchanged).then_some(drift)
+    }
+}
+
+// The common directory gives aliases and linked worktrees one write slot,
+// even across service instances. Git's own index lock handles other processes.
+static ACTIVE_WRITES: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+pub(crate) struct ActiveWrite(PathBuf);
+
+impl ActiveWrite {
+    pub(crate) fn begin(common_dir: PathBuf) -> Option<Self> {
+        let acquired = ACTIVE_WRITES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(common_dir.clone());
+        acquired.then(|| Self(common_dir))
+    }
+}
+
+impl Drop for ActiveWrite {
+    fn drop(&mut self) {
+        ACTIVE_WRITES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 

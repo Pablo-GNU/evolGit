@@ -7,21 +7,22 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(unix)]
 use evolgit_agent_client::{AgentClient, Launcher};
 use evolgit_core::{Host, RepositoryService};
 use evolgit_git::GitRunner;
 use evolgit_wire::environments::EnvironmentDto;
 
+#[cfg(not(windows))]
+use super::dto::WarningDto;
+#[cfg(unix)]
+use super::{base64, handlers::WslAgents};
 use super::{
-    base64,
-    dto::{
-        BranchHeadDto, LocationCheckDto, LocationCheckStateDto, LocationDto, OpenOutcomeDto,
-        WarningDto,
-    },
+    dto::{BranchHeadDto, LocationCheckDto, LocationCheckStateDto, LocationDto, OpenOutcomeDto},
     error::IpcError,
     handlers::{
         check_location, close_repository, list_worktrees, open_repository, recent_repositories,
-        worktree_status, AppState, WslAgents,
+        worktree_status, AppState,
     },
 };
 use crate::recent::RecentStore;
@@ -962,7 +963,7 @@ fn non_utf8_worktree_path_round_trips_through_ipc() {
 }
 
 #[test]
-fn shell_only_allows_read_only_app_commands_and_folder_open() {
+fn shell_only_allows_the_listed_app_commands_and_folder_open() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
@@ -973,6 +974,10 @@ fn shell_only_allows_read_only_app_commands_and_folder_open() {
             "allow-check-location",
             "allow-list-worktrees",
             "allow-worktree-status",
+            "allow-worktree-diff",
+            "allow-worktree-stage",
+            "allow-worktree-discard-preview",
+            "allow-worktree-discard",
             "allow-close-repository",
             "allow-recent-repositories",
             "allow-list-environments",
@@ -1368,7 +1373,7 @@ pub(super) mod wsl {
         let reply = r#"printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n'"#;
         let id = r#"$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')"#;
         let body = format!(
-            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":4}}'\n\
+            "read -r line\n{reply} \"{id}\" '{{\"agentVersion\":\"0\",\"protocolVersion\":5}}'\n\
              read -r line\nprintf '%s\\n' \"$line\" > '{log}'\n{reply} \"{id}\" \"$(cat '{result}')\"\n\
              read -r line\n",
             log = log.display(),
@@ -1446,7 +1451,7 @@ n=0
 while read -r line; do
   id="$(rid "$line")"
   case "$line" in
-    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":4}}' ;;
+    *hello*) reply "$id" '{{"agentVersion":"0.0.0","protocolVersion":5}}' ;;
     *open_repository*)
       n=$((n + 1))
       if [ "$n" = 1 ]; then reply "$id" "$(tr -d '\n' < '{first}')"; else reply "$id" "$(tr -d '\n' < '{second}')"; fi ;;
@@ -1627,7 +1632,7 @@ done
             r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
 read -r line
-reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":4}}'
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":5}}'
 while read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in
@@ -1720,7 +1725,7 @@ done
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
 n=0
 read -r line
-reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":4}}'
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":5}}'
 while read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in
@@ -1782,7 +1787,7 @@ done
         let body = r#"rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 error() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"refused","data":{"code":%s}}}\n' "$1" "$2"; }
 read -r line
-printf '{"jsonrpc":"2.0","id":%s,"result":{"agentVersion":"0.0.0","protocolVersion":4}}\n' "$(rid "$line")"
+printf '{"jsonrpc":"2.0","id":%s,"result":{"agentVersion":"0.0.0","protocolVersion":5}}\n' "$(rid "$line")"
 while read -r line; do
   case "$line" in
     *open_repository*gone*) error "$(rid "$line")" '"invalid_path"' ;;
@@ -1838,7 +1843,7 @@ done
             r#"rid() {{ printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }}
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$1" "$2"; }}
 read -r line
-reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":4}}'
+reply "$(rid "$line")" '{{"agentVersion":"0.0.0","protocolVersion":5}}'
 while read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in

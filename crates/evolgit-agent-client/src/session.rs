@@ -14,7 +14,10 @@ use std::{
     time::Duration,
 };
 
-use evolgit_wire::{clone::CLONE_EVENT_METHOD, commit::COMMIT_EVENT_METHOD};
+use evolgit_wire::{
+    clone::CLONE_EVENT_METHOD, commit::COMMIT_EVENT_METHOD, discard::DISCARD_EVENT_METHOD,
+    stage::STAGE_EVENT_METHOD,
+};
 use serde::Deserialize;
 
 use crate::{
@@ -116,9 +119,14 @@ fn operation_key(notification: &str, operation_id: &str) -> String {
 
 /// The notification method of each background operation the client routes.
 fn notification_method(method: &str) -> Option<&'static str> {
-    [COMMIT_EVENT_METHOD, CLONE_EVENT_METHOD]
-        .into_iter()
-        .find(|known| *known == method)
+    [
+        COMMIT_EVENT_METHOD,
+        CLONE_EVENT_METHOD,
+        STAGE_EVENT_METHOD,
+        DISCARD_EVENT_METHOD,
+    ]
+    .into_iter()
+    .find(|known| *known == method)
 }
 
 fn operations_of(operations: &Operations) -> MutexGuard<'_, HashMap<String, Operation>> {

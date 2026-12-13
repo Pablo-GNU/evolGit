@@ -540,7 +540,14 @@ fn requests_that_cannot_run_are_refused_before_anything_starts() {
     // A token that was never issued, an unknown repository, an invalid plan, bad parameters.
     let mut forged = good();
     forged["snapshotToken"] = json!("forged");
-    assert_stable_error(&agent.error("commit", forged), "stale_snapshot");
+    assert_eq!(
+        agent.error("commit", forged),
+        json!({
+            "code": -32000,
+            "data": {"code": "stale_snapshot"},
+            "message": "The staged changes were not reviewed in this session or have been replaced; review them again before committing",
+        })
+    );
     let mut unknown = good();
     unknown["repositoryId"] = json!("r99");
     assert_stable_error(&agent.error("commit", unknown), "unknown_repository");

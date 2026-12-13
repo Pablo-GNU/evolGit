@@ -21,7 +21,12 @@ use std::{
 };
 
 use evolgit_agent_client::{AgentClient, AgentState, Launcher, RepositoryHandle};
-use evolgit_wire::dto::{BranchHeadDto, GitDto};
+use evolgit_wire::{
+    diff::{DiffContentDto, DiffSideDto},
+    discard::{DiscardActionDto, DiscardScopeDto, DiscardSelectionDto},
+    dto::{BranchHeadDto, GitDto},
+    stage::{StageDirectionDto, StageEventDto, StageScopeDto},
+};
 use serde_json::{json, Value};
 
 struct TempDir(PathBuf);
@@ -61,7 +66,7 @@ impl Drop for TempDir {
 const PRELUDE: &str = r#"
 rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9][0-9]*\).*/\1/'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
-HELLO='{"agentVersion":"0.0.0","protocolVersion":4}'
+HELLO='{"agentVersion":"0.0.0","protocolVersion":5}'
 hello() { read -r line; reply "$(rid "$line")" "$HELLO"; }
 "#;
 
@@ -197,6 +202,102 @@ fn full_round_trip_against_the_real_agent() {
     assert!(matches!(&status.branch.head, BranchHeadDto::Named { name } if name == "main"));
     assert_eq!(status.groups.untracked.len(), 1);
     assert_eq!(status.groups.untracked[0].display, "new.txt");
+    let file = &status.groups.untracked[0];
+    let detail = client
+        .worktree_diff(
+            &opened.handle,
+            &trees[0].path.raw,
+            DiffSideDto::Untracked,
+            &file.raw,
+            None,
+        )
+        .unwrap();
+    assert_eq!(&detail.path, file);
+    assert_eq!(detail.side, DiffSideDto::Untracked);
+    assert_eq!(detail.original_path, None);
+    assert_eq!(
+        detail.content,
+        DiffContentDto::Untracked {
+            text: "new\n".into()
+        }
+    );
+
+    let raw = &trees[0].path.raw;
+    let context = client.commit_context(&opened.handle, raw).unwrap();
+    let stage = || {
+        client
+            .start_stage(
+                &opened.handle,
+                raw,
+                StageDirectionDto::Stage,
+                &StageScopeDto::File {
+                    path_raw: file.raw.clone(),
+                },
+                &context.snapshot_token,
+                "stage-file",
+            )
+            .unwrap()
+    };
+    let mut attempts = Vec::new();
+    let lock = repo.join(".git/index.lock");
+    fs::write(&lock, b"other Git operation").unwrap();
+    let before = fs::read(repo.join(".git/index")).unwrap();
+    let error = client
+        .wait_stage(stage(), |event| {
+            let StageEventDto::WaitingForLock(event) = event else {
+                panic!("a lock held before the write is not a write-time collision");
+            };
+            assert_eq!(event.path, lock.to_str().unwrap());
+            attempts.push((event.attempt, event.max));
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "index_locked", "{}", error.message);
+    assert_eq!(attempts, vec![(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]);
+    assert_eq!(fs::read(&lock).unwrap(), b"other Git operation");
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), before);
+    fs::remove_file(&lock).unwrap();
+    let refreshed = client
+        .wait_stage(stage(), |_| panic!("the lock is free"))
+        .unwrap();
+    assert_eq!(refreshed.groups.staged[0].path, *file);
+    assert!(refreshed.groups.untracked.is_empty());
+    assert_eq!(fs::read(repo.join("new.txt")).unwrap(), b"new\n");
+
+    let selection = DiscardSelectionDto {
+        scope: DiscardScopeDto::File {
+            path_raw: file.raw.clone(),
+        },
+        delete_new_files: true,
+    };
+    let preview = client
+        .worktree_discard_preview(&opened.handle, raw, &selection)
+        .unwrap();
+    assert_eq!(preview.steps[0].action, DiscardActionDto::DeleteStagedNew);
+    assert_eq!(preview.steps[0].paths, std::slice::from_ref(file));
+    let start = || {
+        client
+            .start_discard(
+                &opened.handle,
+                raw,
+                &selection,
+                &preview.review,
+                "discard-file",
+            )
+            .unwrap()
+    };
+    fs::write(&lock, b"other Git operation").unwrap();
+    let before = fs::read(repo.join(".git/index")).unwrap();
+    let error = client
+        .wait_discard(start(), |_| {
+            panic!("the capability gate must not start a lock wait")
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "discard_unavailable");
+    assert_eq!(error.message, preview.recovery_unavailable_reason);
+    assert_eq!(fs::read(&lock).unwrap(), b"other Git operation");
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), before);
+    assert_eq!(fs::read(repo.join("new.txt")).unwrap(), b"new\n");
+    fs::remove_file(lock).unwrap();
 
     client.close_repository(&opened.handle).unwrap();
     // Core errors keep the slice 1 codes and do not take the process down.
@@ -215,7 +316,100 @@ fn full_round_trip_against_the_real_agent() {
     assert_eq!(client.state(), AgentState::Ready);
 }
 
-const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":4,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;
+#[test]
+fn the_stage_client_distinguishes_waits_from_terminal_write_collisions() {
+    let dir = TempDir::new();
+    let launcher = fake(
+        &dir,
+        r#"hello
+read -r line
+case "$line" in *'"method":"worktree_stage"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","method":"worktree_stage/event","params":{"operationId":"stage","attempt":1,"max":5,"path":"/repo/.git/index.lock"}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"worktree_stage/event","params":{"operationId":"stage","event":"writeLocked","path":"/repo/.git/index.lock"}}'
+printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Index locked","data":{"code":"index_locked"}}}\n' "$(rid "$line")"
+read -r _"#,
+        &[],
+    );
+    let client = AgentClient::new(launcher);
+    client.ensure_started().unwrap();
+    let stage = client
+        .start_stage(
+            &h("r1", 1),
+            "L3JlcG8=",
+            StageDirectionDto::Stage,
+            &StageScopeDto::All {},
+            "snapshot",
+            "stage",
+        )
+        .unwrap();
+    let mut events = Vec::new();
+    let error = client
+        .wait_stage(stage, |event| {
+            events.push(serde_json::to_value(event).unwrap())
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "index_locked");
+    assert_eq!(error.message, "Index locked");
+    assert_eq!(
+        events,
+        [
+            json!({"attempt": 1, "max": 5, "path": "/repo/.git/index.lock"}),
+            json!({"event": "writeLocked", "path": "/repo/.git/index.lock"}),
+        ]
+    );
+    assert_eq!(client.state(), AgentState::Ready);
+}
+
+// The real agent must refuse to execute. Keep testing the client's event
+// routing and result decoding without adding a switch to the packaged agent.
+#[test]
+fn discard_client_reports_lock_events_and_partial_results() {
+    let dir = TempDir::new();
+    let launcher = fake(
+        &dir,
+        r#"hello
+read -r line
+case "$line" in *'"method":"worktree_discard"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","method":"worktree_discard/event","params":{"operationId":"discard-file","attempt":1,"max":5,"path":"/repo/.git/index.lock"}}'
+reply "$(rid "$line")" '{"effects":[{"path":{"raw":"YQ==","display":"a"},"indexChanged":true,"worktreeChanged":true}],"unattemptedPaths":[{"raw":"Yg==","display":"b"}],"failure":{"action":"deleteUntracked","code":"index_locked","message":"Index locked"}}'
+read -r _"#,
+        &[],
+    );
+    let client = AgentClient::new(launcher);
+    client.ensure_started().unwrap();
+    let ticket = client
+        .start_discard(
+            &h("r1", 1),
+            "L3JlcG8=",
+            &DiscardSelectionDto {
+                scope: DiscardScopeDto::All {},
+                delete_new_files: true,
+            },
+            "review",
+            "discard-file",
+        )
+        .unwrap();
+    let mut attempts = Vec::new();
+    let result = client
+        .wait_discard(ticket, |event| {
+            assert_eq!(event.path, "/repo/.git/index.lock");
+            attempts.push((event.attempt, event.max));
+        })
+        .unwrap();
+    assert_eq!(attempts, [(1, 5)]);
+    assert_eq!(result.effects.len(), 1);
+    assert_eq!(result.effects[0].path.raw, "YQ==");
+    assert_eq!(result.effects[0].index_changed, Some(true));
+    assert_eq!(result.effects[0].worktree_changed, Some(true));
+    assert_eq!(result.unattempted_paths.len(), 1);
+    assert_eq!(result.unattempted_paths[0].raw, "Yg==");
+    let failure = result.failure.unwrap();
+    assert_eq!(failure.action, DiscardActionDto::DeleteUntracked);
+    assert_eq!(failure.code, "index_locked");
+    assert_eq!(failure.message, "Index locked");
+}
+
+const GIT_HELLO: &str = r#"{"agentVersion":"0.0.0","protocolVersion":5,"git":{"version":"git version 2.47.3","supportsPathFormatAbsolute":true,"supportsWorktreeListZ":true}}"#;
 
 #[test]
 fn the_git_of_hello_is_kept_from_the_latest_handshake() {
@@ -226,7 +420,7 @@ fn the_git_of_hello_is_kept_from_the_latest_handshake() {
         &dir,
         r#"read -r line
 if [ -e "$1" ]; then
-  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":4}'
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":5}'
 else
   : > "$1"
   reply "$(rid "$line")" "$2"
@@ -265,7 +459,7 @@ fn a_snapshot_reads_state_git_version_and_error_of_one_agent() {
         &dir,
         r#"read -r line
 if [ -e "$1" ]; then
-  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":4}'
+  reply "$(rid "$line")" '{"agentVersion":"0.0.1","protocolVersion":5}'
 else
   : > "$1"
   reply "$(rid "$line")" "$2"
@@ -303,7 +497,7 @@ fn a_git_in_hello_that_is_not_a_git_dto_is_absent_and_does_not_fail_the_handshak
     let launcher = fake(
         &dir,
         r#"read -r line
-reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":4,"git":"2.47.3"}'
+reply "$(rid "$line")" '{"agentVersion":"0.0.0","protocolVersion":5,"git":"2.47.3"}'
 read -r _"#,
         &[],
     );
@@ -471,7 +665,7 @@ read -r _"#,
     let error = client.ensure_started().unwrap_err();
     assert_eq!(error.code, "protocol_mismatch");
     assert!(
-        error.message.contains("version 2") && error.message.contains("needs version 4"),
+        error.message.contains("version 2") && error.message.contains("needs version 5"),
         "{}",
         error.message
     );

@@ -38,7 +38,7 @@ impl IpcError {
     pub fn wsl_commit_unavailable() -> Self {
         Self::new(
             "wsl_commit_unavailable",
-            "Committing in a repository on a WSL distribution that is not enabled for EvolGit is not available; enable the distribution first",
+            "Windows Git cannot run on a WSL path; enable the distribution in EvolGit first",
         )
     }
 

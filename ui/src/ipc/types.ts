@@ -230,6 +230,95 @@ export interface WorktreeStatusDto {
   worktree: WorktreeDto;
 }
 
+// Working tree (src-tauri/tests/fixtures/ipc/worktree-actions.json).
+export type DiffSideDto = "staged" | "unstaged" | "untracked";
+export interface WorktreeDiffRequest {
+  repositoryId: string;
+  worktreePathRaw: string;
+  side: DiffSideDto;
+  pathRaw: string;
+  snapshotToken?: string;
+}
+
+export interface PatchHunkDto {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  text: string;
+}
+
+export type DiffContentDto =
+  | { kind: "patch"; header: string; hunks: PatchHunkDto[] }
+  | { kind: "untracked"; text: string }
+  | { kind: "unavailable"; reason: "binary" | "nonUtf8" | "tooLarge" | "noPatch" | "unsupported" | "unreadable" };
+
+export interface WorktreeDiffDto {
+  side: DiffSideDto;
+  path: PathDto;
+  originalPath?: PathDto;
+  content: DiffContentDto;
+  // Only patches that can be used to review a hunk have a key.
+  hunkReview?: string;
+}
+
+export type StageDirectionDto = "stage" | "unstage";
+export type StageScopeDto =
+  | { kind: "all" }
+  | { kind: "file"; pathRaw: string }
+  | { kind: "hunk"; pathRaw: string; index: number; review: string };
+
+export interface WorktreeStageRequest {
+  repositoryId: string;
+  worktreePathRaw: string;
+  direction: StageDirectionDto;
+  scope: StageScopeDto;
+  // The token issued by commitContext for the selected worktree.
+  snapshotToken: string;
+}
+
+export type StageLockDto = { attempt: number; max: number; path: string };
+export type StageEventDto =
+  | StageLockDto
+  | { event: "changed"; path: PathDto }
+  // Git lost the race at write time; there is no further attempt.
+  | { event: "writeLocked"; path: string };
+
+export type DiscardScopeDto =
+  | { kind: "all" }
+  | { kind: "file"; pathRaw: string }
+  | { kind: "hunk"; pathRaw: string; side: DiffSideDto; index: number; review: string };
+
+export interface WorktreeDiscardPreviewRequest {
+  repositoryId: string;
+  worktreePathRaw: string;
+  selection: { scope: DiscardScopeDto; deleteNewFiles?: boolean };
+}
+
+export interface WorktreeDiscardRequest extends WorktreeDiscardPreviewRequest {
+  // The opaque review from the preview of exactly this selection.
+  review: string;
+}
+
+export type DiscardActionDto =
+  | "restoreHead" | "deleteStagedNew" | "deleteUntracked"
+  | "reverseUnstagedHunk" | "reverseStagedHunk";
+
+export interface DiscardPreviewDto {
+  worktree: PathDto;
+  steps: { action: DiscardActionDto; args: string[]; paths: PathDto[]; patch?: string }[];
+  excludedNewFiles: PathDto[];
+  recoveryUnavailableReason: string;
+  review: string;
+}
+
+export interface DiscardResultDto {
+  // Null means the effect could not be observed, not that it was unchanged.
+  effects: { path: PathDto; indexChanged: boolean | null; worktreeChanged: boolean | null }[];
+  unattemptedPaths: PathDto[];
+  failure?: IpcError & { action: DiscardActionDto };
+}
+
 export const ipcErrorCodes = [
   "invalid_path",
   "git_missing",
@@ -275,6 +364,13 @@ export const ipcErrorCodes = [
   "wsl_commit_unavailable",
   // cancel_commit named a commit that is not running (finished, or never started).
   "unknown_operation",
+  "stage_unreadable",
+  // An index write overlaps another write, or wrote successfully but could not read fresh status.
+  "write_busy",
+  "index_refresh_failed",
+  // Discard preview is read-only; exact recovery must be proven before execution.
+  "discard_unavailable",
+  "discard_missing_capability",
   // The clone and its host key (src-tauri/tests/fixtures/ipc/errors.json). The destination path decides the
   // environment: one clone per destination at a time, and a distribution destination runs that
   // distribution's own agent (T8) while a distribution that is not enabled is refused here.

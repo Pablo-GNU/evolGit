@@ -7,9 +7,7 @@ use std::{
 };
 
 use evolgit_git::{
-    path::GitPath,
-    status::{parse_status, StatusReport},
-    CancelToken, CommitError, CommitPlan, CommitStatus, OutputChunk, RetainedOutput, RevParseQuery,
+    path::GitPath, CancelToken, CommitError, CommitPlan, CommitStatus, OutputChunk, RetainedOutput,
 };
 
 use super::{native_git_path, Repository, RepositoryKind, RepositoryService};
@@ -158,10 +156,10 @@ impl RepositoryService {
         plan.validate().map_err(CoreError::InvalidCommitPlan)?;
         let entry = self.resolve_worktree(repo, worktree_path)?;
         let dir = native_git_path(&entry.worktree.path)?;
+        let _write = self.begin_write(repo)?;
         self.git_identity(&dir)??;
 
-        let git_dir = self.rev_parse_path(&dir, RevParseQuery::GitDir)?;
-        let lock_path = native_git_path(&git_dir)?.join("index.lock");
+        let lock_path = self.index_lock_path(&dir)?;
         let wait = wait_for_index_lock_with(&lock_path, &INDEX_LOCK_BACKOFF, cancel, |held| {
             on_event(CommitEvent::WaitingForLock {
                 attempt: held.attempt,
@@ -252,11 +250,6 @@ impl RepositoryService {
             index_changed,
             tree_check_failed,
         }
-    }
-
-    fn status_report(&self, dir: &Path) -> Result<StatusReport, CoreError> {
-        let output = self.runner.status(dir)?;
-        parse_status(&output.stdout).map_err(CoreError::ParseStatus)
     }
 }
 

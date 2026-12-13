@@ -19,7 +19,9 @@ import { ipc } from "./ipc";
 import type { CommitContextDto, IpcError, PathDto, RepositoryDto, WorktreeDto, WorktreeStatusDto } from "./ipc/types";
 import { environmentLabel } from "./view/environments";
 import { changeSummary, changedPaths } from "./view/status";
-import { commitContextErrorBanner, commitsModel, isCommitShortcut } from "./view/commits";
+import { commitContextErrorBanner, commitsModel, isCommitShortcut, stagedLabel } from "./view/commits";
+import { createStaging, type Staging } from "./view/staging";
+import { createWorkingTree, type WorkingTree } from "./view/working-tree";
 import { createCommitSettings, draftDefaults } from "./view/commit-settings";
 import { createDraftStore } from "./view/drafts";
 import { closeCopy, closedMessage, hasDraft } from "./view/close-dialog";
@@ -36,7 +38,9 @@ interface TabSession {
   selected: string | undefined;
   shownStatus: WorktreeStatusDto | undefined;
   shownContext: CommitContextDto | undefined;
+  stageSnapshot: string | undefined;
   panel: PanelModel;
+  trees: Map<string, { tree: WorkingTree; staging: Staging }>;
   // The worktree list has answered for this tab: until it has, the sidebar says it is being read.
   listed: boolean;
   // A newer read of this tab's worktrees or status supersedes an older one.
@@ -60,7 +64,9 @@ export function startApp(root: HTMLElement) {
     selected: undefined,
     shownStatus: undefined,
     shownContext: undefined,
+    stageSnapshot: undefined,
     panel: { kind: "message", title: "Reading worktrees…" },
+    trees: new Map(),
     listed: false,
     listEpoch: 0,
     statusEpoch: 0,
@@ -94,8 +100,7 @@ export function startApp(root: HTMLElement) {
     onDraft: () => renderCommits(),
     onContext: (context) => {
       const session = sessionOf();
-      if (session) session.shownContext = context;
-      renderCommits();
+      if (session) void loadStatus(session, "", undefined, { context });
     },
     onCommitted: (outcome) => {
       // The staged set changed: read that tab's worktree again, then put focus back on the trigger it was hidden under.
@@ -109,7 +114,7 @@ export function startApp(root: HTMLElement) {
   });
   const openComposer = (opener: HTMLElement): void => {
     const session = sessionOf();
-    if (!session || !session.selected || !session.shownContext) return;
+    if (!session || !session.selected || !session.shownContext || session.trees.get(session.selected)?.staging.running()) return;
     composer.open(opener, { repositoryId: session.repository.id, worktreeRaw: session.selected, context: session.shownContext });
   };
   const commits = createCommitsColumn(openComposer);
@@ -194,11 +199,13 @@ export function startApp(root: HTMLElement) {
   });
   // The board's <main class="repo-panel"> holds the workspace and its empty state, and is the app's main landmark.
   const repositoryPanel = h("main", { class: "repo-panel", "aria-label": "Git workbench" }, workspace, empty);
-  const live = h("p", { id: "status", class: "statusbar", role: "status", "aria-live": "polite" });
+  const indexSummary = h("span", { id: "index-summary", class: "muted", hidden: true });
+  const live = h("p", { id: "status", role: "status", "aria-live": "polite" });
+  const statusbar = h("footer", { class: "statusbar" }, indexSummary, live);
   // The title bar and the repository strip share the board's header band.
   const headerBand = h("header", { class: "app-header" }, header.element, repoTabs.element);
   root.replaceChildren(
-    headerBand, locations, errors, repositoryPanel, live, settings.element, openDialog.element, cloneDialog.element,
+    headerBand, locations, errors, repositoryPanel, statusbar, settings.element, openDialog.element, cloneDialog.element,
     hostKeyDialog.element, closeDialog.element, dialog.element, composer.element);
 
   const announce = (text: string) => { live.textContent = text; };
@@ -224,16 +231,22 @@ export function startApp(root: HTMLElement) {
   // The Working tree row shows while a worktree is selected; the trigger waits for the commit context.
   const renderCommits = () => {
     const session = sessionOf();
+    const staging = session?.selected ? session.trees.get(session.selected)?.staging.running() : undefined;
     commits.render(session && session.selected
       ? commitsModel({
         ...(session.shownStatus && { status: session.shownStatus }), ...(session.shownContext && { context: session.shownContext }),
         draftSubject: drafts.get(session.repository.id).subject,
       })
-      : undefined);
+      : undefined, staging);
+    const total = session?.shownContext?.staged.counts.total;
+    indexSummary.hidden = total === undefined;
+    indexSummary.textContent = total === undefined ? "" : stagedLabel(total).text;
   };
-  const renderPanel = () => {
+  const renderPanel = (changedPath?: string) => {
     const session = sessionOf();
-    panel.render(session ? session.panel : { kind: "empty" });
+    const entry = session?.selected ? session.trees.get(session.selected) : undefined;
+    panel.render(session ? session.panel : { kind: "empty" },
+      entry && { ...entry, canStage: Boolean(session?.stageSnapshot) }, changedPath);
   };
   // Whatever belongs to the active tab's session and to no other tab.
   function renderSession() {
@@ -278,7 +291,7 @@ export function startApp(root: HTMLElement) {
     const epoch = ++session.listEpoch;
     session.worktrees = [];
     session.selected = undefined;
-    session.shownStatus = session.shownContext = undefined;
+    session.shownStatus = session.shownContext = session.stageSnapshot = undefined;
     session.listed = false;
     session.panel = { kind: "message", title: "Reading worktrees…" };
     if (session === sessionOf()) renderSession();
@@ -299,48 +312,83 @@ export function startApp(root: HTMLElement) {
     return true;
   }
 
-  // Reads what the selected worktree of one session shows, then the commit context the composer starts from.
-  async function loadStatus(session: TabSession, prefix: string, said?: string) {
+  function treeFor(session: TabSession, key: string) {
+    const existing = session.trees.get(key);
+    if (existing) return existing;
+    const target = { repositoryId: session.repository.id, worktreePathRaw: key };
+    const selected = () => session.selected === key && tabs.list().some((tab) => tab.session === session);
+    const displayed = () => selected() && session === sessionOf();
+    const staging = createStaging({
+      target, write: ipc.worktreeStage, cooldown: guard.cooldown,
+      snapshot: () => selected() ? session.stageSnapshot : undefined,
+      refresh: async (status) => { if (selected()) await loadStatus(session, "", undefined, status ? { status } : {}); },
+      changed: (announcement) => {
+        if (!displayed()) return;
+        renderCommits();
+        renderPanel();
+        if (announcement) announce(announcement);
+      },
+    });
+    const tree = createWorkingTree(target, ipc.worktreeDiff, (changedPath) => {
+      if (displayed()) renderPanel(changedPath);
+    }, staging.refreshDiff);
+    const entry = { tree, staging };
+    session.trees.set(key, entry);
+    return entry;
+  }
+
+  // The status returned by staging follows this same read path. Refresh the composer context without touching its draft.
+  async function loadStatus(session: TabSession, prefix: string, said?: string, writeRefresh?: {
+    status?: WorktreeStatusDto; context?: CommitContextDto;
+  }) {
     const key = session.selected;
-    session.shownStatus = session.shownContext = undefined;
+    const epoch = ++session.statusEpoch;
+    const current = () => epoch === session.statusEpoch && key === session.selected;
+    session.stageSnapshot = undefined;
+    session.shownContext = writeRefresh?.context;
     if (!key) {
+      session.shownStatus = undefined;
       session.panel = { kind: "message", title: "No worktree selected" };
       if (session === sessionOf()) renderSession();
       return;
     }
-    const epoch = ++session.statusEpoch;
-    session.panel = { kind: "message", title: "Reading changes…" };
+    const entry = treeFor(session, key);
+    if (!writeRefresh) entry.staging.clear();
+    // Keep an already visible tree in place through a refresh, so keyboard focus doesn't fall back to the page.
+    if (session.shownStatus?.worktree.path.raw !== key) {
+      session.shownStatus = undefined;
+      session.panel = { kind: "message", title: "Reading changes…" };
+    }
     if (session === sessionOf()) renderSession();
+    // Take the token before reading the set the user can act on. Otherwise a change between the status read and
+    // commitContext could silently authorize staging a path that was never shown. The write rechecks this token.
+    const context = writeRefresh?.context ? { ok: true as const, value: writeRefresh.context } : await ipc.commitContext(session.repository.id, key);
+    if (!current()) return;
     const result = await ipc.worktreeStatus(session.repository.id, key);
-    if (epoch !== session.statusEpoch) return;
-    if (!result.ok) {
+    if (!current()) return;
+    // If the reread failed after a successful write, still show the observed write result, but don't authorize staging.
+    const status = result.ok ? result.value : writeRefresh?.status;
+    if (status) {
+      session.shownStatus = status;
+      session.panel = { kind: "status", status };
+      session.stageSnapshot = context.ok && result.ok ? context.value.snapshotToken : undefined;
+      session.shownContext = context.ok && result.ok ? context.value : undefined;
+    } else {
+      session.shownStatus = undefined;
       session.panel = { kind: "message", title: "Changes unavailable", detail: titleOf(session, key) };
-      if (session === sessionOf()) {
-        showError(result.error, session.repository.root.display);
-        announce(said ?? prefix.trim());
-        renderSession();
-      }
-      return;
     }
-    session.panel = { kind: "status", status: result.value };
-    session.shownStatus = result.value;
+    const diffs = status && entry.tree.update(status, session.stageSnapshot);
     if (session === sessionOf()) {
-      renderSession();
-      announce(said ?? `${prefix}Showing ${titleOf(session, key)}: ${changeSummary(result.value)}`);
-    }
-    const context = await ipc.commitContext(session.repository.id, key);
-    if (epoch !== session.statusEpoch) return;
-    if (!context.ok) {
-      session.shownContext = undefined;
-      if (session === sessionOf()) {
+      if (!result.ok) showError(result.error, session.repository.root.display);
+      else if (!context.ok) {
         const notes = locationBanners(session.repository.warnings, session.repository.environment, enabledDistros);
         if (commitContextErrorBanner(context.error, notes)) showError(context.error, session.repository.root.display);
-        renderCommits();
       }
-      return;
+      renderCommits();
+      if (!status) renderPanel();
+      if (!writeRefresh) announce(said ?? (status ? `${prefix}Showing ${titleOf(session, key)}: ${changeSummary(status)}` : prefix.trim()));
     }
-    session.shownContext = context.value;
-    if (session === sessionOf()) renderCommits();
+    if (writeRefresh) await diffs;
   }
 
   // Selecting another tab restores that tab's own session (S6, D9) and focuses the tab the board would focus.
@@ -449,7 +497,7 @@ export function startApp(root: HTMLElement) {
 
   async function refresh() {
     const session = sessionOf();
-    if (!session || opening) return;
+    if (!session || opening || (session.selected && session.trees.get(session.selected)?.staging.running())) return;
     dismissError();
     const epoch = ++session.listEpoch;
     const listed = await ipc.listWorktrees(session.repository.id);
@@ -458,6 +506,7 @@ export function startApp(root: HTMLElement) {
       if (session === sessionOf()) showError(listed.error, session.repository.root.display);
       return;
     }
+    if (session.selected && session.trees.get(session.selected)?.staging.running()) return;
     session.worktrees = listed.value;
     if (!session.worktrees.some((item) => item.path.raw === session.selected)) {
       session.selected = initialSelection(session.worktrees);

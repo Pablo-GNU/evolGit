@@ -89,6 +89,153 @@ fn repository_on(root: &str) -> Repository {
 }
 
 #[test]
+fn worktree_action_fixtures() {
+    use super::worktree::{WorktreeDiffRequest, WorktreeStageRequest};
+    use evolgit_wire::{
+        diff::WorktreeDiffDto,
+        input::decode_file_path,
+        stage::{unknown_stage_snapshot, StageEventDto, StageLockDto},
+    };
+    use serde_json::{from_value, json, Value};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/ipc/worktree-actions.json"
+    ))
+    .unwrap();
+    let diff_requests: Vec<WorktreeDiffRequest> =
+        from_value(fixture["diffRequests"].clone()).unwrap();
+    let stage_requests: Vec<WorktreeStageRequest> =
+        from_value(fixture["stageRequests"].clone()).unwrap();
+    let diffs: Vec<WorktreeDiffDto> = from_value(fixture["diffs"].clone()).unwrap();
+    let rename = WorktreeDiffDto::from(evolgit_core::WorktreeDiff {
+        side: evolgit_core::DiffSide::Staged,
+        path: path(b"c"),
+        original_path: Some(path(b"a")),
+        content: evolgit_core::DiffContent::Unavailable {
+            reason: evolgit_core::DiffUnavailable::Binary,
+        },
+        hunk_review: None,
+    });
+    assert_eq!(diffs[2], rename);
+    let path = "/repo/.git/index.lock";
+    assert_fixture(
+        "worktree-actions.json",
+        json!({
+            "diffRequests": diff_requests,
+            "diffs": diffs,
+            "stageRequests": stage_requests,
+            "events": [
+                StageEventDto::WaitingForLock(StageLockDto { attempt: 1, max: 5, path: path.into() }),
+                StageEventDto::WriteLocked { path: path.into() },
+                StageEventDto::Changed { path: diffs[0].path.clone() },
+            ],
+            "refusals": [
+                IpcError::from(CoreError::IndexLocked { lock_path: path.into() }),
+                unknown_stage_snapshot(),
+                IpcError::from(CoreError::WriteBusy),
+                decode_file_path("bad!").unwrap_err(),
+            ],
+        }),
+    );
+    let mut invalid = fixture["stageRequests"][2].clone();
+    invalid["scope"]["patch"] = json!("caller-supplied patch");
+    assert!(from_value::<WorktreeStageRequest>(invalid).is_err());
+    let mut invalid_event = fixture["events"][1].clone();
+    invalid_event["attempt"] = json!(2);
+    assert!(from_value::<StageEventDto>(invalid_event).is_err());
+}
+
+#[test]
+fn worktree_discard_fixture() {
+    use super::worktree::{WorktreeDiscardPreviewRequest, WorktreeDiscardRequest};
+    use evolgit_core::{
+        DiscardAction, DiscardEffect, DiscardFailure, DiscardPreview, DiscardResult, DiscardStep,
+        DISCARD_UNAVAILABLE_REASON,
+    };
+    use evolgit_wire::{
+        discard::{DiscardPreviewDto, DiscardResultDto},
+        input::decode_file_path,
+        stage::StageLockDto,
+    };
+    use serde_json::{from_value, json, Value};
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/ipc/worktree-discard.json"
+    ))
+    .unwrap();
+    let preview_request: WorktreeDiscardPreviewRequest =
+        from_value(fixture["previewRequest"].clone()).unwrap();
+    let confirm_request: WorktreeDiscardRequest =
+        from_value(fixture["confirmRequest"].clone()).unwrap();
+    let lock = "/repo/.git/index.lock";
+    assert_fixture(
+        "worktree-discard.json",
+        json!({
+            "previewRequest": preview_request,
+            "confirmRequest": confirm_request,
+            "preview": DiscardPreviewDto::from(DiscardPreview {
+                worktree: path(b"/repo"),
+                steps: vec![DiscardStep {
+                    action: DiscardAction::RestoreHead,
+                    paths: vec![path(b"a")],
+                    patch: None,
+                }],
+                excluded_new_files: vec![path(b"b")],
+                recovery_unavailable_reason: DISCARD_UNAVAILABLE_REASON,
+                review: "discard-review".into(),
+            }),
+            "hunkPreview": DiscardPreviewDto::from(DiscardPreview {
+                worktree: path(b"/repo"),
+                steps: vec![DiscardStep {
+                    action: DiscardAction::ReverseUnstagedHunk,
+                    paths: vec![path(b"tracked.txt")],
+                    patch: Some(concat!(
+                        "diff --git a/tracked.txt b/tracked.txt\n",
+                        "index df967b96a579e45a18b8251732d16804b2e56a55..6e5aa7ceca195942768e6e0997c3a0271b07fffc 100644\n",
+                        "--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-base\n+dirty\n"
+                    ).into()),
+                }],
+                excluded_new_files: vec![],
+                recovery_unavailable_reason: DISCARD_UNAVAILABLE_REASON,
+                review: "hunk-discard-review".into(),
+            }),
+            "success": DiscardResultDto::from(DiscardResult {
+                effects: vec![DiscardEffect {
+                    path: path(b"tracked.txt"),
+                    index_changed: Some(false),
+                    worktree_changed: Some(true),
+                }],
+                ..DiscardResult::default()
+            }),
+            "events": [StageLockDto { attempt: 1, max: 5, path: lock.into() }],
+            "refusals": [
+                IpcError::from(CoreError::DiscardUnavailable),
+                IpcError::from(CoreError::StaleDiscardReview),
+                decode_file_path("bad!").unwrap_err(),
+                IpcError::from(CoreError::IndexLocked { lock_path: lock.into() }),
+                IpcError::from(CoreError::WriteBusy),
+                IpcError::from(CoreError::DiscardMissingCapability),
+            ],
+            "partial": DiscardResultDto::from(DiscardResult {
+                effects: vec![DiscardEffect {
+                    path: path(b"a"),
+                    index_changed: None,
+                    worktree_changed: Some(true),
+                }],
+                unattempted_paths: vec![path(b"b"), path(b"c")],
+                failure: Some(DiscardFailure {
+                    action: DiscardAction::DeleteStagedNew,
+                    error: CoreError::IndexLocked { lock_path: lock.into() },
+                }),
+            }),
+        }),
+    );
+    let mut invalid = fixture["confirmRequest"].clone();
+    invalid["patch"] = json!("caller-supplied patch");
+    assert!(from_value::<WorktreeDiscardRequest>(invalid).is_err());
+}
+
+#[test]
 fn repository_fixtures() {
     let main = Repository {
         root: path(b"/repo/main"),
@@ -289,7 +436,7 @@ fn error_fixture() {
         ),
         IpcError::agent_failed("The EvolGit agent did not answer within 30s"),
         IpcError::protocol_mismatch(
-            "The EvolGit agent speaks protocol version 2; this app needs version 3",
+            "The EvolGit agent speaks protocol version 4; this app needs version 5",
         ),
         IpcError::from(CoreError::LinuxPathOnWindows {
             path: "/home/u/repo".into(),
@@ -323,6 +470,17 @@ fn error_fixture() {
         IpcError::commit_busy(),
         IpcError::wsl_commit_unavailable(),
         IpcError::unknown_operation(),
+    ]);
+    errors.extend([
+        IpcError::from(CoreError::StageUnreadable {
+            path: path(b"locked.txt"),
+        }),
+        IpcError::from(CoreError::WriteBusy),
+        IpcError::from(CoreError::IndexRefreshFailed(Box::new(
+            CoreError::PathOutsideRepository,
+        ))),
+        IpcError::from(CoreError::DiscardUnavailable),
+        IpcError::from(CoreError::DiscardMissingCapability),
     ]);
     // The clone and its host key. The codes a failed clone carries are pinned with the
     // sentence the dialog shows above Git's own output; the rest are what the core and

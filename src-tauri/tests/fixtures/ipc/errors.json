@@ -73,7 +73,7 @@
   },
   {
     "code": "protocol_mismatch",
-    "message": "The EvolGit agent speaks protocol version 2; this app needs version 3"
+    "message": "The EvolGit agent speaks protocol version 4; this app needs version 5"
   },
   {
     "code": "linux_path_on_windows",
@@ -113,11 +113,31 @@
   },
   {
     "code": "wsl_commit_unavailable",
-    "message": "Committing in a repository on a WSL distribution that is not enabled for EvolGit is not available; enable the distribution first"
+    "message": "Windows Git cannot run on a WSL path; enable the distribution in EvolGit first"
   },
   {
     "code": "unknown_operation",
     "message": "No commit with this id is running"
+  },
+  {
+    "code": "stage_unreadable",
+    "message": "Cannot read locked.txt for staging. Nothing was staged. Check access, then refresh and review again."
+  },
+  {
+    "code": "write_busy",
+    "message": "Another write of this repository is still running"
+  },
+  {
+    "code": "index_refresh_failed",
+    "message": "The index was updated, but its status could not be refreshed: Path is not a worktree of this repository"
+  },
+  {
+    "code": "discard_unavailable",
+    "message": "Discard is unavailable because exact Undo has not been proven on Windows and WSL."
+  },
+  {
+    "code": "discard_missing_capability",
+    "message": "Discard needs Git 2.26 or newer for --pathspec-from-file and --pathspec-file-nul."
   },
   {
     "code": "invalid_clone_plan",

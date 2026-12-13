@@ -649,7 +649,7 @@ done"#,
             for (query, option) in [
                 (RevParseQuery::ShowToplevel, "--show-toplevel"),
                 (RevParseQuery::GitCommonDir, "--git-common-dir"),
-                (RevParseQuery::GitDir, "--git-dir"),
+                (RevParseQuery::GitDir, "--absolute-git-dir"),
             ] {
                 let expected = if minor >= 31 {
                     "--path-format=absolute"
