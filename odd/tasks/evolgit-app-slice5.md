@@ -1,6 +1,6 @@
 # EvolGit — fifth implementation slice: Working tree actions
 Scope: view and stage changes in the selected worktree, and review and discard changes at file, bulk and hunk scope. Row `3a · Stash` is separate.
-Resume: follow [the technical plan](evolgit.md#technical-plan), row `3b · Working tree actions`, after [slice 3](evolgit-app-slice3.md) and [slice 4](evolgit-app-slice4.md). This is a tracking document. Status: T1–T11 done ([L19](#log)); T12 pending. No Windows/WSL platform proof yet. Discard and Undo remain unavailable under [D7](#d7).
+Resume: follow [the technical plan](evolgit.md#technical-plan), row `3b · Working tree actions`, after [slice 3](evolgit-app-slice3.md) and [slice 4](evolgit-app-slice4.md). This is a tracking document. Status: T1–T11 done ([L19](#log)); T12 in progress ([first Windows/WSL run](evolgit-app-slice5-t12.md); retests pending). Discard and Undo remain unavailable under [D7](#d7).
 
 ## Specs
 - <a id="s1"></a>S1 — [Technical plan](evolgit.md#technical-plan), row `3b · Working tree actions`, goal cell (verbatim):
@@ -66,7 +66,7 @@ Board first, then core and agent, IPC, UI and proof. Tests alongside each task (
 - <a id="t9"></a>T9 · [S1](#s1), [S4](#s4)–[S7](#s7), [S9](#s9) · done · Working tree mock scenarios and `ui/scripts/working-tree-check.mjs` exercise tab/worktree isolation, stage/commit summaries, guards and failure paths without Git. A bundle test checks that mock-only code stays out of the production output. Evidence and deviations for [T10](#t10): [L16](#log) · route: writer · commit: `d52ccab`
 - <a id="t10"></a>T10 · [S7](#s7), [S9](#s9)–[S10](#s10) · done · [Board-to-app assertion map](evolgit-app-slice5-parity.md), narrow/five-theme screenshots and accessibility checks recorded. Fixed the T7 toggle names, drift feedback, mock labels and spacing; axe reports zero violations ([L17–L18](#log)). Platform proof remains [T12](#t12) · route: writer · commits: `cd0bd39`, `7fa29aa`
 - <a id="t11"></a>T11 · [S1](#s1)–[S10](#s10) · done · Independent verification on `7fa29aa` covered disposable Linux repositories, UI/mock checks and the design suite ([L19](#log)). A linked-worktree regression test pins the [D7](#d7) refusal with a held lock. Platform proof remains [T12](#t12) · route: writer · test commit: `pending`
-- <a id="t12"></a>T12 · [S2](#s2), [S5](#s5), [S8](#s8), [S10](#s10) · pending · Run the real Windows/WSL checklist below and record the outputs and unresolved cases separately per executor · route: writer · commit: —
+- <a id="t12"></a>T12 · [S2](#s2), [S5](#s5), [S8](#s8), [S10](#s10) · in progress · First real Windows/WSL run and fixes: [L20–L21](#log). Complete the [checklist and retests](#windows-and-wsl-checklist-t12) per executor · route: writer · commit: —
 
 Acceptance (plan row 3b, [S2](#s2)): the app reproduces the scoped Workbench and its keyboard/focus contract; disposable repositories on Windows and WSL prove the staged set, actual discard target and bytes, non-mutation on Cancel or excluded new paths, pending-update refusal, Retry rechecks and the scope of any recovery offered. Linux and headless tests do not count as Windows or WSL proof.
 
@@ -91,16 +91,31 @@ Acceptance (plan row 3b, [S2](#s2)): the app reproduces the scoped Workbench and
 
 ## Known limits and follow-ups
 - Row 9 still owns watcher delivery and debounce measurement. Pending-update fixture parity and a fresh pre-write recheck are not proof of watcher behavior.
-- R3-002: Windows canonicalization of nested untracked paths may report `Unsupported` instead of text. Verify on Windows in [T12](#t12); T3 does not change untracked path resolution.
+- R3-002: Windows canonicalization of nested untracked paths may report `Unsupported` instead of text. Not reproduced in the [T12](#t12) Windows case (L20 B).
 - Real Undo, discard on Windows and WSL, very large diffs, and focus with screen readers stay unverified until the corresponding checklist evidence is recorded. Do not equate fixture Undo, Linux tests or simulated lock messages with real proof.
 
 ## Windows and WSL checklist (T12)
-Use disposable repositories in Windows Git and in an enabled WSL distribution. Record app/agent/Git versions, environment and worktree, commands/results and before/after index and working-tree bytes separately; mark what was observed, reported or skipped.
-- [ ] Bulk/file/hunk stage and unstage with partial staging; compare the index, verify the linked worktree and tab target, and check the commit summary/draft.
-- [ ] Windows Git: open the diff of a nested untracked regular file and verify it shows its text, not `Unsupported` (R3-002).
-- [ ] Run [S10](#s10) items 1–3 and 6–10: preview each path type, prove Cancel and unchecked opt-in are inert for excluded paths, verify exact hunk scope, inspect unusual names and long reviews (including the large bulk path set), and compare bytes and index entries for CRLF and line-ending conversion during hunk discard, a Windows file locked during bulk discard (including effects versus unattempted paths), and WSL paths.
-- [ ] Hold and release a real `.git/index.lock`, then hold it past the last attempt; verify it is never removed, a permitted retry writes once, and drift or a pending external update cannot authorize a stale confirm or Undo. On Windows Git, also force a write-time collision after preflight and verify `index_locked` against Git's C-locale diagnostic and the computed lock-path spelling (R3-001, [L9](#log)). Record watcher-dependent steps as unverified where row 9 is unavailable.
-- [ ] Run [S10](#s10) items 4–5: prove the scope, expiry and invalidation of any recovery offered; measure Expand all and inspect binary diffs, keyboard and screen-reader focus in the packaged app.
+First run: [user report, sections A–J](evolgit-app-slice5-t12.md) on `b311dac`. Checks mark observations on both executors unless qualified, not proof of the later fixes. Keep recording versions, worktree, commands, index entries and working bytes separately in disposable repositories.
+
+- [x] A: Bulk/file/hunk stage and unstage, partial index, linked worktree and tab isolation, commit summary and draft.
+- [x] B: Nested untracked text (Windows R3-002 not reproduced) and binary identification.
+- [x] C–E: Protocol previews for the reported path types, unusual names, default exclusions, opt-in and large sets; single-hunk patch scope with LF/CRLF. Disabled Discard and Stash, no Undo, inert hunk confirmation refusal.
+- [ ] [S10](#s10) items 1–3 and 6–10: [D7](#d7) prevents interactive review of full paths and commands, Cancel/Escape and unchecked deletion tests, actual hunk reversal and byte/index comparisons including line-ending conversion, WSL paths and Windows bulk discard with a locked file (effects vs unattempted paths).
+- [x] F: Real index lock held through timeout, never deleted by EvolGit; one write on release during Retry (Windows app trace, Debian direct agent). Post-preflight collision returned `index_locked` (Windows R3-001, [L9](#log): English diagnostic and lock path observed, effective locale not inspected).
+- [x] G: Stale Stage hunk refused without mutation. **File/bulk drift failed**; see retest below.
+- [ ] Watcher, debounce and pending-update refusal not measured (row 9); stale confirmation and Undo unavailable under D7.
+- [x] H: Windows exclusive lock blocked staging without index changes. Cross-executor locking on `/mnt/c` not tested.
+- [x] I: Expand all sampled on 203 paths; keyboard focus and folding observed in the debug app.
+- [ ] [S10](#s10) item 5: No packaged build tested, no usable screen reader, and sampling did not establish scroll stability, virtualisation, frame timing or multi-MB diff performance.
+- [ ] J / [S10](#s10) item 4: D7 prevents proving Undo scope, exact recovery, expiry, invalidation, cleanup or partial-failure recovery.
+
+### T12 retest
+- [ ] **Reinstall agent** before WSL testing: development agents built before `7b6a586` refuse the new request.
+- [ ] Repeat G on Windows and WSL: Stage file, Stage all, linked worktree and Retry after lock contention. Edit externally after review; expect `stale_snapshot` naming the changed path, unchanged index and working bytes, and fresh review before staging. Recheck lock handling on Retry.
+- [ ] Windows: rerun `cargo clippy --workspace --all-targets --offline -- -D warnings` and repeat the survivor test from [Paso 2](evolgit-app-slice5-t12.md#paso-2--windows) several times.
+- [ ] Windows: repeat H with an exclusive lock (`os error 32`); expect `stage_unreadable` for staging, not `git_failed`.
+- [ ] Measure full hashing cost on NTFS with large untracked files, natively and via WSL `/mnt/c`.
+- [ ] Install Cargo in Debian and run the Unix-only suites skipped on Windows.
 
 ## Log
 - L1 — User request, verbatim: «ya puedes continuar con lo que queda en el desarrollo. creo que tenemos ya slice 1, 2, 3 y 4.»
@@ -200,3 +215,23 @@ Use disposable repositories in Windows Git and in an enabled WSL distribution. R
   - **Durable regression (commit: `pending`):** `cargo test -p evolgit-agent --offline --test repository discard_confirmation_is_refused_for_every_scope_with_a_held_lock_on_a_linked_worktree`: exit 0 (1 passed) → exit 101 (1 failed when temporarily expecting `index_locked` instead of the observed `discard_unavailable`) → exit 0 (1 passed after restoration). The test checks previews and inert refusals for file, bulk, both hunk sides and a forged review. `cargo test -p evolgit-agent --offline --test repository`: exit 0 (9 passed); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check`: exit 0 each.
   - **Unverified:** real Windows Git, real WSL agent and bundled Reinstall agent, recovery/Undo, watcher behavior (row 9), packaged-app performance and screen-reader focus. Linux, mock and board results do not replace [T12](#t12).
   - Native review `review-8e9c26d8bebf3b65` approved `05153d3` with advisory **R3-001**: capture the baseline after the harness’s `git diff` and all previews, immediately before `worktree_discard`, so an optional index refresh cannot be mistaken for a confirmation write (fix commit: `pending`).
+- L20 — [T12](#t12) first real run (2026-12-12, user, `b311dac`). [Evidence: environment, commands, A–J and annexes](evolgit-app-slice5-t12.md). Windows 10.0.26300.10251 / Git 2.54.0.windows.1 and Debian 13.6 WSL2 / Git 2.47.3. Debug Tauri app with production frontend, not an installer. Reinstall agent worked: protocol 4 → 5, installed and bundled hashes matched.
+  - **A:** Partial staging moved only the chosen hunk and preserved file bytes. File/all and inverse actions respected linked worktrees and tabs; drafts survived. WSL also exercised `/mnt/c` with the slow-path warning.
+  - **B:** Both showed nested text and identified binary data; Windows R3-002 did not reproduce.
+  - **C:** Direct previews classified paths, rejected conflicts and renames, preserved unusual names and excluded new files by default (225 Windows / 226 Debian in long sets). Conflict index metadata changed during the capture’s Git diff, not the previews.
+  - **D:** Discard and Stash disabled with reasons. Hunk confirmation returned `discard_unavailable` without mutation. No interactive review, opt-in or Cancel under [D7](#d7).
+  - **E:** LF/CRLF previews selected only the first hunk; stale review refused. No end-to-end CRLF reversal proof.
+  - **F:** Both retained the lock through contention, offered Retry/Details and handled a late collision without writing (including Windows R3-001). All traced reads used `--no-optional-locks` (2,129/2,129 app starts; 780/780 each in win-lf, wsl-rpc and mnt-rpc).
+  - **G — failed:** Stage file and Stage all silently staged external edits on both executors, including Windows linked Stage all. Retry also staged an external edit on Windows; Debian UI Retry with drift was **not repeated** (Annex A). Both rejected stale Stage hunk. No watcher or pending-update measurement.
+  - **H:** Windows exclusive lock: previews returned `invalid_path` with `os error 32`; staging returned `git_failed` without changing the index.
+  - **I:** Expand all exposed 200/200 markers by 38.310 s on Windows and 7.833 s on Debian (accessibility-tree samples, not render timings). Keyboard folding worked; screen-reader speech and large-diff performance details remain unverified.
+  - **J:** No Undo offered; D7 remains closed. Refusal is not proof of recovery.
+  - **Tooling:** Windows Clippy failed with four errors (Unix-only test imports/helpers). `stream::windows_tests::a_normal_run_does_not_kill_a_process_that_outlives_git` failed once, passed twice; workspace rerun 421 passed, 1 ignored. Debian lacked Cargo, so Unix-only suites did not run there.
+- L21 — T12 fixes and Linux verification; Windows and WSL retests pending.
+  - `3857219` gates Unix-only test imports/helpers. Native review `review-499e48fdbbb29bb8` approved: R3-001 SUGGESTION — align `WarningDto`’s `not(windows)` predicate with `unix`; R3-002 WARNING — Windows build unproven. Linux Clippy exit 0; windows-gnu cross-check blocked by missing `windres`.
+  - **Survivor test unchanged.** Hypothesis: reading `/proc/$!/winpid` immediately after launching background sleep and checking once after 500 ms (`windows_tests.rs:165–184`) may capture a stale PID during MSYS startup. `stream.rs:523` ignores job release errors. Instrument if it recurs.
+  - `7b6a586` binds file/bulk staging and Retry to reviewed working-tree bytes, mode and absence. Drift returns `stale_snapshot` with the changed path; older development agents refuse the new request. Native review `review-aa2b671ca96e6a76` approved with R3-001/R4-001 (entries without fingerprints stuck), R4-002 (lazy diff degraded), R3-003 (refreshed-token test) and R3-002/R4-003 (hashing cost).
+  - `17aab69` records identities for gitlinks, nested repositories and symlinks, reports `stage_unreadable`, and restores lazy refresh. The Unix stat prefilter applies when both mtime and ctime are older than 2 s. Windows and `/mnt/<drive>` still hash full bytes.
+  - **Independent verifier PASS**, Linux, `7b6a586..17aab69`: [S1](#s1) staging and [S5](#s5) met on Linux, [D2](#d2) met for the write path, [S2](#s2) unverified. `cargo test --workspace`: 921 passed, 2 ignored; Clippy and fmt exit 0; UI 713 passed; working-tree-check 10 PASS; agent probe 54/54 passed vs 21/31 failing on baseline (reproduced G).
+  - **Cost:** Fresh 200 MiB untracked file: first `commit_context` 1.758 s, then 0.027 s once older than 2 s; baseline 0.015 s. Verifier judged the stat shortcut sound on ordinary Linux filesystems; FAT-like ctime, NFS caching/clock skew and custom WSL automount roots were considered but not tested.
+  - Native review `review-46df4ca2c8de6cd1` of `17aab69` approved with R3-001/R4-001 (unbounded stale-refresh loop), R3-003 (running flag not reset on rejected refresh), R3-004 (unborn nested repository mislabelled `stage_unreadable`), R3-002 (missing stat-path tests) and R3-005 (unbound snapshot test). Fixes next; commit pending.
